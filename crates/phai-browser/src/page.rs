@@ -419,6 +419,9 @@ pub struct Page {
     rc: Rc<dyn RenderingContext>,
     /// The window shown by the graphics card (gpu.rs), when the page is drawn there.
     pub gpu: Option<crate::gpu::Gpu>,
+    /// When the last frame was shown, and how long the screen shows each (its refresh rate).
+    shown_at: Cell<Option<std::time::Instant>>,
+    frame_time: std::time::Duration,
     /// Frames read back as pictures even on the graphics card (to print, to save a picture).
     pub capture: bool,
     tabs: Vec<Tab>,
@@ -510,7 +513,9 @@ impl Page {
             prefs.devtools_server_listen_address = "127.0.0.1:7000".to_string();
         }
         let servo = ServoBuilder::default().opts(opts).preferences(prefs).event_loop_waker(Box::new(Waker)).build();
-        let mut p = Page { servo, rc, gpu, capture: false, tabs: Vec::new(), shown: 0, size: (width, height), picture: None, last_down: Cell::new(None), scale: 1.0, contents: None };
+        // a little under the screen's frame, so a frame due is never held a whole one
+        let frame_time = std::time::Duration::from_secs_f64(0.9 / phai_app::refresh_rate().max(1) as f64);
+        let mut p = Page { servo, rc, gpu, capture: false, shown_at: Cell::new(None), frame_time, tabs: Vec::new(), shown: 0, size: (width, height), picture: None, last_down: Cell::new(None), scale: 1.0, contents: None };
         // sign-ins watched for, to offer to keep (not in a private window, which keeps nothing)
         if !private {
             let ucm = Rc::new(servo::UserContentManager::new(&p.servo));
@@ -630,7 +635,14 @@ impl Page {
                 news = true;
             }
         }
+        // no more frames than the screen shows (Chrome waits for the screen's refresh): a frame
+        // ready sooner waits for the next tick
+        let soon = self.shown_at.get().is_some_and(|t| t.elapsed() < self.frame_time);
+        if self.gpu.is_some() && self.tab().heard.ready.get() && !self.capture && soon {
+            return news;
+        }
         if self.gpu.is_some() && self.tab().heard.ready.get() && !self.capture {
+            self.shown_at.set(Some(std::time::Instant::now()));
             // a new frame of the page: shown at once by the graphics card, the window's own frame
             // laid over it as it is (nothing else drawn again)
             self.tab().heard.ready.set(false);
