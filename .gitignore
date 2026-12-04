@@ -7,3 +7,6 @@ shots/*.log
 build.log
 bootstrap*.log
 uv-install.log
+!shots/phai-browser-erp.png
+shots/*.ppm
+build-browser.log

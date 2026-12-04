@@ -1,0 +1,10 @@
+# Phai Browser's own crates. Servo (servo/, MPL 2.0) is a path dependency, never copied; this
+# workspace keeps Servo's Cargo.lock and toolchain so the same versions build (and Servo's own
+# target folder can be shared: tools/build.ps1).
+[workspace]
+resolver = "2"
+members = ["crates/phai-browser"]
+exclude = ["servo"]
+
+[profile.release]
+debug = false

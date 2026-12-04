@@ -59,3 +59,17 @@ The owner allowed the downloads and asked for it to be carried to done ("อน�
 4. Servo for Alpine (musl): a build VM with 8 GB or more; what builds, what does not.
 5. บ2: phai-font's Thai word breaks in Servo's line breaking (offered to Servo).
 
+## 2026-12-04, 11:40: Phai's own program drives Servo (step 1 of the shell)
+
+- `crates/phai-browser` (MIT): `page.rs` drives Servo as a library: ServoBuilder, a WebView with
+  a `SoftwareRenderingContext`, `spin_event_loop`, `paint`, `read_to_image` -> RGBA pixels.
+  `phai-browser --picture URL OUT.ppm [W H SECONDS]` writes them. Phai ERP: 1280 x 800, drawn the
+  same as servoshell drew it (shots/phai-browser-erp.png), 18 s to the last frame of 15 s asked.
+- Built by `tools/build.ps1` (LLVM and GStreamer on PATH, Servo's target folder shared): 35 min the
+  first time (Servo's crates again with this workspace's features), then only phai-browser.
+  The workspace keeps Servo's Cargo.lock and rust-toolchain.toml (1.99.1).
+- surfman warns that `declare_surfman!()` is not in the crate (it picks the GPU on Windows):
+  harmless for software rendering; add it when the window comes.
+- Next: step 2 of "Next, in this order" above: the shell as a phai-app program (Studio form:
+  toolbar, address box, tabs), painting these pixels and sending input to the WebView.
+

@@ -1,0 +1,13 @@
+[package]
+name = "phai-browser"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+description = "Phai Browser: Phai's shell on the Servo engine, Thai first (blueprint phai-os 2.8, บ1)"
+
+[dependencies]
+servo = { path = "../../servo/components/servo" }
+url = "2"
+dpi = "0.1"
+euclid = "0.22"
