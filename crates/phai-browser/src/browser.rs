@@ -99,6 +99,8 @@ pub struct Browser {
     private: bool,
     /// What the window is asked to do next (full screen, close).
     orders: Vec<Order>,
+    /// The wheel's scrolling still to give the page, as Chrome glides it (Glide).
+    glide: Glide,
     /// Markdown files from the web being fetched, to be made into pages to read.
     markdown: Vec<(url::Url, crate::download::Download)>,
     /// A short word for the person (a bookmark kept), shown in the corner until then.
@@ -147,7 +149,7 @@ impl Browser {
 
     /// The window, opening `url`; `private`: a private window (no history kept).
     pub fn open_as(url: &str, private: bool) -> Browser {
-        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default() };
+        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), glide: Glide::default(), markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default() };
         b.bar_refresh();
         // the find bar hidden until Ctrl+F
         for id in FIND_BAR {
@@ -1228,8 +1230,11 @@ impl Program for Browser {
             }
             Pointer::Wheel(x, y, across, down) => {
                 if let Some((x, y)) = self.on_page(x, y) {
-                    let s = p.scale();
-                    p.wheel(x, y, across * s, down * s);
+                    // a notch (48 from the window) as far as Chrome takes it, 100 pixels, given
+                    // over the next frames, not at once
+                    let s = p.scale() * 100.0 / 48.0;
+                    self.glide.add(x, y, across * s, down * s);
+                    return true;
                 }
             }
         }
@@ -1418,6 +1423,9 @@ impl Program for Browser {
 
     fn tick(&mut self) -> bool {
         let Some(p) = &mut self.page else { return false };
+        if let Some((x, y, across, down)) = self.glide.step() {
+            p.wheel(x, y, across, down);
+        }
         let mut news = p.tick();
         news |= self.take_control();
         let Some(p) = &mut self.page else { return news };
@@ -1533,5 +1541,82 @@ impl Program for Browser {
             self.show();
         }
         news
+    }
+}
+
+/// The wheel's scrolling given to the page over a few frames, as Chrome glides it: each frame the
+/// part of what is left that an ease-out curve asks (most at first, settling in about 150 ms);
+/// whole pixels only, the rest carried, so nothing is lost.
+#[derive(Default)]
+struct Glide {
+    at: (i32, i32),
+    left: (f32, f32),
+    last: Option<std::time::Instant>,
+}
+
+impl Glide {
+    /// Time over which about two thirds of a notch is given.
+    const SETTLE: f32 = 0.05;
+
+    fn add(&mut self, x: i32, y: i32, across: f32, down: f32) {
+        // turning the wheel the other way stops the glide first, as Chrome does
+        if self.left.1 * down < 0.0 {
+            self.left.1 = 0.0;
+        }
+        if self.left.0 * across < 0.0 {
+            self.left.0 = 0.0;
+        }
+        self.at = (x, y);
+        self.left.0 += across;
+        self.left.1 += down;
+        if self.last.is_none() {
+            self.last = Some(std::time::Instant::now() - std::time::Duration::from_millis(16));
+        }
+    }
+
+    /// What to give the page now (across, down), if anything is left.
+    fn step(&mut self) -> Option<(i32, i32, f32, f32)> {
+        let last = self.last?;
+        let now = std::time::Instant::now();
+        let dt = now.duration_since(last).as_secs_f32().min(0.1);
+        let part = 1.0 - (-dt / Self::SETTLE).exp();
+        let take = |left: f32| -> f32 {
+            let t = (left * part).trunc();
+            if t == 0.0 && left.abs() >= 1.0 { left.signum() } else if left.abs() < 1.0 { 0.0 } else { t }
+        };
+        let (a, d) = (take(self.left.0), take(self.left.1));
+        self.left.0 -= a;
+        self.left.1 -= d;
+        if self.left.0.abs() < 1.0 && self.left.1.abs() < 1.0 {
+            self.left = (0.0, 0.0);
+            self.last = None;
+        } else {
+            self.last = Some(now);
+        }
+        (a != 0.0 || d != 0.0).then_some((self.at.0, self.at.1, a, d))
+    }
+}
+
+#[cfg(test)]
+mod glide_tests {
+    use super::Glide;
+
+    #[test]
+    fn a_notch_is_given_whole_over_a_few_frames() {
+        let mut g = Glide::default();
+        g.add(10, 20, 0.0, 100.0);
+        let (mut given, mut frames) = (0.0, 0);
+        while let Some((_, _, _, d)) = g.step() {
+            given += d;
+            frames += 1;
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
+        assert_eq!(given, 100.0, "every pixel given");
+        assert!((4..40).contains(&frames), "over a few frames, not at once: {frames}");
+        g.add(0, 0, 0.0, 100.0);
+        g.step();
+        g.add(0, 0, 0.0, -30.0);
+        let back: f32 = std::iter::from_fn(|| g.step().map(|s| s.3)).sum();
+        assert_eq!(back, -30.0, "turned back: what was left of the first dropped");
     }
 }
