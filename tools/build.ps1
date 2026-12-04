@@ -4,7 +4,10 @@
 $servo = Join-Path $PSScriptRoot "..\servo"
 $gst = Join-Path $servo "target\dependencies\gstreamer\1.0\msvc_x86_64"
 $env:Path = "C:\Program Files\LLVM\bin;$gst\bin;C:\Users\$env:USERNAME\.local\bin;$env:Path"
-$env:LIBCLANG_PATH = "C:\Program Files\LLVM\lib"
+# exactly as Cargo.toml's [workspace.metadata.phai.build] (Studio's Build): Servo's build scripts
+# watch LIBCLANG_PATH and PYTHON3, and a different spelling builds much of Servo again
+$env:LIBCLANG_PATH = "C:/Program Files/LLVM/lib"
 $env:PYTHON3 = "python"
 $env:CARGO_TARGET_DIR = Join-Path $servo "target"
+Set-Location (Join-Path $PSScriptRoot "..")
 cargo build --release -p phai-browser @args

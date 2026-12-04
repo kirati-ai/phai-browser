@@ -40,6 +40,16 @@ struct Heard {
     cursor: Cell<servo::Cursor>,
     /// What the page says of where the pointer is (a link's address).
     status: RefCell<Option<String>>,
+    /// What the page asks the browser to show (a <select>'s list, a right-click menu, alert(),
+    /// a file to upload), oldest first.
+    controls: RefCell<Vec<servo::EmbedderControl>>,
+    /// Pages the page opens (a link with target=_blank, window.open, a sign-in popup).
+    opened: RefCell<Vec<servo::CreateNewWebViewRequest>>,
+    /// The site's icon changed.
+    icon_changed: Cell<bool>,
+    /// A <select>'s list was taken back as it opened (the first click focuses it, and focusing
+    /// closes it in Servo): the click is made again, so one click opens it as in Chrome.
+    reopen: Cell<bool>,
 }
 
 impl WebViewDelegate for Heard {
@@ -71,6 +81,32 @@ impl WebViewDelegate for Heard {
         } else {
             request.allow();
         }
+    }
+    fn show_embedder_control(&self, _: WebView, control: servo::EmbedderControl) {
+        if std::env::var_os("PHAI_BROWSER_DEBUG").is_some() {
+            eprintln!("phai-browser: the page asks to show {:?}", std::mem::discriminant(&control));
+        }
+        self.controls.borrow_mut().push(control);
+        self.changed.set(true);
+    }
+    fn hide_embedder_control(&self, _: WebView, id: servo::EmbedderControlId) {
+        if std::env::var_os("PHAI_BROWSER_DEBUG").is_some() {
+            eprintln!("phai-browser: the page takes it back");
+        }
+        let mut c = self.controls.borrow_mut();
+        if c.iter().any(|c| c.id() == id && matches!(c, servo::EmbedderControl::SelectElement(_))) {
+            self.reopen.set(true);
+        }
+        c.retain(|c| c.id() != id);
+        self.changed.set(true);
+    }
+    fn request_create_new(&self, _: WebView, request: servo::CreateNewWebViewRequest) {
+        self.opened.borrow_mut().push(request);
+        self.changed.set(true);
+    }
+    fn notify_favicon_changed(&self, _: WebView) {
+        self.icon_changed.set(true);
+        self.changed.set(true);
     }
     fn notify_cursor_changed(&self, _: WebView, cursor: servo::Cursor) {
         self.cursor.set(cursor);
@@ -183,6 +219,57 @@ pub fn readable(url: &str) -> String {
 struct Tab {
     webview: WebView,
     heard: Rc<Heard>,
+    /// The site's icon, 16 x 16 R G B A (empty: none yet).
+    icon: Vec<u8>,
+}
+
+/// A site's icon (any size, Servo's pixel format) as 16 x 16 R G B A, each pixel the average of
+/// the ones it covers.
+pub fn icon16(img: &servo::Image) -> Vec<u8> {
+    use servo::PixelFormat as F;
+    let (w, h) = (img.width as usize, img.height as usize);
+    let data = img.data();
+    let bpp = match img.format {
+        F::K8 => 1,
+        F::KA8 => 2,
+        F::RGB8 => 3,
+        F::RGBA8 | F::BGRA8 => 4,
+    };
+    if w == 0 || h == 0 || data.len() < w * h * bpp {
+        return Vec::new();
+    }
+    let px = |x: usize, y: usize| -> [u32; 4] {
+        let i = (y * w + x) * bpp;
+        let d = &data[i..i + bpp];
+        let [r, g, b, a] = match img.format {
+            F::K8 => [d[0], d[0], d[0], 255],
+            F::KA8 => [d[0], d[0], d[0], d[1]],
+            F::RGB8 => [d[0], d[1], d[2], 255],
+            F::RGBA8 => [d[0], d[1], d[2], d[3]],
+            F::BGRA8 => [d[2], d[1], d[0], d[3]],
+        };
+        [r as u32, g as u32, b as u32, a as u32]
+    };
+    let mut out = Vec::with_capacity(16 * 16 * 4);
+    for oy in 0..16 {
+        for ox in 0..16 {
+            let (x0, x1) = (ox * w / 16, ((ox + 1) * w / 16).max(ox * w / 16 + 1).min(w));
+            let (y0, y1) = (oy * h / 16, ((oy + 1) * h / 16).max(oy * h / 16 + 1).min(h));
+            let mut sum = [0u32; 4];
+            let mut n = 0;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let p = px(x, y);
+                    for k in 0..4 {
+                        sum[k] += p[k];
+                    }
+                    n += 1;
+                }
+            }
+            out.extend(sum.map(|v| (v / n.max(1)) as u8));
+        }
+    }
+    out
 }
 
 /// Servo, open, with its tabs (web views sharing one rendering context; the one shown is
@@ -195,11 +282,18 @@ pub struct Page {
     size: (u32, u32),
     /// The last frame Servo drew of the shown tab.
     pub picture: Option<Picture>,
+    /// Where the main button last went down on the page.
+    last_down: Cell<Option<(i32, i32)>>,
 }
 
 impl Page {
     /// Opens `url` in a first tab at `width` x `height` pixels.
     pub fn open(url: url::Url, width: u32, height: u32) -> Result<Page, String> {
+        Page::open_as(url, width, height, false)
+    }
+
+    /// Opens `url`; `private`: nothing kept on disk (a private window's cookies end with it).
+    pub fn open_as(url: url::Url, width: u32, height: u32, private: bool) -> Result<Page, String> {
         let (width, height) = (width.max(1), height.max(1));
         let rc = Rc::new(SoftwareRenderingContext::new(PhysicalSize::new(width, height)).map_err(|e| format!("Servo's software rendering: {e:?}"))?);
         let _ = rc.make_current();
@@ -207,8 +301,18 @@ impl Page {
         // (Servo sends one language only, against fingerprinting: components/shared/net)
         let mut prefs = servo::Preferences::default();
         prefs.intl_locale_override = if crate::places::setting("lang").as_deref() == Some("en") { "en-US" } else { "th-TH" }.to_string();
-        let servo = ServoBuilder::default().preferences(prefs).event_loop_waker(Box::new(Waker)).build();
-        let mut p = Page { servo, rc, tabs: Vec::new(), shown: 0, size: (width, height), picture: None };
+        // cookies, logins and site storage kept in the person's profile across starts, as Chrome
+        // keeps them (Servo writes them there when it shuts down: components/net resource_thread)
+        let mut opts = servo::Opts::default();
+        if private {
+            opts.temporary_storage = true;
+        } else {
+            let dir = crate::places::folder().join("profile");
+            let _ = std::fs::create_dir_all(&dir);
+            opts.config_dir = Some(dir);
+        }
+        let servo = ServoBuilder::default().opts(opts).preferences(prefs).event_loop_waker(Box::new(Waker)).build();
+        let mut p = Page { servo, rc, tabs: Vec::new(), shown: 0, size: (width, height), picture: None, last_down: Cell::new(None) };
         p.new_tab(url);
         Ok(p)
     }
@@ -221,7 +325,7 @@ impl Page {
     pub fn new_tab(&mut self, url: url::Url) {
         let heard = Rc::new(Heard { url: RefCell::new(url.to_string()), loading: Cell::new(true), ..Heard::default() });
         let webview = WebViewBuilder::new(&self.servo, self.rc.clone()).url(url).delegate(heard.clone()).build();
-        self.tabs.push(Tab { webview, heard });
+        self.tabs.push(Tab { webview, heard, icon: Vec::new() });
         self.show(self.tabs.len() - 1);
     }
 
@@ -259,9 +363,28 @@ impl Page {
     pub fn tabs(&self) -> (usize, Vec<String>) {
         let names = self.tabs.iter().map(|t| {
             let title = t.heard.title.borrow().clone();
-            if title.is_empty() { t.heard.url.borrow().clone() } else { title }
+            let url = t.heard.url.borrow().clone();
+            // a blank tab has no name of its own: the shell names it (แท็บใหม่)
+            if !title.is_empty() { title } else if url == "about:blank" { String::new() } else { url }
         });
         (self.shown, names.collect())
+    }
+
+    /// Each tab's site icon (16 x 16 R G B A, empty: none).
+    pub fn icons(&self) -> Vec<Vec<u8>> {
+        self.tabs.iter().map(|t| t.icon.clone()).collect()
+    }
+
+    /// What the shown page asks the browser to show next (its <select>'s list, a right-click
+    /// menu, a dialog, a file picker), if anything.
+    pub fn take_control(&self) -> Option<servo::EmbedderControl> {
+        let mut c = self.tab().heard.controls.borrow_mut();
+        (!c.is_empty()).then(|| c.remove(0))
+    }
+
+    /// The shown page's host, for a dialog's title ("th.wikipedia.org").
+    pub fn host(&self) -> String {
+        url::Url::parse(&self.url()).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default()
     }
 
     /// Lets Servo work; true when a new frame was drawn or what is shown about the tabs changed.
@@ -270,6 +393,29 @@ impl Page {
         let mut news = false;
         for t in &self.tabs {
             news |= t.heard.changed.replace(false);
+        }
+        // pages a page opened: each a new tab, shown (as Chrome opens a target=_blank link)
+        let opened: Vec<servo::CreateNewWebViewRequest> = self.tabs.iter().flat_map(|t| t.heard.opened.borrow_mut().drain(..).collect::<Vec<_>>()).collect();
+        for request in opened {
+            let heard = Rc::new(Heard { loading: Cell::new(true), ..Heard::default() });
+            let webview = request.builder(self.rc.clone()).delegate(heard.clone()).build();
+            self.tabs.push(Tab { webview, heard, icon: Vec::new() });
+            self.show(self.tabs.len() - 1);
+            news = true;
+        }
+        // a <select> that closed as it opened: the click again, now that it has the focus
+        if self.tab().heard.reopen.replace(false) {
+            if let Some((x, y)) = self.last_down.get() {
+                self.button(x, y, 0x110, true);
+                self.button(x, y, 0x110, false);
+            }
+        }
+        // site icons, when they change
+        for t in &mut self.tabs {
+            if t.heard.icon_changed.replace(false) {
+                t.icon = t.webview.favicon().map(|img| icon16(&img)).unwrap_or_default();
+                news = true;
+            }
         }
         if self.tab().heard.ready.replace(false) {
             let _ = self.rc.make_current();
@@ -282,6 +428,11 @@ impl Page {
             }
         }
         news
+    }
+
+    /// The last place the main button went down on the page (to click again there).
+    pub fn last_down(&self) -> Option<(i32, i32)> {
+        self.last_down.get()
     }
 
     /// The pages' size changes with the window.
@@ -361,6 +512,9 @@ impl Page {
             _ => MouseButton::Primary,
         };
         let action = if down { MouseButtonAction::Down } else { MouseButtonAction::Up };
+        if down && button == MouseButton::Primary {
+            self.last_down.set(Some((x, y)));
+        }
         self.tab().webview.notify_input_event(InputEvent::MouseButton(MouseButtonEvent::new(action, button, Self::at(x, y))));
     }
 
@@ -375,6 +529,15 @@ impl Page {
     pub fn key(&self, key: servo::Key) {
         for state in [KeyState::Down, KeyState::Up] {
             self.tab().webview.notify_input_event(InputEvent::Keyboard(KeyboardEvent::from_state_and_key(state, key.clone())));
+        }
+    }
+
+    /// Ctrl with a letter (copy, cut, paste, select all, undo) for the page: Servo's editing and
+    /// clipboard take it as a person's Ctrl+C.
+    pub fn ctrl(&self, c: char) {
+        for state in [KeyState::Down, KeyState::Up] {
+            let ev = KeyboardEvent::new_without_event(state, servo::Key::Character(c.to_string()), servo::Code::Unidentified, servo::Location::Standard, Modifiers::CONTROL, false, false);
+            self.tab().webview.notify_input_event(InputEvent::Keyboard(ev));
         }
     }
 

@@ -6,12 +6,17 @@ use crate::browser_ui::{clicked, menu_main_for, BrowserEvents, ENGLISH, FORM};
 use crate::page::{self, Page};
 use crate::places;
 use phai_app::{Key, Order, Pointer, Program};
-use phai_surface::{Control, Cursor, Edit, Form, Live, Menu, Painter, Rect, TabHit, Tabs, Theme};
+use phai_surface::{Control, Cursor, Dialog, Edit, Form, Live, Menu, MenuItem, Painter, Rect, TabHit, Tabs, Theme};
 
 /// The page sizes the zoom steps through, as Chrome's (1 is 100 %).
 const ZOOMS: [f32; 15] = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 
 pub struct Browser {
+    /// What the page asked to show and waits on (a <select>'s list open as a menu, a dialog, a
+    /// file picker): answered by the person, or dropped (Servo then takes it as dismissed). First
+    /// of the fields, so it is dropped before the page: a page waiting in confirm() would hold
+    /// Servo's shutting down for ever.
+    control: Option<servo::EmbedderControl>,
     live: Live,
     page: Option<Page>,
     /// Why there is no page.
@@ -38,7 +43,7 @@ impl Browser {
 
     /// The window, opening `url`; `private`: a private window (no history kept).
     pub fn open_as(url: &str, private: bool) -> Browser {
-        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), note: None };
+        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), note: None, control: None };
         // the theme chosen last, light when none was (the owner: "default theme เป็นสีสว่าง")
         b.live.theme = places::setting("theme").and_then(|t| Theme::named(&t)).unwrap_or(Theme::LIGHT);
         // Thai unless English was chosen (the owner: "มีเปลี่ยนภาษาไหม?")
@@ -47,7 +52,7 @@ impl Browser {
         }
         b.live.edits.insert("address".into(), Edit::new(url));
         let r = b.page_rect();
-        match page::address(url).ok_or_else(|| format!("ที่อยู่นี้ใช้ไม่ได้: {url}")).and_then(|u| Page::open(u, r.w as u32, r.h as u32)) {
+        match page::address(url).ok_or_else(|| format!("ที่อยู่นี้ใช้ไม่ได้: {url}")).and_then(|u| Page::open_as(u, r.w as u32, r.h as u32, private)) {
             Ok(p) => b.page = Some(p),
             Err(e) => b.trouble = e,
         }
@@ -67,7 +72,9 @@ impl Browser {
         };
         // the row of tabs (Studio's tabs kind): each tab's title, which one is shown
         let (shown, names) = p.tabs();
-        self.live.tabs.insert("tabs".into(), Tabs { names, shown });
+        let names = names.into_iter().map(|n| if n.is_empty() { self.w("แท็บใหม่", "New tab").to_string() } else { n }).collect();
+        let pictures = p.icons();
+        self.live.tabs.insert("tabs".into(), Tabs { names, shown, pictures });
         // a page that has finished loading goes into the history, once
         if !self.private && !p.loading() && places::worth_keeping(&p.url()) && self.kept != p.url() {
             self.kept = p.url();
@@ -77,6 +84,8 @@ impl Browser {
         let url = page::readable(&p.url());
         let url = url.strip_prefix("https://").map(str::to_string).unwrap_or(url);
         let url = url.strip_prefix("www.").map(str::to_string).unwrap_or(url);
+        // a blank page: the address box empty, its hint showing
+        let url = if url == "about:blank" { String::new() } else { url };
         // the chip over the page's corner, as Chrome's: a link's address under the pointer, else
         // loading, else a download going; nothing at all when there is nothing to say
         let going = self.downloads.iter().rev().find(|d| d.going()).map(|d| d.words());
@@ -124,6 +133,114 @@ impl Browser {
     /// The current address.
     pub fn url(&self) -> String {
         self.page.as_ref().map(Page::url).unwrap_or_default()
+    }
+
+    /// Shows what the page asks (Servo's embedder controls), as Chrome shows them: a <select>'s
+    /// list and a right-click menu as menus at their place, alert()/confirm()/prompt() as a dialog
+    /// under the toolbar, a file to upload in the system's Open dialog.
+    fn take_control(&mut self) -> bool {
+        use servo::EmbedderControl as C;
+        // a menu for an earlier one was closed without a choice: that one is dismissed (dropped)
+        if matches!(self.control, Some(C::SelectElement(_) | C::ContextMenu(_))) && self.live.menu.is_none() {
+            self.control = None;
+        }
+        if self.control.is_some() || self.live.dialog.is_some() {
+            return false;
+        }
+        let Some(page) = &self.page else { return false };
+        let Some(c) = page.take_control() else { return false };
+        if std::env::var_os("PHAI_BROWSER_DEBUG").is_some() {
+            eprintln!("phai-browser: showing what the page asked");
+        }
+        let at = self.page_rect();
+        match &c {
+            C::SelectElement(s) => {
+                let r = s.position();
+                let chosen = s.selected_options();
+                let mut items = Vec::new();
+                let add = |o: &servo::SelectElementOption, items: &mut Vec<MenuItem>| {
+                    let id = if o.is_disabled { String::new() } else { format!("sel:{}", o.id) };
+                    // the one chosen now marked, as Chrome marks it
+                    let item = MenuItem::new(&id, &o.label);
+                    items.push(if chosen.contains(&o.id) { item.icon("ok") } else { item });
+                };
+                for o in s.options() {
+                    match o {
+                        servo::SelectElementOptionOrOptgroup::Option(o) => add(o, &mut items),
+                        servo::SelectElementOptionOrOptgroup::Optgroup { label, options } => {
+                            items.push(MenuItem::new("", label));
+                            for o in options {
+                                add(o, &mut items);
+                            }
+                        }
+                    }
+                }
+                let width = (r.max.x - r.min.x).max(180);
+                let mut m = Menu::new(items, at.x + r.min.x + width, at.y + r.max.y + 2);
+                m.width = width;
+                self.live.menu = Some(m);
+            }
+            C::ContextMenu(cm) => {
+                let r = cm.position();
+                let items = cm
+                    .items()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, it)| match it {
+                        servo::ContextMenuItem::Item { label, enabled, .. } => MenuItem::new(&if *enabled { format!("ctx:{i}") } else { String::new() }, &self.context_words(label)),
+                        servo::ContextMenuItem::Separator => MenuItem::line(),
+                    })
+                    .collect();
+                let mut m = Menu::new(items, at.x + r.min.x + 240, at.y + r.min.y);
+                m.width = 240;
+                self.live.menu = Some(m);
+            }
+            C::SimpleDialog(d) => {
+                // as Chrome: "<site> says", or "This page says" for a page with no site (a file)
+                let host = page.host();
+                let title = if host.is_empty() { self.w("หน้านี้บอกว่า", "This page says").to_string() } else { format!("{host} {}", self.w("บอกว่า", "says")) };
+                let (ok, cancel) = (self.w("ตกลง", "OK"), self.w("ยกเลิก", "Cancel"));
+                let mut dlg = match d {
+                    servo::SimpleDialog::Alert(a) => Dialog::alert(&title, a.message(), ok),
+                    servo::SimpleDialog::Confirm(c) => Dialog::confirm(&title, c.message(), cancel, ok),
+                    servo::SimpleDialog::Prompt(p) => Dialog::prompt(&title, p.message(), p.current_value(), cancel, ok),
+                };
+                dlg.top = at.y + 6;
+                self.live.dialog = Some(dlg);
+            }
+            C::FilePicker(f) => self.orders.push(Order::PickFiles { many: f.allow_select_multiple() }),
+            C::Tooltip(t) => {
+                let text = t.text.clone();
+                self.say(&text);
+                return true;
+            }
+            // an input method (the system's keyboard does it) and a colour picker: not asked yet
+            _ => return true,
+        }
+        self.control = Some(c);
+        true
+    }
+
+    /// A right-click menu's words in the window's language (Servo's are English).
+    fn context_words(&self, label: &str) -> String {
+        if self.live.english.is_some() {
+            return label.to_string();
+        }
+        match label {
+            "Back" => "ย้อนกลับ",
+            "Forward" => "ไปข้างหน้า",
+            "Reload" => "โหลดซ้ำ",
+            "Copy Link" => "คัดลอกที่อยู่ลิงก์",
+            "Open Link in New View" | "Open Link in New Tab" => "เปิดลิงก์ในแท็บใหม่",
+            "Copy Image Link" => "คัดลอกที่อยู่รูปภาพ",
+            "Open Image in New View" | "Open Image in New Tab" => "เปิดรูปภาพในแท็บใหม่",
+            "Cut" => "ตัด",
+            "Copy" => "คัดลอก",
+            "Paste" => "วาง",
+            "Select All" => "เลือกทั้งหมด",
+            other => other,
+        }
+        .to_string()
     }
 
     /// Words in the window's language: Thai, or English when chosen.
@@ -210,7 +327,11 @@ impl Browser {
             "zoom_in" => self.zoom(Some(true)),
             "zoom_out" => self.zoom(Some(false)),
             "zoom_reset" => self.zoom(None),
-            "fullscreen" => self.orders.push(Order::Fullscreen),
+            "fullscreen" => {
+                // full screen from the menu: the menu goes with it
+                self.live.menu = None;
+                self.orders.push(Order::Fullscreen);
+            }
             "save_page" => {
                 if let Some(u) = self.page.as_ref().and_then(|p| url::Url::parse(&p.url()).ok()).filter(|u| matches!(u.scheme(), "http" | "https")) {
                     self.downloads.push(crate::download::Download::start(u, crate::download::folder()));
@@ -381,6 +502,8 @@ impl Program for Browser {
             Key::Down => p.named(N::ArrowDown),
             Key::Home => p.named(N::Home),
             Key::End => p.named(N::End),
+            // the page's own editing keys: copy, cut, paste, select all, undo, redo
+            Key::Ctrl(c @ ('c' | 'x' | 'v' | 'a' | 'z' | 'y'), false) => p.ctrl(c),
             Key::Ctrl(..) | Key::F(_) => {}
         }
     }
@@ -476,7 +599,49 @@ impl Program for Browser {
     }
 
     fn menu(&mut self, id: &str) {
+        use servo::EmbedderControl as C;
+        if let Some(n) = id.strip_prefix("sel:").and_then(|n| n.parse::<usize>().ok()) {
+            if let Some(C::SelectElement(mut s)) = self.control.take() {
+                s.select(vec![n]);
+                s.submit();
+            }
+            return;
+        }
+        if let Some(i) = id.strip_prefix("ctx:").and_then(|n| n.parse::<usize>().ok()) {
+            if let Some(C::ContextMenu(cm)) = self.control.take() {
+                if let Some(servo::ContextMenuItem::Item { action, .. }) = cm.items().get(i).cloned() {
+                    cm.select(action);
+                }
+            }
+            return;
+        }
         self.choose(id);
+    }
+
+    fn dialog(&mut self, id: &str, typed: Option<String>) {
+        use servo::EmbedderControl as C;
+        if let Some(C::SimpleDialog(d)) = self.control.take() {
+            match (d, id) {
+                (servo::SimpleDialog::Prompt(mut p), "ok") => {
+                    p.set_current_value(&typed.unwrap_or_default());
+                    p.confirm();
+                }
+                (d, "ok") => d.confirm(),
+                (d, _) => d.dismiss(),
+            }
+        }
+    }
+
+    fn files_chosen(&mut self, paths: Vec<std::path::PathBuf>) {
+        use servo::EmbedderControl as C;
+        if let Some(C::FilePicker(mut f)) = self.control.take() {
+            if paths.is_empty() {
+                f.dismiss();
+            } else {
+                f.select(&paths);
+                f.submit();
+            }
+        }
     }
 
     fn cursor(&self, x: i32, y: i32) -> Option<Cursor> {
@@ -495,6 +660,8 @@ impl Program for Browser {
     fn tick(&mut self) -> bool {
         let Some(p) = &mut self.page else { return false };
         let mut news = p.tick();
+        news |= self.take_control();
+        let Some(p) = &mut self.page else { return news };
         for u in p.take_downloads() {
             self.downloads.push(crate::download::Download::start(u, crate::download::folder()));
             news = true;

@@ -18,8 +18,8 @@ mod places;
 
 use std::time::{Duration, Instant};
 
-/// The page opened when none is given.
-pub const HOME: &str = "https://th.wikipedia.org/";
+/// The page a new window or tab opens: blank, as the owner asked ("new page หรือ new tab ให้เป็น blank").
+pub const HOME: &str = "about:blank";
 
 /// The console of whoever started us (a picture mode run from a terminal prints there).
 #[cfg(windows)]
@@ -76,16 +76,8 @@ fn main() {
             // (each `--click` in turn)
             let clicks: Vec<(i32, i32)> = args.windows(2).filter(|w| w[0] == "--click").filter_map(|w| w[1].split_once(',')).filter_map(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))).collect();
             for (x, y) in clicks {
-                // as phai-app takes a click: a control's first, else the page's
-                use phai_app::{Pointer, Program};
-                let area = phai_surface::Rect::new(0, 0, browser_ui::FORM.size[0], browser_ui::FORM.size[1]);
-                b.pointer(Pointer::Move(x, y));
-                if let Some(c) = browser_ui::FORM.hit(area, b.live(), x, y) {
-                    b.clicked(c);
-                } else {
-                    b.pointer(Pointer::Down(x, y, 0x110));
-                    b.pointer(Pointer::Up(x, y, 0x110));
-                }
+                // as phai-app takes a click: a dialog's, a menu's, a control's, else the page's
+                phai_app::click(&mut b, x, y);
                 wait(&mut b);
             }
             let c = phai_app::picture(&mut b, None);

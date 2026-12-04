@@ -82,7 +82,7 @@ id = "address"
 class = "address"
 text = "ค้นหาหรือพิมพ์ที่อยู่เว็บ"
 text_en = "Search or type a web address"
-font_size = 11
+font_size = 9
 bounds = [148, 40, 870, 34]
 anchor = "left right top"
 
@@ -103,6 +103,13 @@ image = "menu"
 bounds = [1062, 40, 34, 34]
 anchor = "right top"
 on_click = "open_menu"
+
+[[control]]
+kind = "panel"
+id = "divider"
+class = "line"
+bounds = [0, 77, 1100, 1]
+anchor = "left right top"
 
 [[control]]
 kind = "panel"
