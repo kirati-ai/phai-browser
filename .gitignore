@@ -1,3 +1,9 @@
 servo/
 target/
 *.log
+shots/*.png
+!shots/phai-erp.png
+shots/*.log
+build.log
+bootstrap*.log
+uv-install.log
