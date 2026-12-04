@@ -221,3 +221,34 @@ The owner allowed the downloads and asked for it to be carried to done ("อน�
   99 MB, 92 files, 282 MB installed. Pushed to github.com/kirati-ai/phai-browser (main) at 17:52.
 - Not yet: installing it over the copy in %LOCALAPPDATA%\Programs\Phai Browser (close Phai Browser
   first); the auto mode of the assistant's session would not let it start or look for the program.
+
+## 2026-12-04, 18:40: compact and clean as Chrome; the ⋮ menu; themes; the pointer's shapes
+
+The owner's list, in order: no "เปิดด้วย Firefox"; a click on the address chooses all of it; the
+toolbar not bold; a ⋮ menu as Chrome's ("เอาทั้งหมดเลย ถ้าเป็นไปได้"); themes to choose, light by
+default ("สีเขียวดำ มันมืดไป"); the pointer a hand on links (CSS's `cursor`); compact and clean,
+Chrome as the model. Everything was made in Studio's crates first (the owner: "ถ้า ai ทำได้ phai
+studio ก็ต้องทำได้เหมือนๆ กัน"):
+- phai-studio 4b55365: phai-surface's `Theme` (LIGHT, DARK, PHAI), `Menu`/`MenuItem` (a Phai form's
+  `[[menu]]` is written as `menu_main()`), `Cursor` (CSS's 35 keywords), class `address` (first
+  click chooses all; Ctrl+A), panel class `field` (the grey pill), label class `float` (the status
+  chip over the page, drawn by `draw_over` after the program's own drawing); no bold on flat
+  buttons or tabs. Studio's docs/phaiform.md says so.
+- phai-os e228c54: phai-app opens/closes menus, shows Windows' cursor for each CSS shape
+  (WM_SETCURSOR), Ctrl+letter and F-keys, `Program::order` (full screen, minimize, close), the
+  window in the form's theme.
+- browser.phf: tabs 36 px, bar 42 px, the address a pill with the site icon and ☆ in it, ⋮ at the
+  end; the clock button and the status line gone (history is in the menu; the status a chip only
+  when there is something: a link's address, loading, a download). The menu: new tab/window/
+  private window, history, downloads, bookmarks, clear history, zoom − 100% + and full screen,
+  save page, theme (สว่าง มืด มรกต, kept in settings.txt), about, quit; Chrome's shortcuts (Ctrl+T,
+  N, Shift+N, H, J, Shift+O, S, W, L, R, =, -, 0, F5, F6, F11). The address hides "https://".
+- Evidence: phai-surface 19 tests, phai-form's surface tests 3, phai-app 9, phai-browser 6, all
+  passed; build 21 s then 11 s; pictures shots/compact.png and shots/compact-menu.png (not in git).
+- Not yet: find in page (Servo has no API for it), print, translate, passwords; the installer not
+  made again; the menu and pointer shapes not yet tried by hand in the real window. The
+  Wikipedia icons drawn as black squares are Servo's (CSS mask-image), not the shell's.
+- Studio's own Build is slower for this project today: it changes RUSTFLAGS (Servo's whole build
+  again) and does not know build.ps1's environment (LLVM, GStreamer, servo/target). Proposed:
+  `[package.metadata.phai.build]` in Cargo.toml for a project's environment and target folder.
+- Asked, not started: Google sign-in (the owner: "น่าจะมี sign ของ google ก็ดีนะ").

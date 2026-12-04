@@ -36,6 +36,10 @@ struct Heard {
     downloads: RefCell<Vec<url::Url>>,
     /// The tab reached a file: it goes back to the page before.
     step_back: Cell<bool>,
+    /// The pointer's shape the page wants (a link: the hand), as CSS's `cursor`.
+    cursor: Cell<servo::Cursor>,
+    /// What the page says of where the pointer is (a link's address).
+    status: RefCell<Option<String>>,
 }
 
 impl WebViewDelegate for Heard {
@@ -68,9 +72,59 @@ impl WebViewDelegate for Heard {
             request.allow();
         }
     }
+    fn notify_cursor_changed(&self, _: WebView, cursor: servo::Cursor) {
+        self.cursor.set(cursor);
+    }
+    fn notify_status_text_changed(&self, _: WebView, status: Option<String>) {
+        *self.status.borrow_mut() = status;
+        self.changed.set(true);
+    }
     fn notify_load_status_changed(&self, _: WebView, status: LoadStatus) {
         self.loading.set(!matches!(status, LoadStatus::Complete));
         self.changed.set(true);
+    }
+}
+
+/// Servo's pointer shape as Phai's: both are CSS's `cursor` keywords.
+pub fn cursor_of(c: servo::Cursor) -> phai_surface::Cursor {
+    use phai_surface::Cursor as P;
+    use servo::Cursor as S;
+    match c {
+        S::None => P::None,
+        S::Default => P::Default,
+        S::Pointer => P::Pointer,
+        S::ContextMenu => P::ContextMenu,
+        S::Help => P::Help,
+        S::Progress => P::Progress,
+        S::Wait => P::Wait,
+        S::Cell => P::Cell,
+        S::Crosshair => P::Crosshair,
+        S::Text => P::Text,
+        S::VerticalText => P::VerticalText,
+        S::Alias => P::Alias,
+        S::Copy => P::Copy,
+        S::Move => P::Move,
+        S::NoDrop => P::NoDrop,
+        S::NotAllowed => P::NotAllowed,
+        S::Grab => P::Grab,
+        S::Grabbing => P::Grabbing,
+        S::EResize => P::EResize,
+        S::NResize => P::NResize,
+        S::NeResize => P::NeResize,
+        S::NwResize => P::NwResize,
+        S::SResize => P::SResize,
+        S::SeResize => P::SeResize,
+        S::SwResize => P::SwResize,
+        S::WResize => P::WResize,
+        S::EwResize => P::EwResize,
+        S::NsResize => P::NsResize,
+        S::NeswResize => P::NeswResize,
+        S::NwseResize => P::NwseResize,
+        S::ColResize => P::ColResize,
+        S::RowResize => P::RowResize,
+        S::AllScroll => P::AllScroll,
+        S::ZoomIn => P::ZoomIn,
+        S::ZoomOut => P::ZoomOut,
     }
 }
 
@@ -269,6 +323,21 @@ impl Page {
     }
     pub fn loading(&self) -> bool {
         self.tab().heard.loading.get()
+    }
+    /// The shown page's zoom (1 is 100 %).
+    pub fn zoom(&self) -> f32 {
+        self.tab().webview.page_zoom()
+    }
+    pub fn set_zoom(&self, z: f32) {
+        self.tab().webview.set_page_zoom(z);
+    }
+    /// The pointer's shape the shown page wants, as Phai's (the same CSS list).
+    pub fn cursor(&self) -> phai_surface::Cursor {
+        cursor_of(self.tab().heard.cursor.get())
+    }
+    /// What the shown page says of where the pointer is (a link's address), if anything.
+    pub fn status(&self) -> Option<String> {
+        self.tab().heard.status.borrow().clone().filter(|s| !s.is_empty())
     }
 
     fn at(x: i32, y: i32) -> WebViewPoint {

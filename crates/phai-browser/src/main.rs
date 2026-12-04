@@ -35,7 +35,7 @@ fn parent_console() {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     #[cfg(windows)]
-    if args.first().is_some_and(|a| a.starts_with("--")) {
+    if args.first().is_some_and(|a| a.starts_with("--") && a != "--private") {
         parent_console();
     }
     let num = |i: usize, d: u32| args.get(i).and_then(|v| v.parse().ok()).unwrap_or(d);
@@ -94,8 +94,15 @@ fn main() {
             }
             println!("phai-browser: the window, {} x {}, at {}", c.w, c.h, b.url());
         }
+        // a private window: nothing kept in the history
+        Some("--private") => {
+            let mut b = browser::Browser::open_as(args.get(1).map(String::as_str).unwrap_or(HOME), true);
+            if let Err(e) = phai_app::run("เว็บ", "phai-browser", &mut b) {
+                fail(&e.to_string());
+            }
+        }
         Some(a) if a.starts_with("--") => {
-            eprintln!("usage: phai-browser [URL] | --window OUT.png URL [SECONDS] [--tab URL] [--click X,Y] | --picture URL OUT.ppm [WIDTH HEIGHT SECONDS]");
+            eprintln!("usage: phai-browser [URL] | --private [URL] | --window OUT.png URL [SECONDS] [--tab URL] [--click X,Y] | --picture URL OUT.ppm [WIDTH HEIGHT SECONDS]");
             std::process::exit(2);
         }
         given => {

@@ -2,11 +2,14 @@
 //! The form itself is in browser_ui.rs, which Phai Studio writes from browser.phf; the page in
 //! the panel "page" is Servo's pixels (page.rs).
 
-use crate::browser_ui::{clicked, BrowserEvents, FORM};
+use crate::browser_ui::{clicked, menu_main, BrowserEvents, FORM};
 use crate::page::{self, Page};
 use crate::places;
-use phai_app::{Key, Pointer, Program};
-use phai_surface::{Control, Edit, Form, Live, Painter, Rect, TabHit, Tabs, DIM};
+use phai_app::{Key, Order, Pointer, Program};
+use phai_surface::{Control, Cursor, Edit, Form, Live, Menu, Painter, Rect, TabHit, Tabs, Theme};
+
+/// The page sizes the zoom steps through, as Chrome's (1 is 100 %).
+const ZOOMS: [f32; 15] = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 
 pub struct Browser {
     live: Live,
@@ -19,12 +22,23 @@ pub struct Browser {
     kept: String,
     /// The downloads, newest last.
     downloads: Vec<crate::download::Download>,
+    /// A private window: nothing goes into the history.
+    private: bool,
+    /// What the window is asked to do next (full screen, close).
+    orders: Vec<Order>,
 }
 
 impl Browser {
     /// The window, opening `url`.
     pub fn open(url: &str) -> Browser {
-        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new() };
+        Browser::open_as(url, false)
+    }
+
+    /// The window, opening `url`; `private`: a private window (no history kept).
+    pub fn open_as(url: &str, private: bool) -> Browser {
+        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new() };
+        // the theme chosen last, light when none was (the owner: "default theme เป็นสีสว่าง")
+        b.live.theme = places::setting("theme").and_then(|t| Theme::named(&t)).unwrap_or(Theme::LIGHT);
         b.live.edits.insert("address".into(), Edit::new(url));
         let r = b.page_rect();
         match page::address(url).ok_or_else(|| format!("ที่อยู่นี้ใช้ไม่ได้: {url}")).and_then(|u| Page::open(u, r.w as u32, r.h as u32)) {
@@ -49,21 +63,17 @@ impl Browser {
         let (shown, names) = p.tabs();
         self.live.tabs.insert("tabs".into(), Tabs { names, shown });
         // a page that has finished loading goes into the history, once
-        if !p.loading() && places::worth_keeping(&p.url()) && self.kept != p.url() {
+        if !self.private && !p.loading() && places::worth_keeping(&p.url()) && self.kept != p.url() {
             self.kept = p.url();
             let _ = places::add(&places::folder().join("history.txt"), &p.url(), &p.title());
         }
-        let (url, title) = (page::readable(&p.url()), p.title());
-        let status = match (p.loading(), title.is_empty()) {
-            (true, _) => "กำลังเปิด…".to_string(),
-            (false, true) => url.clone(),
-            (false, false) => title,
-        };
-        // a download going, or the last one's end, says how it is
-        let status = match self.downloads.last() {
-            Some(d) => d.words(),
-            None => status,
-        };
+        // the address as Chrome shows it while it is not typed in: without "https://"
+        let url = page::readable(&p.url());
+        let url = url.strip_prefix("https://").map(str::to_string).unwrap_or(url);
+        // the chip over the page's corner, as Chrome's: a link's address under the pointer, else
+        // loading, else a download going; nothing at all when there is nothing to say
+        let going = self.downloads.iter().rev().find(|d| d.going()).map(|d| d.words());
+        let status = p.status().map(|s| page::readable(&s)).or_else(|| p.loading().then(|| "กำลังเปิด…".to_string())).or(going).unwrap_or_default();
         self.live.set_text("status", status);
         if self.live.focus.as_deref() != Some("address") {
             let typed = self.live.edits.get("address").map(|e| e.text.clone());
@@ -96,9 +106,111 @@ impl Browser {
         self.show();
     }
 
-    /// The current address, for another browser.
+    /// The current address.
     pub fn url(&self) -> String {
         self.page.as_ref().map(Page::url).unwrap_or_default()
+    }
+
+    /// A page of Phai Browser's own, opened in the tab shown.
+    fn own_page(&mut self, name: &str, html: &str) {
+        match (places::write_page(name, html), &self.page) {
+            (Ok(u), Some(p)) => p.load(u),
+            (Err(e), _) => self.live.set_text("status", format!("เปิดหน้านี้ไม่ได้: {e}")),
+            _ => {}
+        }
+    }
+
+    /// The zoom one step in (`up`) or out, or back to 100 %.
+    fn zoom(&mut self, step: Option<bool>) {
+        let Some(p) = &self.page else { return };
+        let now = p.zoom();
+        let z = match step {
+            None => 1.0,
+            Some(true) => ZOOMS.iter().copied().find(|z| *z > now + 0.001).unwrap_or(now),
+            Some(false) => ZOOMS.iter().rev().copied().find(|z| *z < now - 0.001).unwrap_or(now),
+        };
+        p.set_zoom(z);
+        // an open menu shows the new size
+        if let Some(m) = &mut self.live.menu {
+            set_zoom_words(m, z);
+        }
+    }
+
+    /// Another window of Phai Browser (`private`: a private one), as its own program.
+    fn new_window(&mut self, private: bool) {
+        let mut c = match std::env::current_exe() {
+            Ok(exe) => std::process::Command::new(exe),
+            Err(e) => return self.live.set_text("status", format!("เปิดหน้าต่างใหม่ไม่ได้: {e}")),
+        };
+        if private {
+            c.arg("--private");
+        }
+        if let Err(e) = c.spawn() {
+            self.live.set_text("status", format!("เปิดหน้าต่างใหม่ไม่ได้: {e}"));
+        }
+    }
+
+    /// What a menu row (or a shortcut) does.
+    fn choose(&mut self, id: &str) {
+        let dir = places::folder();
+        match id {
+            "new_tab" => self.tab("tabs", TabHit::New),
+            "new_window" => self.new_window(false),
+            "private_window" => self.new_window(true),
+            "history" => {
+                let html = places::page("ประวัติ", &places::read(&dir.join("history.txt")), 500, "ยังไม่มีประวัติ");
+                self.own_page("history", &html);
+            }
+            "bookmarks" => {
+                let html = places::page("ที่คั่นหน้า", &places::read(&dir.join("bookmarks.txt")), 500, "ยังไม่มีที่คั่นหน้า: กดปุ่ม ☆ บนหน้าที่อยากเก็บไว้");
+                self.own_page("bookmarks", &html);
+            }
+            "downloads" => {
+                let html = places::page("ดาวน์โหลด", &places::files(&crate::download::folder()), 500, "ยังไม่มีไฟล์ที่ดาวน์โหลด");
+                self.own_page("downloads", &html);
+            }
+            "clear_history" => {
+                let words = match std::fs::write(dir.join("history.txt"), "") {
+                    Ok(()) => "ล้างประวัติการท่องเว็บแล้ว (ที่คั่นหน้ายังอยู่)".to_string(),
+                    Err(e) => format!("ล้างประวัติไม่ได้: {e}"),
+                };
+                self.kept.clear();
+                self.live.set_text("status", words);
+            }
+            "zoom_in" => self.zoom(Some(true)),
+            "zoom_out" => self.zoom(Some(false)),
+            "zoom_reset" => self.zoom(None),
+            "fullscreen" => self.orders.push(Order::Fullscreen),
+            "save_page" => {
+                if let Some(u) = self.page.as_ref().and_then(|p| url::Url::parse(&p.url()).ok()).filter(|u| matches!(u.scheme(), "http" | "https")) {
+                    self.downloads.push(crate::download::Download::start(u, crate::download::folder()));
+                }
+            }
+            "about" => {
+                let html = places::about(env!("CARGO_PKG_VERSION"));
+                self.own_page("about", &html);
+            }
+            "quit" => self.orders.push(Order::Close),
+            t if t.starts_with("theme_") => {
+                if let Some(th) = Theme::named(&t["theme_".len()..]) {
+                    self.live.theme = th;
+                    let _ = places::set_setting("theme", th.name);
+                }
+            }
+            _ => {}
+        }
+        self.show();
+    }
+}
+
+/// The menu's zoom row shows the page's size.
+fn set_zoom_words(m: &mut Menu, z: f32) {
+    for it in &mut m.items {
+        for (id, words) in &mut it.parts {
+            if id.is_empty() && words.ends_with('%') {
+                *words = format!("{}%", (z * 100.0).round() as i32);
+            }
+        }
     }
 }
 
@@ -139,30 +251,12 @@ impl BrowserEvents for Browser {
         self.live.set_text("status", words);
     }
 
-    fn places(&mut self, _sender: &Control) {
-        // one page of Phai Browser's own: the bookmarks, then the history
-        let dir = places::folder();
-        let marks = places::page("ที่คั่นหน้า", &places::read(&dir.join("bookmarks.txt")), 500, "ยังไม่มีที่คั่นหน้า: กดปุ่มที่คั่นบนหน้าที่อยากเก็บไว้");
-        let history = places::page("ประวัติ", &places::read(&dir.join("history.txt")), 300, "ยังไม่มีประวัติ");
-        // the two lists on one page: the second's body after the first's
-        let body = |h: &str| h.split_once("<body>").and_then(|(_, b)| b.split_once("</body>")).map(|(b, _)| b.to_string()).unwrap_or_default();
-        let html = marks.replace("</body>", &format!("<hr style=\"border:0;height:24px\">{}</body>", body(&history))).replacen("<title>ที่คั่นหน้า</title>", "<title>ที่คั่นหน้าและประวัติ</title>", 1);
-        match (places::write_page("places", &html), &self.page) {
-            (Ok(u), Some(p)) => p.load(u),
-            (Err(e), _) => self.live.set_text("status", format!("เปิดประวัติไม่ได้: {e}")),
-            _ => {}
-        }
-    }
-
-    fn firefox(&mut self, _sender: &Control) {
-        // the same address in Firefox, Phai Desktop's second browser, for the sites Servo cannot draw yet
-        let url = self.url();
-        if !url.is_empty() {
-            match std::process::Command::new("firefox").arg(&url).spawn() {
-                Ok(_) => self.live.set_text("status", "เปิดใน Firefox แล้ว"),
-                Err(e) => self.live.set_text("status", format!("เปิด Firefox ไม่ได้: {e}")),
-            }
-        }
+    fn open_menu(&mut self, _sender: &Control) {
+        // the ⋮ menu (designed in browser.phf), its top-right corner under the button
+        let Some(r) = FORM.rect(self.area, "menu") else { return };
+        let mut m = Menu::new(menu_main(), r.right(), r.bottom() + 2);
+        set_zoom_words(&mut m, self.page.as_ref().map(Page::zoom).unwrap_or(1.0));
+        self.live.menu = Some(m);
     }
 }
 
@@ -185,6 +279,45 @@ impl Program for Browser {
 
     fn key(&mut self, k: Key) {
         use servo::NamedKey as N;
+        // the window's shortcuts, as Chrome's
+        let short = match k {
+            Key::Ctrl('t', false) => Some("new_tab"),
+            Key::Ctrl('n', false) => Some("new_window"),
+            Key::Ctrl('n', true) => Some("private_window"),
+            Key::Ctrl('h', false) => Some("history"),
+            Key::Ctrl('j', false) => Some("downloads"),
+            Key::Ctrl('o', true) => Some("bookmarks"),
+            Key::Ctrl('s', false) => Some("save_page"),
+            Key::Ctrl('=', _) => Some("zoom_in"),
+            Key::Ctrl('-', _) => Some("zoom_out"),
+            Key::Ctrl('0', _) => Some("zoom_reset"),
+            Key::F(11) => Some("fullscreen"),
+            Key::F(5) | Key::Ctrl('r', false) => {
+                if let Some(p) = &self.page {
+                    p.reload();
+                }
+                return;
+            }
+            Key::Ctrl('w', false) => {
+                if let Some(i) = self.page.as_ref().map(|p| p.tabs().0) {
+                    self.tab("tabs", TabHit::Close(i));
+                }
+                return;
+            }
+            Key::Ctrl('l', false) | Key::F(6) => {
+                // to the address box, all of it chosen
+                self.live.focus = Some("address".into());
+                if let Some(e) = self.live.edits.get_mut("address") {
+                    e.select_all();
+                }
+                return;
+            }
+            _ => None,
+        };
+        if let Some(id) = short {
+            self.choose(id);
+            return;
+        }
         if self.live.focus.as_deref() == Some("address") {
             match k {
                 Key::Enter => self.go(),
@@ -207,6 +340,7 @@ impl Program for Browser {
             Key::Down => p.named(N::ArrowDown),
             Key::Home => p.named(N::Home),
             Key::End => p.named(N::End),
+            Key::Ctrl(..) | Key::F(_) => {}
         }
     }
 
@@ -250,7 +384,7 @@ impl Program for Browser {
             }
         }
         let words = if self.page.is_some() { "กำลังเปิด…" } else { self.trouble.as_str() };
-        p.text(words, 15.0, r.x + 24, r.y + 40, DIM, false);
+        p.text(words, 15.0, r.x + 24, r.y + 40, self.live.theme.dim, false);
     }
 
     fn tab(&mut self, _id: &str, hit: TabHit) {
@@ -296,7 +430,21 @@ impl Program for Browser {
     fn title(&self) -> Option<String> {
         // the page's title, and whose window it is
         let t = self.page.as_ref().map(Page::title).unwrap_or_default();
-        Some(if t.is_empty() { "Phai Browser".to_string() } else { format!("{t} - Phai Browser") })
+        let who = if self.private { "Phai Browser (ส่วนตัว)" } else { "Phai Browser" };
+        Some(if t.is_empty() { who.to_string() } else { format!("{t} - {who}") })
+    }
+
+    fn menu(&mut self, id: &str) {
+        self.choose(id);
+    }
+
+    fn cursor(&self, x: i32, y: i32) -> Option<Cursor> {
+        // on the page: the shape the page wants there (a link's hand, a text's I-beam)
+        self.on_page(x, y).and(self.page.as_ref()).map(Page::cursor)
+    }
+
+    fn order(&mut self) -> Option<Order> {
+        (!self.orders.is_empty()).then(|| self.orders.remove(0))
     }
 
     fn busy(&self) -> bool {

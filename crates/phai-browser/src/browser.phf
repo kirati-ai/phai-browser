@@ -2,7 +2,9 @@
 # writes browser_ui.rs. As a web browser is laid out: no title bar (frameless; the window's own
 # buttons go in the corner "caption"), the row of tabs at the top (kind tabs), the
 # bar under it in the colour of the tab shown (panel class bar) with the buttons and the address,
-# then the page, drawn by Servo into the panel "page".
+# then the page, drawn by Servo into the panel "page". Compact and clean, as Chrome is (the owner,
+# 2026-12-04: "compact พวกใหญ่ๆ เอาออกไปให้หมด และ clean", "ดูตัวอย่าง chrome เป็นหลัก"): the address a
+# grey pill with the ☆ inside it, the ⋮ menu at the end, the status a chip over the page.
 format = 1
 
 [form]
@@ -15,21 +17,21 @@ platform = "phai"
 kind = "tabs"
 id = "tabs"
 image = "web"
-bounds = [0, 0, 962, 42]
+bounds = [0, 0, 962, 36]
 anchor = "left right top"
 
 [[control]]
 kind = "panel"
 id = "caption"
 class = "frame"
-bounds = [962, 0, 138, 42]
+bounds = [962, 0, 138, 36]
 anchor = "right top"
 
 [[control]]
 kind = "panel"
 id = "bar"
 class = "bar"
-bounds = [0, 42, 1100, 48]
+bounds = [0, 36, 1100, 42]
 anchor = "left right top"
 
 [[control]]
@@ -37,7 +39,7 @@ kind = "button"
 id = "back"
 class = "flat"
 image = "back"
-bounds = [10, 47, 38, 38]
+bounds = [6, 40, 34, 34]
 anchor = "left top"
 on_click = "back"
 
@@ -46,7 +48,7 @@ kind = "button"
 id = "forward"
 class = "flat"
 image = "forward"
-bounds = [52, 47, 38, 38]
+bounds = [42, 40, 34, 34]
 anchor = "left top"
 on_click = "forward"
 
@@ -55,14 +57,32 @@ kind = "button"
 id = "reload"
 class = "flat"
 image = "restart"
-bounds = [94, 47, 38, 38]
+bounds = [78, 40, 34, 34]
 anchor = "left top"
 on_click = "reload"
 
 [[control]]
+kind = "panel"
+id = "field"
+class = "field"
+bounds = [118, 40, 940, 34]
+anchor = "left right top"
+
+[[control]]
+kind = "picture"
+id = "site"
+class = "dim"
+image = "web-16"
+bounds = [132, 49, 16, 16]
+anchor = "left top"
+
+[[control]]
 kind = "edit"
 id = "address"
-bounds = [140, 47, 680, 38]
+class = "address"
+text = "ค้นหาหรือพิมพ์ที่อยู่เว็บ"
+font_size = 11
+bounds = [148, 40, 870, 34]
 anchor = "left right top"
 
 [[control]]
@@ -70,38 +90,49 @@ kind = "button"
 id = "bookmark"
 class = "flat"
 image = "bookmark"
-bounds = [828, 47, 38, 38]
+bounds = [1022, 42, 30, 30]
 anchor = "right top"
 on_click = "bookmark"
 
 [[control]]
 kind = "button"
-id = "places"
+id = "menu"
 class = "flat"
-image = "clock"
-bounds = [870, 47, 38, 38]
+image = "menu"
+bounds = [1062, 40, 34, 34]
 anchor = "right top"
-on_click = "places"
-
-[[control]]
-kind = "button"
-id = "firefox"
-class = "flat"
-text = "เปิดด้วย Firefox"
-image = "web"
-bounds = [914, 47, 176, 38]
-anchor = "right top"
-on_click = "firefox"
+on_click = "open_menu"
 
 [[control]]
 kind = "panel"
 id = "page"
-bounds = [0, 90, 1100, 602]
+bounds = [0, 78, 1100, 642]
 anchor = "all"
 
 [[control]]
 kind = "label"
 id = "status"
-class = "dim"
-bounds = [12, 694, 1076, 22]
-anchor = "left right bottom"
+class = "dim float"
+bounds = [4, 694, 640, 24]
+anchor = "left bottom"
+
+[[menu]]
+label = "main"
+items = [
+  { id = "new_tab", label = "แท็บใหม่", key = "Ctrl+T", glyph = "add" },
+  { id = "new_window", label = "หน้าต่างใหม่", key = "Ctrl+N", glyph = "window" },
+  { id = "private_window", label = "หน้าต่างส่วนตัวใหม่", key = "Ctrl+Shift+N", glyph = "key" },
+  { separator = true },
+  { id = "history", label = "ประวัติ", key = "Ctrl+H", glyph = "clock" },
+  { id = "downloads", label = "ดาวน์โหลด", key = "Ctrl+J", glyph = "disk" },
+  { id = "bookmarks", label = "ที่คั่นหน้า", key = "Ctrl+Shift+O", glyph = "bookmark" },
+  { id = "clear_history", label = "ล้างประวัติการท่องเว็บ", glyph = "delete" },
+  { separator = true },
+  { label = "ซูม", items = [{ id = "zoom_out", label = "−" }, { id = "zoom_level", label = "100%", disabled = true }, { id = "zoom_in", label = "+" }, { id = "fullscreen", label = "@restore" }] },
+  { separator = true },
+  { id = "save_page", label = "บันทึกหน้านี้", key = "Ctrl+S", glyph = "backup" },
+  { label = "ธีม", items = [{ id = "theme_light", label = "สว่าง" }, { id = "theme_dark", label = "มืด" }, { id = "theme_phai", label = "มรกต" }] },
+  { separator = true },
+  { id = "about", label = "เกี่ยวกับ Phai Browser", glyph = "help" },
+  { id = "quit", label = "ออก", glyph = "power" },
+]

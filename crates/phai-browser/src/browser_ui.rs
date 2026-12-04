@@ -12,20 +12,44 @@ pub static FORM: Form = Form {
     title: "เว็บ",
     size: [1100, 720],
     controls: &[
-        Control { kind: Kind::Tabs, id: "tabs", text: "", bounds: [0, 0, 962, 42], anchor: 7, class: "", image: "web", font_size: 0, bold: false, on_click: "" },
-        Control { kind: Kind::Panel, id: "caption", text: "", bounds: [962, 0, 138, 42], anchor: 6, class: "frame", image: "", font_size: 0, bold: false, on_click: "" },
-        Control { kind: Kind::Panel, id: "bar", text: "", bounds: [0, 42, 1100, 48], anchor: 7, class: "bar", image: "", font_size: 0, bold: false, on_click: "" },
-        Control { kind: Kind::Button, id: "back", text: "", bounds: [10, 47, 38, 38], anchor: 3, class: "flat", image: "back", font_size: 0, bold: false, on_click: "back" },
-        Control { kind: Kind::Button, id: "forward", text: "", bounds: [52, 47, 38, 38], anchor: 3, class: "flat", image: "forward", font_size: 0, bold: false, on_click: "forward" },
-        Control { kind: Kind::Button, id: "reload", text: "", bounds: [94, 47, 38, 38], anchor: 3, class: "flat", image: "restart", font_size: 0, bold: false, on_click: "reload" },
-        Control { kind: Kind::Edit, id: "address", text: "", bounds: [140, 47, 680, 38], anchor: 7, class: "", image: "", font_size: 0, bold: false, on_click: "" },
-        Control { kind: Kind::Button, id: "bookmark", text: "", bounds: [828, 47, 38, 38], anchor: 6, class: "flat", image: "bookmark", font_size: 0, bold: false, on_click: "bookmark" },
-        Control { kind: Kind::Button, id: "places", text: "", bounds: [870, 47, 38, 38], anchor: 6, class: "flat", image: "clock", font_size: 0, bold: false, on_click: "places" },
-        Control { kind: Kind::Button, id: "firefox", text: "เปิดด้วย Firefox", bounds: [914, 47, 176, 38], anchor: 6, class: "flat", image: "web", font_size: 0, bold: false, on_click: "firefox" },
-        Control { kind: Kind::Panel, id: "page", text: "", bounds: [0, 90, 1100, 602], anchor: 15, class: "", image: "", font_size: 0, bold: false, on_click: "" },
-        Control { kind: Kind::Label, id: "status", text: "", bounds: [12, 694, 1076, 22], anchor: 13, class: "dim", image: "", font_size: 0, bold: false, on_click: "" },
+        Control { kind: Kind::Tabs, id: "tabs", text: "", bounds: [0, 0, 962, 36], anchor: 7, class: "", image: "web", font_size: 0, bold: false, on_click: "" },
+        Control { kind: Kind::Panel, id: "caption", text: "", bounds: [962, 0, 138, 36], anchor: 6, class: "frame", image: "", font_size: 0, bold: false, on_click: "" },
+        Control { kind: Kind::Panel, id: "bar", text: "", bounds: [0, 36, 1100, 42], anchor: 7, class: "bar", image: "", font_size: 0, bold: false, on_click: "" },
+        Control { kind: Kind::Button, id: "back", text: "", bounds: [6, 40, 34, 34], anchor: 3, class: "flat", image: "back", font_size: 0, bold: false, on_click: "back" },
+        Control { kind: Kind::Button, id: "forward", text: "", bounds: [42, 40, 34, 34], anchor: 3, class: "flat", image: "forward", font_size: 0, bold: false, on_click: "forward" },
+        Control { kind: Kind::Button, id: "reload", text: "", bounds: [78, 40, 34, 34], anchor: 3, class: "flat", image: "restart", font_size: 0, bold: false, on_click: "reload" },
+        Control { kind: Kind::Panel, id: "field", text: "", bounds: [118, 40, 940, 34], anchor: 7, class: "field", image: "", font_size: 0, bold: false, on_click: "" },
+        Control { kind: Kind::Picture, id: "site", text: "", bounds: [132, 49, 16, 16], anchor: 3, class: "dim", image: "web-16", font_size: 0, bold: false, on_click: "" },
+        Control { kind: Kind::Edit, id: "address", text: "ค้นหาหรือพิมพ์ที่อยู่เว็บ", bounds: [148, 40, 870, 34], anchor: 7, class: "address", image: "", font_size: 11, bold: false, on_click: "" },
+        Control { kind: Kind::Button, id: "bookmark", text: "", bounds: [1022, 42, 30, 30], anchor: 6, class: "flat", image: "bookmark", font_size: 0, bold: false, on_click: "bookmark" },
+        Control { kind: Kind::Button, id: "menu", text: "", bounds: [1062, 40, 34, 34], anchor: 6, class: "flat", image: "menu", font_size: 0, bold: false, on_click: "open_menu" },
+        Control { kind: Kind::Panel, id: "page", text: "", bounds: [0, 78, 1100, 642], anchor: 15, class: "", image: "", font_size: 0, bold: false, on_click: "" },
+        Control { kind: Kind::Label, id: "status", text: "", bounds: [4, 694, 640, 24], anchor: 9, class: "dim float", image: "", font_size: 0, bold: false, on_click: "" },
     ],
 };
+
+/// The menu "main" as designed.
+pub fn menu_main() -> Vec<phai_surface::MenuItem> {
+    use phai_surface::MenuItem;
+    vec![
+        MenuItem::new("new_tab", "แท็บใหม่").icon("add").keys("Ctrl+T"),
+        MenuItem::new("new_window", "หน้าต่างใหม่").icon("window").keys("Ctrl+N"),
+        MenuItem::new("private_window", "หน้าต่างส่วนตัวใหม่").icon("key").keys("Ctrl+Shift+N"),
+        MenuItem::line(),
+        MenuItem::new("history", "ประวัติ").icon("clock").keys("Ctrl+H"),
+        MenuItem::new("downloads", "ดาวน์โหลด").icon("disk").keys("Ctrl+J"),
+        MenuItem::new("bookmarks", "ที่คั่นหน้า").icon("bookmark").keys("Ctrl+Shift+O"),
+        MenuItem::new("clear_history", "ล้างประวัติการท่องเว็บ").icon("delete").keys(""),
+        MenuItem::line(),
+        MenuItem::new("", "ซูม").icon("").parts(&[("zoom_out", "−"), ("", "100%"), ("zoom_in", "+"), ("fullscreen", "@restore")]),
+        MenuItem::line(),
+        MenuItem::new("save_page", "บันทึกหน้านี้").icon("backup").keys("Ctrl+S"),
+        MenuItem::new("", "ธีม").icon("").parts(&[("theme_light", "สว่าง"), ("theme_dark", "มืด"), ("theme_phai", "มรกต")]),
+        MenuItem::line(),
+        MenuItem::new("about", "เกี่ยวกับ Phai Browser").icon("help").keys(""),
+        MenuItem::new("quit", "ออก").icon("power").keys(""),
+    ]
+}
 
 /// What its controls do: the method each click calls, given the control clicked (as WinForms'
 /// sender: buttons may share a method). Each does nothing until the program says.
@@ -42,10 +66,7 @@ pub trait BrowserEvents {
     fn bookmark(&mut self, sender: &Control) {
         let _ = sender;
     }
-    fn places(&mut self, sender: &Control) {
-        let _ = sender;
-    }
-    fn firefox(&mut self, sender: &Control) {
+    fn open_menu(&mut self, sender: &Control) {
         let _ = sender;
     }
 }
@@ -57,8 +78,7 @@ pub fn clicked<E: BrowserEvents + ?Sized>(events: &mut E, c: &Control) {
         "forward" => events.forward(c),
         "reload" => events.reload(c),
         "bookmark" => events.bookmark(c),
-        "places" => events.places(c),
-        "firefox" => events.firefox(c),
+        "open_menu" => events.open_menu(c),
         _ => {}
     }
 }

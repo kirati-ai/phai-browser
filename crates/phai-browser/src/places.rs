@@ -110,14 +110,59 @@ pub fn page(title: &str, places: &[Place], most: usize, empty: &str) -> String {
         rows = format!("<p class=\"none\">{}</p>", escape(empty));
     }
     format!(
-        "<!doctype html><html lang=\"th\"><head><meta charset=\"utf-8\"><title>{t}</title><style>\
-body{{font-family:'Noto Sans Thai','IBM Plex Sans Thai',sans-serif;background:#0d1f17;color:#e6f5ec;margin:0;padding:28px 40px}}\
-h1{{font-weight:600;font-size:26px;margin:0 0 18px}}ul{{list-style:none;padding:0;margin:0}}\
-li{{padding:10px 14px;margin:0 0 8px;border-radius:12px;background:rgba(150,255,200,.07)}}\
-a{{color:#7ee2b0;text-decoration:none;font-size:17px}}small{{display:block;color:#8fb3a1;font-size:13px;margin-top:3px;word-break:break-all}}\
-.none{{color:#8fb3a1}}</style></head><body><h1>{t}</h1><ul>\n{rows}</ul></body></html>\n",
+        "<!doctype html><html lang=\"th\"><head><meta charset=\"utf-8\"><title>{t}</title><style>{STYLE}</style></head><body><h1>{t}</h1><ul>\n{rows}</ul></body></html>\n",
         t = escape(title)
     )
+}
+
+/// The look of Phai Browser's own pages: light and plain, as Chrome's own are.
+const STYLE: &str = "body{font-family:'Noto Sans Thai','IBM Plex Sans Thai',sans-serif;background:#f6f8f7;color:#1f2924;margin:0;padding:28px 48px;max-width:860px}\
+h1{font-weight:500;font-size:22px;margin:0 0 18px}ul{list-style:none;padding:0;margin:0;background:#fff;border-radius:10px;box-shadow:0 1px 3px rgba(0,0,0,.12)}\
+li{padding:10px 16px;border-bottom:1px solid #eef1ef}li:last-child{border-bottom:0}\
+a{color:#056e4d;text-decoration:none;font-size:15px}small{display:block;color:#5c6c64;font-size:12px;margin-top:2px;word-break:break-all}\
+.none{color:#5c6c64;padding:16px}p{line-height:1.7}";
+
+/// The files in `dir` (downloads), as places: newest last, each its file's address and name.
+pub fn files(dir: &Path) -> Vec<Place> {
+    let mut v: Vec<Place> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| {
+            let when = e.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+            let url = url::Url::from_file_path(e.path()).ok()?.to_string();
+            Some(Place { when, url, title: e.file_name().to_string_lossy().into_owned() })
+        })
+        .collect();
+    v.sort_by_key(|p| p.when);
+    v
+}
+
+/// The page "เกี่ยวกับ Phai Browser".
+pub fn about(version: &str) -> String {
+    format!(
+        "<!doctype html><html lang=\"th\"><head><meta charset=\"utf-8\"><title>เกี่ยวกับ Phai Browser</title><style>{STYLE}</style></head><body>\
+<h1>Phai Browser {v}</h1><p>เบราว์เซอร์ของไผ่: เปลือกของไผ่ (Rust ออกแบบด้วย Phai Studio) บนเครื่องยนต์ Servo (Rust, MPL 2.0)<br>\
+Monrak Net · วิทยาทาน ใช้ เรียน และต่อยอดได้ฟรี</p></body></html>\n",
+        v = escape(version)
+    )
+}
+
+/// A setting kept in `settings.txt` beside the history (`name=value` a line), if set.
+pub fn setting(name: &str) -> Option<String> {
+    let text = std::fs::read_to_string(folder().join("settings.txt")).ok()?;
+    text.lines().find_map(|l| l.split_once('=').filter(|(k, _)| k.trim() == name).map(|(_, v)| v.trim().to_string()))
+}
+
+/// Keeps a setting (the others in the file stay).
+pub fn set_setting(name: &str, value: &str) -> std::io::Result<()> {
+    let file = folder().join("settings.txt");
+    std::fs::create_dir_all(folder())?;
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let mut lines: Vec<String> = text.lines().filter(|l| l.split_once('=').is_none_or(|(k, _)| k.trim() != name)).map(str::to_string).collect();
+    lines.push(format!("{name}={value}"));
+    std::fs::write(file, lines.join("\n") + "\n")
 }
 
 /// Writes a page of Phai Browser's own to the folder (`page-NAME.html`) and gives its address.
