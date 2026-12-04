@@ -276,6 +276,23 @@ impl Program for Browser {
         self.show();
     }
 
+    fn frameless(&self) -> bool {
+        // the tabs take the title bar's place, as a web browser's do
+        true
+    }
+
+    fn drag_rects(&self, area: Rect) -> Vec<Rect> {
+        // the row of tabs past the + moves the window, as a title bar would
+        let Some(r) = FORM.rect(area, "tabs") else { return Vec::new() };
+        let n = self.live.tabs.get("tabs").map(|t| t.names.len()).unwrap_or(1);
+        let (_, plus) = phai_surface::tabs::places(r, n);
+        let x = plus.right() + 6;
+        let caption = FORM.rect(area, "caption").map(|c| Rect::new(c.x, c.y, c.w - phai_app::WINDOW_BUTTONS, c.h));
+        let mut v = vec![Rect::new(x, r.y, (r.right() - x).max(0), r.h)];
+        v.extend(caption.filter(|c| c.w > 0));
+        v
+    }
+
     fn title(&self) -> Option<String> {
         // the page's title, and whose window it is
         let t = self.page.as_ref().map(Page::title).unwrap_or_default();

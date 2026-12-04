@@ -200,3 +200,16 @@ The owner allowed the downloads and asked for it to be carried to done ("อน�
   The six nav buttons and the new/close buttons are gone.
 - Seen in the real Windows window: + opened a tab, an address typed with the keyboard loaded in
   it, a click on the first tab showed it again, the other tab lit under the pointer.
+
+## 2026-12-04, 16:40: no title bar; flat toolbar buttons (the owner: "ต้อง hide title bar ด้วย", "ปุ่มคลิก เอาเม้าส์ over แล้วค่อยแสดงขอบ")
+
+- phai-app's frameless window (phai-os 403aa67): no Windows title bar; the tabs are the top row;
+  phai-app draws minimize / maximize (restore when maximized) / close in the top-right corner
+  (a panel of Studio's new class `frame` under them), close red under the pointer; the empty part
+  of the tab row (past the +) moves the window, double-click maximizes, the edges resize, Snap works.
+  Asked through WM_NCHITTEST in the real window: empty tab row 2 (caption), a tab 1, close 1, the
+  top-left corner 13 (resize). Maximize and restore by clicks: IsZoomed true, then false.
+- The toolbar's buttons are Studio's new `flat` class (phai-studio 994d0bf): bare icons and words,
+  a soft light and rim only under the pointer; the + of the tab row likewise.
+- Not seen live: the hover lights (the test window stays behind other windows, so the real cursor
+  cannot reach it); both have unit tests (phai-surface, phai-app).
