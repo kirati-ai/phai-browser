@@ -13,7 +13,9 @@ use servo::{
     WheelMode,
 };
 
-/// Servo is driven here by asking it again and again; it needs no one woken.
+/// Servo, when it has work for the window's thread (a frame ready): the window's loop woken at
+/// once, so the frame is shown now and not at the loop's next 16 ms (Chrome shows a frame as
+/// soon as it is drawn).
 #[derive(Clone)]
 struct Waker;
 
@@ -21,7 +23,9 @@ impl EventLoopWaker for Waker {
     fn clone_box(&self) -> Box<dyn EventLoopWaker> {
         Box::new(Waker)
     }
-    fn wake(&self) {}
+    fn wake(&self) {
+        phai_app::wake();
+    }
 }
 
 /// Hears from the web view: a new frame is ready, the address, the title, loading.
