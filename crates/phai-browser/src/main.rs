@@ -64,9 +64,13 @@ fn main() {
             }
         }
         Some("--window") if args.len() >= 3 => {
+            // PHAI_SCALE=1.5: drawn as on a screen at 150 % (a test of sharpness)
+            if let Some(s) = std::env::var("PHAI_SCALE").ok().and_then(|s| s.parse::<f32>().ok()) {
+                phai_app::set_scale(s);
+            }
             let mut b = browser::Browser::open(&args[2]);
             // the page is laid out at the form's size: draw once so it knows it, then let Servo work
-            let _ = phai_app::picture(&mut b, None);
+            let _ = phai_app::picture_scaled(&mut b, None);
             let wait = |b: &mut browser::Browser| {
                 let start = Instant::now();
                 while start.elapsed() < Duration::from_secs(num(3, 15) as u64) {
@@ -121,7 +125,7 @@ fn main() {
                 }
                 println!("phai-browser: {} page(s) to print", p.pages.len());
             }
-            let c = phai_app::picture(&mut b, None);
+            let c = phai_app::picture_scaled(&mut b, None);
             if let Err(e) = phai_app::save_png(&c, std::path::Path::new(&args[1])) {
                 fail(&format!("{}: {e}", args[1]));
             }

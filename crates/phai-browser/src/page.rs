@@ -300,6 +300,8 @@ pub struct Page {
     pub picture: Option<Picture>,
     /// Where the main button last went down on the page.
     last_down: Cell<Option<(i32, i32)>>,
+    /// The screen's scale (1.5 at 150 %): pages drawn at the screen's own resolution.
+    scale: f32,
 }
 
 impl Page {
@@ -328,7 +330,7 @@ impl Page {
             opts.config_dir = Some(dir);
         }
         let servo = ServoBuilder::default().opts(opts).preferences(prefs).event_loop_waker(Box::new(Waker)).build();
-        let mut p = Page { servo, rc, tabs: Vec::new(), shown: 0, size: (width, height), picture: None, last_down: Cell::new(None) };
+        let mut p = Page { servo, rc, tabs: Vec::new(), shown: 0, size: (width, height), picture: None, last_down: Cell::new(None), scale: 1.0 };
         p.new_tab(url);
         Ok(p)
     }
@@ -340,7 +342,7 @@ impl Page {
     /// A new tab opening `url`, shown.
     pub fn new_tab(&mut self, url: url::Url) {
         let heard = Rc::new(Heard { url: RefCell::new(url.to_string()), loading: Cell::new(true), ..Heard::default() });
-        let webview = WebViewBuilder::new(&self.servo, self.rc.clone()).url(url).delegate(heard.clone()).build();
+        let webview = WebViewBuilder::new(&self.servo, self.rc.clone()).url(url).delegate(heard.clone()).hidpi_scale_factor(euclid::Scale::new(self.scale)).build();
         self.tabs.push(Tab { webview, heard, icon: Vec::new() });
         self.show(self.tabs.len() - 1);
     }
@@ -414,7 +416,7 @@ impl Page {
         let opened: Vec<servo::CreateNewWebViewRequest> = self.tabs.iter().flat_map(|t| t.heard.opened.borrow_mut().drain(..).collect::<Vec<_>>()).collect();
         for request in opened {
             let heard = Rc::new(Heard { loading: Cell::new(true), ..Heard::default() });
-            let webview = request.builder(self.rc.clone()).delegate(heard.clone()).build();
+            let webview = request.builder(self.rc.clone()).delegate(heard.clone()).hidpi_scale_factor(euclid::Scale::new(self.scale)).build();
             self.tabs.push(Tab { webview, heard, icon: Vec::new() });
             self.show(self.tabs.len() - 1);
             news = true;
@@ -449,6 +451,24 @@ impl Page {
     /// The last place the main button went down on the page (to click again there).
     pub fn last_down(&self) -> Option<(i32, i32)> {
         self.last_down.get()
+    }
+
+    /// The screen's scale (1.5 at 150 %): every tab's page laid out in CSS pixels that many device
+    /// pixels each, so the page is sharp and its size to the eye as at 100 %.
+    pub fn set_scale(&mut self, s: f32) {
+        if (s - self.scale).abs() < 0.01 {
+            return;
+        }
+        self.scale = s;
+        for t in &self.tabs {
+            t.webview.set_hidpi_scale_factor(euclid::Scale::new(s));
+        }
+        self.tab().heard.ready.set(true);
+    }
+
+    /// The screen's scale the pages are drawn at.
+    pub fn scale(&self) -> f32 {
+        self.scale
     }
 
     /// The pages' size changes with the window.

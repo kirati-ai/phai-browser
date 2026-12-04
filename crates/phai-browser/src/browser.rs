@@ -222,10 +222,12 @@ impl Browser {
         }
     }
 
-    /// (x, y) in the window, on the page: its place there, if it is on it.
+    /// (x, y) in the window, on the page: its place there, if it is on it, in the page's device
+    /// pixels (the window's units times the screen's scale).
     fn on_page(&self, x: i32, y: i32) -> Option<(i32, i32)> {
         let r = self.page_rect();
-        (x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h).then(|| (x - r.x, y - r.y))
+        let s = self.page.as_ref().map(Page::scale).unwrap_or(1.0);
+        (x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h).then(|| (((x - r.x) as f32 * s) as i32, ((y - r.y) as f32 * s) as i32))
     }
 
     /// The profile picker, as the window opens.
@@ -260,6 +262,8 @@ impl Browser {
         }
         let Some(page) = &self.page else { return false };
         let Some(c) = page.take_control() else { return false };
+        let sc = page.scale();
+        let u = |v: i32| (v as f32 / sc).round() as i32;
         if std::env::var_os("PHAI_BROWSER_DEBUG").is_some() {
             eprintln!("phai-browser: showing what the page asked");
         }
@@ -286,8 +290,8 @@ impl Browser {
                         }
                     }
                 }
-                let width = (r.max.x - r.min.x).max(180);
-                let mut m = Menu::new(items, at.x + r.min.x + width, at.y + r.max.y + 2);
+                let width = u(r.max.x - r.min.x).max(180);
+                let mut m = Menu::new(items, at.x + u(r.min.x) + width, at.y + u(r.max.y) + 2);
                 m.width = width;
                 self.live.menu = Some(m);
             }
@@ -302,7 +306,7 @@ impl Browser {
                         servo::ContextMenuItem::Separator => MenuItem::line(),
                     })
                     .collect();
-                let mut m = Menu::new(items, at.x + r.min.x + 240, at.y + r.min.y);
+                let mut m = Menu::new(items, at.x + u(r.min.x) + 240, at.y + u(r.min.y));
                 m.width = 240;
                 self.live.menu = Some(m);
             }
@@ -937,7 +941,8 @@ impl Program for Browser {
             }
             Pointer::Wheel(x, y, across, down) => {
                 if let Some((x, y)) = self.on_page(x, y) {
-                    p.wheel(x, y, across, down);
+                    let s = p.scale();
+                    p.wheel(x, y, across * s, down * s);
                 }
             }
         }
@@ -948,9 +953,14 @@ impl Program for Browser {
         self.area = area;
         let r = self.page_rect();
         if let Some(page) = &mut self.page {
-            page.resize(r.w.max(1) as u32, r.h.max(1) as u32);
+            // the page drawn at the screen's own resolution (sharp at 150 %): its pixels are the
+            // window's units times the scale
+            let s = phai_app::scale();
+            page.set_scale(s);
+            page.resize(((r.w.max(1) as f32) * s).round() as u32, ((r.h.max(1) as f32) * s).round() as u32);
             if let Some(pic) = &page.picture {
-                let dest = Rect::new(r.x, r.y, (pic.width as i32).min(r.w), (pic.height as i32).min(r.h));
+                let (w, h) = ((pic.width as f32 / s).round() as i32, (pic.height as f32 / s).round() as i32);
+                let dest = Rect::new(r.x, r.y, w.min(r.w), h.min(r.h));
                 p.image(&pic.rgba, pic.width as usize, pic.height as usize, dest);
                 return;
             }
