@@ -3985,6 +3985,7 @@ dependencies = [
  "phai-surface",
  "phai-update",
  "rustls",
+ "serde_json",
  "servo",
  "tokio",
  "url",

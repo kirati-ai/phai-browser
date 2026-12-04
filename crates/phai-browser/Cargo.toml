@@ -11,6 +11,8 @@ servo = { path = "../../servo/components/servo" }
 # updates as Chrome's: looked for quietly, offered in the ⋮ menu, downloaded and checked (SHA-256)
 phai-update = { path = "../../../phai-studio/crates/phai-update", default-features = false }
 url = "2"
+# Chrome's bookmarks file read, to bring them over (places.rs)
+serde_json = "1"
 dpi = "0.1"
 euclid = "0.22"
 phai-app = { path = "../../../phai-os/crates/phai-app" }

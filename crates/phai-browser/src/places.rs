@@ -111,6 +111,8 @@ pub fn settings_page(en: bool, get: &dyn Fn(&str) -> String, version: &str) -> S
         row(w("เครื่องมือค้นหาในช่องที่อยู่", "Search engine in the address box"), search),
         row(w("เก็บไฟล์ที่ดาวน์โหลดไว้ที่", "Save downloads in"), field("download_dir", &crate::download::folder().to_string_lossy(), &save)),
         format!("<h2>{}</h2>", escape(&w("คุณและโปรไฟล์", "You and profiles"))),
+        row(w("แถบที่คั่นหน้า", "Bookmarks bar"), choice("bookmarks_bar", &get("bookmarks_bar"), &[("1", "แสดง", "Show"), ("0", "ไม่แสดง", "Don't show")])),
+        row(w("ที่คั่นหน้าจาก Chrome", "Bookmarks from Chrome"), format!("<a href=\"page-settings.html?do=import_chrome\">{}</a>", escape(&w("นำเข้า", "Import")))),
         row(w("โปรไฟล์นี้", "This profile"), format!("<b>{}</b> <a href=\"page-settings.html?do=profiles\">{}</a>", escape(&profile_name(&profile())), escape(&w("โปรไฟล์ทั้งหมด", "All profiles")))),
         row(w("หน้าเลือกโปรไฟล์ตอนเปิด", "Profile picker on start-up"), picker),
         format!("<h2>{}</h2>", escape(&w("ความเป็นส่วนตัว", "Privacy"))),
@@ -212,6 +214,48 @@ pub fn add(file: &Path, url: &str, title: &str) -> std::io::Result<()> {
 pub fn remove(file: &Path, url: &str) -> std::io::Result<()> {
     let kept: String = read(file).iter().filter(|p| p.url != url).map(line).collect();
     std::fs::write(file, kept)
+}
+
+/// Every bookmark in Chrome's profiles on this computer (`Bookmarks` of each profile under
+/// `%LOCALAPPDATA%\Google\Chrome\User Data`): the bookmarks bar's first, in their order, then the
+/// others'; each address once. Folders are walked; their names are not kept.
+pub fn chrome_bookmarks() -> Vec<(String, String)> {
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else { return Vec::new() };
+    let data = PathBuf::from(local).join("Google").join("Chrome").join("User Data");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&data).into_iter().flatten().flatten().map(|e| e.path().join("Bookmarks")).filter(|p| p.is_file()).collect();
+    files.sort();
+    let mut out: Vec<(String, String)> = Vec::new();
+    for f in files {
+        let Ok(text) = std::fs::read_to_string(&f) else { continue };
+        out.extend(chrome_bookmarks_of(&text));
+    }
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|(u, _)| seen.insert(u.clone()));
+    out
+}
+
+/// The bookmarks in one of Chrome's `Bookmarks` files (JSON): (address, name), the bar's first.
+pub fn chrome_bookmarks_of(json: &str) -> Vec<(String, String)> {
+    fn walk(v: &serde_json::Value, out: &mut Vec<(String, String)>) {
+        match v["type"].as_str() {
+            Some("url") => {
+                if let Some(u) = v["url"].as_str().filter(|u| u.starts_with("http")) {
+                    out.push((u.to_string(), v["name"].as_str().unwrap_or("").to_string()));
+                }
+            }
+            _ => {
+                for c in v["children"].as_array().into_iter().flatten() {
+                    walk(c, out);
+                }
+            }
+        }
+    }
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return Vec::new() };
+    let mut out = Vec::new();
+    for root in ["bookmark_bar", "other", "synced"] {
+        walk(&v["roots"][root], &mut out);
+    }
+    out
 }
 
 /// Whether an address is worth remembering: web pages and files, not Phai Browser's own pages.
@@ -364,6 +408,15 @@ mod tests {
         assert!(html.contains("https://b/?x=1&amp;y=&lt;2&gt;"), "escaped");
         assert!(page("ที่คั่นหน้า", &[], 100, "ยังไม่มีที่คั่นหน้า").contains("ยังไม่มีที่คั่นหน้า"));
         assert!(!worth_keeping("file:///home/x/.local/share/phai-browser/page-history.html") && worth_keeping("https://a/"));
+    }
+
+    #[test]
+    fn chrome_s_bookmarks_are_read() {
+        let json = r#"{"roots":{"bookmark_bar":{"type":"folder","children":[{"type":"url","name":"Phai ERP","url":"https://phai-erp.monrak.net/"},{"type":"folder","name":"Thai","children":[{"type":"url","name":"วิกิพีเดีย","url":"https://th.wikipedia.org/"}]}]},"other":{"type":"folder","children":[{"type":"url","name":"x","url":"chrome://settings"},{"type":"url","name":"Monrak","url":"https://monrak.net/"}]}}}"#;
+        let got = chrome_bookmarks_of(json);
+        assert_eq!(got.iter().map(|(u, _)| u.as_str()).collect::<Vec<_>>(), vec!["https://phai-erp.monrak.net/", "https://th.wikipedia.org/", "https://monrak.net/"], "the bar's first, folders walked, chrome:// left");
+        assert_eq!(got[1].1, "วิกิพีเดีย");
+        assert!(chrome_bookmarks_of("not json").is_empty());
     }
 
     #[test]

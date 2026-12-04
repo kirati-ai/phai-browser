@@ -113,6 +113,20 @@ anchor = "left right top"
 
 [[control]]
 kind = "panel"
+id = "bookmarks_bar"
+class = "chips"
+bounds = [0, 78, 1100, 30]
+anchor = "left right top"
+
+[[control]]
+kind = "panel"
+id = "bar_line"
+class = "line"
+bounds = [0, 108, 1100, 1]
+anchor = "left right top"
+
+[[control]]
+kind = "panel"
 id = "page"
 bounds = [0, 78, 1100, 642]
 anchor = "all"
@@ -185,6 +199,7 @@ items = [
   { id = "history", label = "ประวัติ", label_en = "History", key = "Ctrl+H", glyph = "clock" },
   { id = "downloads", label = "ดาวน์โหลด", label_en = "Downloads", key = "Ctrl+J", glyph = "disk" },
   { id = "bookmarks", label = "ที่คั่นหน้า", label_en = "Bookmarks", key = "Ctrl+Shift+O", glyph = "bookmark" },
+  { id = "show_bookmarks_bar", label = "แถบที่คั่นหน้า", label_en = "Bookmarks bar", key = "Ctrl+Shift+B", glyph = "bookmark" },
   { id = "clear_history", label = "ล้างประวัติการท่องเว็บ", label_en = "Clear browsing history", glyph = "delete" },
   { separator = true },
   { label = "ซูม", label_en = "Zoom", items = [{ id = "zoom_out", label = "−" }, { id = "zoom_level", label = "100%", disabled = true }, { id = "zoom_in", label = "+" }, { id = "fullscreen", label = "@restore" }] },

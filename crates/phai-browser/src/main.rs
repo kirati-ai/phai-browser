@@ -106,6 +106,8 @@ fn main() {
                             "escape" => Some(Key::Escape),
                             "tab" => Some(Key::Tab),
                             "f3" => Some(Key::F(3)),
+                            "end" => Some(Key::End),
+                            "home" => Some(Key::Home),
                             "f11" => Some(Key::F(11)),
                             k => match k.strip_prefix("ctrl+shift+") {
                                 Some(c) => c.chars().next().map(|c| Key::Ctrl(c, true)),

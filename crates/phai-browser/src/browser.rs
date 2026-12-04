@@ -6,7 +6,7 @@ use crate::browser_ui::{clicked, menu_main_for, BrowserEvents, ENGLISH, FORM};
 use crate::page::{self, Page};
 use crate::places;
 use phai_app::{Key, Order, Pointer, Program};
-use phai_surface::{Control, Cursor, Dialog, Edit, Form, Live, Menu, MenuItem, Painter, Rect, TabHit, Tabs, Theme};
+use phai_surface::{Chip, Control, Cursor, Dialog, Edit, Form, Live, Menu, MenuItem, Painter, Rect, TabHit, Tabs, Theme};
 
 /// Where Phai Browser's releases are (its setup and SHA-256 on GitHub Releases).
 pub const APP: phai_update::App = phai_update::App { name: "Phai Browser", repo: "kirati-ai/phai-browser", site: "", version: env!("CARGO_PKG_VERSION") };
@@ -135,6 +135,7 @@ impl Browser {
     /// The window, opening `url`; `private`: a private window (no history kept).
     pub fn open_as(url: &str, private: bool) -> Browser {
         let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None };
+        b.bar_refresh();
         // the find bar hidden until Ctrl+F
         for id in FIND_BAR {
             b.live.hidden.insert(id.into());
@@ -169,7 +170,44 @@ impl Browser {
     }
 
     fn page_rect(&self) -> Rect {
-        FORM.rect(self.area, "page").unwrap_or(self.area)
+        let r = FORM.rect(self.area, "page").unwrap_or(self.area);
+        // the bookmarks bar, when shown, takes the page's top 31 (as Chrome's)
+        if self.bar_shown() {
+            Rect::new(r.x, r.y + 31, r.w, (r.h - 31).max(1))
+        } else {
+            r
+        }
+    }
+
+    /// Whether the bookmarks bar shows.
+    fn bar_shown(&self) -> bool {
+        !self.live.hidden.contains("bookmarks_bar")
+    }
+
+    /// The bookmarks bar filled from the bookmarks, and shown or hidden as the settings say
+    /// (unset: shown when there are bookmarks).
+    fn bar_refresh(&mut self) {
+        let marks = places::read(&places::folder().join("bookmarks.txt"));
+        let show = match places::setting("bookmarks_bar").as_deref() {
+            Some("0") => false,
+            Some(_) => true,
+            None => !marks.is_empty(),
+        };
+        for id in ["bookmarks_bar", "bar_line"] {
+            if show {
+                self.live.hidden.remove(id);
+            } else {
+                self.live.hidden.insert(id.into());
+            }
+        }
+        let chips = marks
+            .iter()
+            .map(|b| {
+                let words = if b.title.trim().is_empty() { page::readable(&b.url) } else { b.title.clone() };
+                Chip { id: b.url.clone(), words, picture: Vec::new(), icon: "web".into() }
+            })
+            .collect();
+        self.live.chips.insert("bookmarks_bar".into(), chips);
     }
 
     /// The page's title and address shown, as they are now.
@@ -504,6 +542,10 @@ impl Browser {
                 self.live.english = (v == "en").then_some(ENGLISH);
                 let _ = places::set_setting("lang", if v == "en" { "en" } else { "th" });
             }
+            "bookmarks_bar" => {
+                let _ = places::set_setting("bookmarks_bar", if v == "0" { "0" } else { "1" });
+                self.bar_refresh();
+            }
             "start" | "search" | "home" | "download_dir" => {
                 let _ = places::set_setting(key, v);
             }
@@ -520,6 +562,21 @@ impl Browser {
             }
             "do" => match v {
                 "clear" => return self.choose("clear_history"),
+                "import_chrome" => {
+                    // Chrome's bookmarks brought over (the bar's first), each address once
+                    let file = places::folder().join("bookmarks.txt");
+                    let have: std::collections::HashSet<String> = places::read(&file).into_iter().map(|b| b.url).collect();
+                    let new: Vec<(String, String)> = places::chrome_bookmarks().into_iter().filter(|(u, _)| !have.contains(u)).collect();
+                    for (u, t) in &new {
+                        let _ = places::add(&file, u, t);
+                    }
+                    if places::setting("bookmarks_bar").is_none() {
+                        let _ = places::set_setting("bookmarks_bar", "1");
+                    }
+                    self.bar_refresh();
+                    let words = format!("{} {}", self.w("นำเข้าที่คั่นหน้าจาก Chrome แล้ว:", "Bookmarks brought from Chrome:"), new.len());
+                    self.say(&words);
+                }
                 "profiles" => return self.profiles_page(),
                 "update" => {
                     let newer = self.newer.clone();
@@ -689,6 +746,11 @@ impl Browser {
                 self.orders.push(Order::Fullscreen);
             }
             "find_open" => self.find_open(),
+            "show_bookmarks_bar" => {
+                let on = !self.bar_shown();
+                let _ = places::set_setting("bookmarks_bar", if on { "1" } else { "0" });
+                self.bar_refresh();
+            }
             "print" => self.print_start(),
             "save_image" => self.capture_start(true),
             "settings" => self.settings_page(),
@@ -807,6 +869,7 @@ impl BrowserEvents for Browser {
             }
         };
         self.say(&words);
+        self.bar_refresh();
     }
 
     fn find_prev(&mut self, _sender: &Control) {
@@ -865,6 +928,7 @@ impl Program for Browser {
             Key::Ctrl('f', false) | Key::F(3) if self.live.hidden.contains("find") => Some("find_open"),
             Key::Ctrl('j', false) => Some("downloads"),
             Key::Ctrl('o', true) => Some("bookmarks"),
+            Key::Ctrl('b', true) => Some("show_bookmarks_bar"),
             Key::Ctrl('s', false) => Some("save_page"),
             Key::Ctrl('s', true) => Some("save_image"),
             Key::Ctrl('p', false) => Some("print"),
@@ -986,6 +1050,17 @@ impl Program for Browser {
         }
         let words = if self.page.is_some() { self.w("กำลังเปิด…", "Loading…") } else { self.trouble.as_str() };
         p.text(words, 15.0, r.x + 24, r.y + 40, self.live.theme.dim, false);
+    }
+
+    fn chip(&mut self, id: &str, index: usize, middle: bool) {
+        // a bookmark on the bar: opened here, or (middle button) in a new tab
+        let Some(url) = self.live.chips.get(id).and_then(|c| c.get(index)).map(|c| c.id.clone()) else { return };
+        if middle {
+            self.open_tab(&url);
+        } else if let (Some(p), Some(u)) = (&self.page, page::address(&url)) {
+            p.load(u);
+            self.live.focus = None;
+        }
     }
 
     fn tab(&mut self, _id: &str, hit: TabHit) {
