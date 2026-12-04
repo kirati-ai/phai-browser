@@ -7,6 +7,9 @@
 //!   whole window, the form and the page (after a second tab and clicks at X,Y, if given).
 //! - `phai-browser --picture URL OUT.ppm [WIDTH HEIGHT SECONDS]` draws only the page.
 
+// on Windows a window program, no console beside it (the picture modes take their parent's)
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod browser;
 mod browser_ui;
 mod download;
@@ -18,8 +21,23 @@ use std::time::{Duration, Instant};
 /// The page opened when none is given.
 pub const HOME: &str = "https://th.wikipedia.org/";
 
+/// The console of whoever started us (a picture mode run from a terminal prints there).
+#[cfg(windows)]
+fn parent_console() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn AttachConsole(pid: u32) -> i32;
+    }
+    // ATTACH_PARENT_PROCESS
+    unsafe { AttachConsole(u32::MAX) };
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    if args.first().is_some_and(|a| a.starts_with("--")) {
+        parent_console();
+    }
     let num = |i: usize, d: u32| args.get(i).and_then(|v| v.parse().ok()).unwrap_or(d);
     match args.first().map(String::as_str) {
         Some("--picture") if args.len() >= 3 => {
@@ -82,14 +100,8 @@ fn main() {
         }
         given => {
             let mut b = browser::Browser::open(given.unwrap_or(HOME));
-            #[cfg(unix)]
             if let Err(e) = phai_app::run("เว็บ", "phai-browser", &mut b) {
                 fail(&e.to_string());
-            }
-            #[cfg(not(unix))]
-            {
-                let _ = &mut b;
-                eprintln!("phai-browser's window runs on Phai Desktop; here: phai-browser --window OUT.png URL");
             }
         }
     }

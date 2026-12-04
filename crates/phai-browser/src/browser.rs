@@ -317,6 +317,12 @@ impl Program for Browser {
         p.text(words, 15.0, r.x + 24, r.y + 40, DIM, false);
     }
 
+    fn title(&self) -> Option<String> {
+        // the page's title, and whose window it is
+        let t = self.page.as_ref().map(Page::title).unwrap_or_default();
+        Some(if t.is_empty() { "Phai Browser".to_string() } else { format!("{t} - Phai Browser") })
+    }
+
     fn busy(&self) -> bool {
         self.page.as_ref().is_some_and(Page::loading) || self.downloads.iter().any(|d| d.going())
     }
