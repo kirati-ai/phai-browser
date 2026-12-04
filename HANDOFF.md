@@ -182,3 +182,7 @@ The owner allowed the downloads and asked for it to be carried to done ("อน�
 - Not yet: the window is not DPI-aware (Windows scales it, a little soft on 125-150 %); signing the
   exe (Windows SmartScreen warns about an unsigned download); updates; YouTube's sound on Windows
   not tried.
+- 2026-12-04, 14:30: installed in full on the owner's Windows (the owner: "ติดตั้งเลย"): 1.5 s; the
+  Start menu and desktop shortcuts, "Phai Browser 0.1.0 / Monrak Net" in the apps list with its
+  uninstaller, RegisteredApplications and StartMenuInternet (http, https -> PhaiBrowserHTML), and
+  opened from the Start menu shortcut: Thai Wikipedia, from %LOCALAPPDATA%\Programs\Phai Browser.
