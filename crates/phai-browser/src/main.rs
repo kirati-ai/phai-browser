@@ -96,6 +96,11 @@ fn main() {
                             phai_app::click(&mut b, x, y);
                         }
                     }
+                    "--rclick" => {
+                        if let Some((x, y)) = w[1].split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))) {
+                            phai_app::click_with(&mut b, x, y, 0x111);
+                        }
+                    }
                     "--type" => {
                         for c in w[1].chars() {
                             phai_app::key(&mut b, Key::Char(c), None);

@@ -6,7 +6,7 @@ use crate::browser_ui::{clicked, menu_main_for, BrowserEvents, ENGLISH, FORM};
 use crate::page::{self, Page};
 use crate::places;
 use phai_app::{Key, Order, Pointer, Program};
-use phai_surface::{Chip, Control, Cursor, Dialog, Edit, Form, Live, Menu, MenuItem, Painter, Rect, TabHit, Tabs, Theme};
+use phai_surface::{Chip, Control, Cursor, Dialog, Edit, Form, Live, Menu, MenuItem, Painter, Rect, TabGroup, TabHit, Tabs, Theme};
 
 /// Where Phai Browser's releases are (its setup and SHA-256 on GitHub Releases).
 pub const APP: phai_update::App = phai_update::App { name: "Phai Browser", repo: "kirati-ai/phai-browser", site: "", version: env!("CARGO_PKG_VERSION") };
@@ -111,6 +111,11 @@ pub struct Browser {
     printing: Option<Printing>,
     /// A sign-in the page sent, waiting for "keep it?" to be answered.
     login: Option<crate::passwords::Login>,
+    /// Groups of tabs (as Chrome's), and each tab's group, in the tabs' order.
+    groups: Vec<TabGroup>,
+    group_of: Vec<Option<usize>>,
+    /// What was typed in the last dialog's line (a group's name).
+    typed: String,
 }
 
 /// The whole page captured for printing, a screen at a time.
@@ -136,7 +141,7 @@ impl Browser {
 
     /// The window, opening `url`; `private`: a private window (no history kept).
     pub fn open_as(url: &str, private: bool) -> Browser {
-        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None };
+        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, groups: Vec::new(), group_of: Vec::new(), typed: String::new() };
         b.bar_refresh();
         // the find bar hidden until Ctrl+F
         for id in FIND_BAR {
@@ -222,7 +227,11 @@ impl Browser {
         let (shown, names) = p.tabs();
         let names = names.into_iter().map(|n| if n.is_empty() { self.w("แท็บใหม่", "New tab").to_string() } else { n }).collect();
         let pictures = p.icons();
-        self.live.tabs.insert("tabs".into(), Tabs { names, shown, pictures });
+        // each tab's group, kept in step with the tabs (a tab a page opened has none)
+        let n = p.urls().len();
+        self.group_of.resize(n, None);
+        let tabs = Tabs { names, shown, pictures, group: self.group_of.clone(), groups: self.groups.clone() };
+        self.live.tabs.insert("tabs".into(), tabs);
         // a page that has finished loading goes into the history, once
         if !self.private && !p.loading() && places::worth_keeping(&p.url()) && self.kept != p.url() {
             self.kept = p.url();
@@ -647,6 +656,76 @@ impl Browser {
         p.eval(&format!("{FIND_JS}({}, {step})", js_string(&q)), move |w| *found.borrow_mut() = Some(w));
     }
 
+    /// Tab `i`'s own menu (the right button on it), under it: a new group, one of the groups,
+    /// out of its group, close it, close the others.
+    fn tab_menu(&mut self, i: usize) {
+        let Some(r) = FORM.rect(self.area, "tabs") else { return };
+        let tabs = self.live.tabs.get("tabs").cloned().unwrap_or_default();
+        let (places, _, _) = phai_surface::tabs::layout(r, &tabs);
+        let Some(t) = places.get(i).copied().flatten() else { return };
+        let mut items = vec![MenuItem::new(&format!("tab_newgroup:{i}"), self.w("เพิ่มแท็บไปยังกลุ่มใหม่", "Add tab to new group")).icon("add")];
+        for (g, grp) in self.groups.iter().enumerate() {
+            if self.group_of.get(i).copied().flatten() != Some(g) {
+                let name = if grp.name.is_empty() { format!("{} {}", self.w("กลุ่ม", "Group"), g + 1) } else { grp.name.clone() };
+                items.push(MenuItem::new(&format!("tab_togroup:{i}:{g}"), &format!("{} {name}", self.w("ย้ายไปกลุ่ม", "Move to group"))));
+            }
+        }
+        if self.group_of.get(i).copied().flatten().is_some() {
+            items.push(MenuItem::new(&format!("tab_ungroup:{i}"), self.w("นำออกจากกลุ่ม", "Remove from group")));
+        }
+        items.push(MenuItem::line());
+        items.push(MenuItem::new(&format!("tab_close:{i}"), self.w("ปิดแท็บ", "Close tab")).keys("Ctrl+W"));
+        items.push(MenuItem::new(&format!("tab_others:{i}"), self.w("ปิดแท็บอื่น", "Close other tabs")));
+        let mut m = Menu::new(items, t.x + 260, t.bottom() + 2);
+        m.width = 260;
+        self.live.menu = Some(m);
+    }
+
+    /// A choice in a tab's own menu.
+    fn tab_menu_choice(&mut self, id: &str) {
+        let parts: Vec<&str> = id.split(':').collect();
+        let num = |k: usize| parts.get(k).and_then(|v| v.parse::<usize>().ok());
+        let Some(i) = num(1) else { return };
+        match parts[0] {
+            "tab_newgroup" => {
+                // a new group of the next colour, its name asked (empty: a dot of its colour)
+                let g = self.groups.len();
+                self.groups.push(TabGroup { name: String::new(), color: (g + 1) % phai_surface::tabs::GROUP_COLORS.len(), collapsed: false });
+                if i < self.group_of.len() {
+                    self.group_of[i] = Some(g);
+                }
+                let mut d = Dialog::prompt(self.w("ตั้งชื่อกลุ่ม", "Name the group"), self.w("ชื่อกลุ่ม (เว้นว่างได้)", "The group's name (may be empty)"), "", self.w("ไม่ตั้ง", "Skip"), self.w("ตกลง", "OK"));
+                d.buttons[1].0 = format!("tab_name:{g}");
+                d.top = self.page_rect().y + 6;
+                self.live.dialog = Some(d);
+            }
+            "tab_name" => {
+                if let Some(grp) = self.groups.get_mut(i) {
+                    grp.name = self.typed.trim().chars().take(30).collect();
+                }
+            }
+            "tab_togroup" => {
+                if let (Some(g), true) = (num(2), i < self.group_of.len()) {
+                    self.group_of[i] = Some(g);
+                }
+            }
+            "tab_ungroup" => {
+                if i < self.group_of.len() {
+                    self.group_of[i] = None;
+                }
+            }
+            "tab_close" => self.tab("tabs", TabHit::Close(i)),
+            "tab_others" => {
+                let n = self.page.as_ref().map(|p| p.urls().len()).unwrap_or(0);
+                for k in (0..n).rev().filter(|k| *k != i) {
+                    self.tab("tabs", TabHit::Close(k));
+                }
+            }
+            _ => {}
+        }
+        self.show();
+    }
+
     /// Words in the window's language: Thai, or English when chosen.
     fn w(&self, th: &'static str, en: &'static str) -> &'static str {
         if self.live.english.is_some() {
@@ -752,6 +831,7 @@ impl Browser {
                 self.orders.push(Order::Fullscreen);
             }
             "find_open" => self.find_open(),
+            t if t.starts_with("tab_") => self.tab_menu_choice(t),
             "pw_save" => {
                 if let Some(l) = self.login.take() {
                     let dir = places::folder();
@@ -1091,7 +1171,20 @@ impl Program for Browser {
             }
             TabHit::Close(i) => {
                 p.close(i);
+                if i < self.group_of.len() {
+                    self.group_of.remove(i);
+                }
                 self.live.focus = None;
+            }
+            // a group's label: folded or unfolded
+            TabHit::Group(g) => {
+                if let Some(grp) = self.groups.get_mut(g) {
+                    grp.collapsed = !grp.collapsed;
+                }
+            }
+            TabHit::Menu(i) => {
+                self.tab_menu(i);
+                return;
             }
             TabHit::New => {
                 if let Some(u) = page::address(crate::HOME) {
@@ -1113,8 +1206,8 @@ impl Program for Browser {
     fn drag_rects(&self, area: Rect) -> Vec<Rect> {
         // the row of tabs past the + moves the window, as a title bar would
         let Some(r) = FORM.rect(area, "tabs") else { return Vec::new() };
-        let n = self.live.tabs.get("tabs").map(|t| t.names.len()).unwrap_or(1);
-        let (_, plus) = phai_surface::tabs::places(r, n);
+        let tabs = self.live.tabs.get("tabs").cloned().unwrap_or_default();
+        let (_, _, plus) = phai_surface::tabs::layout(r, &tabs);
         let x = plus.right() + 6;
         let caption = FORM.rect(area, "caption").map(|c| Rect::new(c.x, c.y, c.w - phai_app::WINDOW_BUTTONS, c.h));
         let mut v = vec![Rect::new(x, r.y, (r.right() - x).max(0), r.h)];
@@ -1170,6 +1263,7 @@ impl Program for Browser {
         use servo::EmbedderControl as C;
         // the browser's own questions (not a page's)
         if !matches!(self.control, Some(C::SimpleDialog(_))) {
+            self.typed = typed.clone().unwrap_or_default();
             if id != "cancel" {
                 self.choose(id);
             } else {
