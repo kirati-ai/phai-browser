@@ -3980,6 +3980,8 @@ dependencies = [
  "hyper-rustls",
  "hyper-util",
  "phai-app",
+ "phai-icon",
+ "phai-pack",
  "phai-surface",
  "rustls",
  "servo",
@@ -4039,6 +4041,13 @@ dependencies = [
 [[package]]
 name = "phai-json"
 version = "0.1.0"
+
+[[package]]
+name = "phai-pack"
+version = "0.2.21"
+dependencies = [
+ "miniz_oxide",
+]
 
 [[package]]
 name = "phai-surface"
