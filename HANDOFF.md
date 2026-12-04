@@ -382,3 +382,27 @@ Done as planned, with two findings on the way (patches/servo/0002-image-masks.pa
 Tried: th.wikipedia.org off screen (☰, search, glasses, 文A, contents, bookmark, ⋮ as in Chrome),
 monrak.net unchanged, the real window on the graphics card at 41 frames a second, nothing broken.
 Not yet: repeated image masks (one tile), `url(#id)` (SVG `<mask>`), `mask-mode: luminance`.
+
+## 2026-12-05, night: scrolling as fast as Chrome (the owner: "แก้ทั้ง 3 step")
+
+Measured in the real window (PHAI_AUTOSCROLL=4, a notch each 100 ms, 200 %), the machine 20-30 %
+busy with other programs, so numbers move by about ten:
+- Step 1, done: Servo wakes the window as soon as it has a frame (phai_app::wake; was: the loop's
+  next 16 ms). th.wikipedia 72 frames a second measured on a quiet machine (was 41).
+- Step 2, done: the wheel scrolls at once in Servo's Paint, not after script (patches/servo/0003),
+  unless a page has a wheel listener that may cancel it. A page whose script is busy 40 ms in
+  every 50 (scratchpad busy.html): 64 frames a second, 32 when waiting for script. Frames are now
+  shown no more often than the screen refreshes (phai_app::refresh_rate): without it, 440 a
+  second. Now: busy page 57, th.wikipedia 48, monrak.net 22 (machine busy).
+- Step 3, found, not done: monrak.net's cost is WebRender's backdrop-filter. WebRender's profiler
+  (PHAI_WR_PROFILER=1 with PHAI_SHOT draws it into a picture) mid-scroll: GPU 3 ms; Renderer
+  (processor) 12.8 ms, 134 draw calls, 41 colour passes, 297 MB render targets; the page's script
+  rebuilding its display list each frame 7.3 ms + sending it 5.7 ms (its cards drift with the
+  scrollbar). Cause in WebRender 0.70: a backdrop-filter makes its picture-cache slice atomic and
+  works only on non-tiled surfaces (surface.rs register_resolve_source: "only supported for
+  non-tiled surfaces"), so the whole viewport is drawn again every frame, and each card's backdrop
+  is captured and blurred in passes one after another. Chrome captures only the area under each
+  element. The fix: backdrop capture limited to the element's rect on a tiled slice, in WebRender
+  (a crates.io dependency: a [patch.crates-io] copy would be needed) - a larger piece of work,
+  to be planned with numbers before it starts. Second for monrak.net: Servo rebuilds and sends the
+  display list when only a transform changes (Chrome animates transforms in its compositor).

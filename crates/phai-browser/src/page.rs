@@ -523,6 +523,10 @@ impl Page {
             p.contents = Some(ucm);
         }
         p.new_tab(url);
+        // PHAI_WR_PROFILER=1: WebRender's own profiler drawn over the page (where its time goes)
+        if std::env::var_os("PHAI_WR_PROFILER").is_some() {
+            p.tab().webview.toggle_webrender_debugging(servo::WebRenderDebugOption::Profiler);
+        }
         Ok(p)
     }
 

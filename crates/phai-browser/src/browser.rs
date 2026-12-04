@@ -1686,6 +1686,7 @@ impl Browser {
         thread_local! {
             static STARTED: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
             static NOTCHES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+            static SHOT_TAKEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         }
         let Some(secs) = std::env::var("PHAI_AUTOSCROLL").ok().and_then(|s| s.parse::<f32>().ok()) else { return false };
         // PHAI_SHOT=FILE.png (with PHAI_AUTOSCROLL=0): clicks first (PHAI_CLICKS="x,y x,y", the
@@ -1699,7 +1700,7 @@ impl Browser {
             return false;
         }
         let r = self.page_rect();
-        if let Some(shot) = shot {
+        if let Some(shot) = shot.as_ref().filter(|_| secs <= 0.0) {
             let step = NOTCHES.with(|n| n.get());
             if step == 0 {
                 for xy in std::env::var("PHAI_CLICKS").unwrap_or_default().split_whitespace() {
@@ -1710,7 +1711,7 @@ impl Browser {
                 NOTCHES.with(|n| n.set(1));
             } else if step == 1 && t > 1.5 {
                 if let Some(g) = self.page.as_ref().and_then(|p| p.gpu.as_ref()) {
-                    *g.shot.borrow_mut() = Some(shot.into());
+                    *g.shot.borrow_mut() = Some(shot.clone().into());
                 }
                 NOTCHES.with(|n| n.set(2));
             } else if step == 2 && t > 9.0 {
@@ -1720,6 +1721,13 @@ impl Browser {
             return true;
         }
         if t < secs {
+            // PHAI_SHOT with scrolling: the window half a second before the end, mid-scroll
+            // (with WebRender's profiler over it: PHAI_WR_PROFILER)
+            if let (Some(shot), Some(g)) = (shot.as_ref().filter(|_| t > secs - 0.5), self.page.as_ref().and_then(|p| p.gpu.as_ref())) {
+                if !SHOT_TAKEN.with(|s| s.replace(true)) {
+                    *g.shot.borrow_mut() = Some(shot.into());
+                }
+            }
             let due = (t / 0.1) as u32;
             if NOTCHES.with(|n| n.get()) < due {
                 NOTCHES.with(|n| n.set(due));
@@ -1727,6 +1735,8 @@ impl Browser {
             }
         } else if !self.orders.iter().any(|o| matches!(o, Order::Close)) {
             let (frames, paint, read) = page::TIMES.take();
+            // PHAI_SHOT with scrolling: the window as it is at the end (WebRender's profiler
+            // with PHAI_WR_PROFILER)
             println!("phai-browser autoscroll: {frames} page frames in {secs} s ({:.0} a second), each {paint:.1} ms Servo drawing, {read:.1} ms reading back or (graphics card) laying down and presenting; drawn by the graphics card in the window: {}", frames as f32 / secs, self.page.as_ref().is_some_and(|p| p.gpu.is_some()));
             self.orders.push(Order::Close);
         }
