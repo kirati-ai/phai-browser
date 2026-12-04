@@ -1,0 +1,19 @@
+# phai-browser: read this first
+
+**Phai Browser** (เบราว์เซอร์ของไผ่) is Phai's web browser: Phai's own shell (Rust, designed with Phai
+Studio, Thai first, water-drop emerald glass) on the Servo engine (Rust, MPL 2.0), with Firefox as
+the fallback one click away, then Phai's own parts piece by piece (blueprint phai-os docs/blueprint.md
+2.8, milestones บ1-บ4; decisions 25-26). Read `D:\Project.Rust\CLAUDE.md` first: the owner (เจ้านาย,
+answer in Thai), the standing rules, the garden.
+
+- Servo is a dependency, never copied into Phai's own code (MPL 2.0 stays in its files). Its source
+  is in `servo/` (a shallow clone, ignored by git), downloaded on 2026-12-04 at the owner's word
+  ("อนุญาติ โหลดเลย และจัดการต่อให้จบ").
+- บ1 done when: a Phai shell on Servo (window, tabs, address bar, bookmarks, downloads, all Thai,
+  emerald glass) with "เปิดด้วย Firefox"; it opens Phai ERP and the guide; at least half of the
+  list of Thai sites (`docs/sites.md`) open; the rest go to Firefox in one click.
+- บ2: Thai in the engine (phai-os `crates/phai-font`: caret stops, Thai word breaks), offered back
+  to Servo.
+- Where it runs: Windows first (to build and try Servo), then Phai Desktop (Alpine, musl, Wayland:
+  phai-os's phai-display).
+- Commit locally; push only when the owner says. HANDOFF.md, last section: where things stand.
