@@ -107,7 +107,10 @@ fn main() {
                             "tab" => Some(Key::Tab),
                             "f3" => Some(Key::F(3)),
                             "f11" => Some(Key::F(11)),
-                            k => k.strip_prefix("ctrl+").and_then(|c| c.chars().next()).map(|c| Key::Ctrl(c, false)),
+                            k => match k.strip_prefix("ctrl+shift+") {
+                                Some(c) => c.chars().next().map(|c| Key::Ctrl(c, true)),
+                                None => k.strip_prefix("ctrl+").and_then(|c| c.chars().next()).map(|c| Key::Ctrl(c, false)),
+                            },
                         };
                         if let Some(k) = k {
                             phai_app::key(&mut b, k, None);

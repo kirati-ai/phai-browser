@@ -65,6 +65,7 @@ pub fn menu_main_for(english: bool) -> Vec<phai_surface::MenuItem> {
         MenuItem::new("print", if english { "Print…" } else { "พิมพ์…" }).icon("office").keys("Ctrl+P"),
         MenuItem::new("find_open", if english { "Find in page" } else { "ค้นหาในหน้า" }).icon("search").keys("Ctrl+F"),
         MenuItem::new("save_page", if english { "Save page" } else { "บันทึกหน้านี้" }).icon("backup").keys("Ctrl+S"),
+        MenuItem::new("save_image", if english { "Save page as picture" } else { "บันทึกหน้าเป็นรูปภาพ" }).icon("disk").keys("Ctrl+Shift+S"),
         MenuItem::new("", if english { "Theme" } else { "ธีม" }).icon("").parts(&[("theme_light", if english { "Light" } else { "สว่าง" }), ("theme_dark", if english { "Dark" } else { "มืด" }), ("theme_phai", if english { "Phai" } else { "มรกต" })]),
         MenuItem::new("", if english { "Language" } else { "ภาษา" }).icon("lang-th").parts(&[("lang_th", "ไทย"), ("lang_en", "English")]),
         MenuItem::line(),

@@ -121,6 +121,8 @@ struct Printing {
     shots: Vec<(i32, crate::page::Picture)>,
     /// The next place to scroll to, and when it was asked (a frame is let come first).
     next: i32,
+    /// One long picture of the whole page into the downloads folder, not A4 pages to print.
+    to_image: bool,
     asked: Option<std::time::Instant>,
 }
 
@@ -360,6 +362,11 @@ impl Browser {
 
     /// Printing begins: the page asked its height, the screen's, and where it is scrolled to.
     fn print_start(&mut self) {
+        self.capture_start(false);
+    }
+
+    /// The whole page captured (a screen at a time): to print, or (`to_image`) as one picture.
+    fn capture_start(&mut self, to_image: bool) {
         let Some(p) = &self.page else { return };
         if self.printing.is_some() {
             return;
@@ -372,66 +379,73 @@ impl Browser {
                 *t.borrow_mut() = Some((v[0], v[1], v[2]));
             }
         });
-        self.printing = Some(Printing { told, was: 0, shots: Vec::new(), next: 0, asked: None });
-        self.say(self.w("กำลังเตรียมพิมพ์…", "Preparing to print…"));
+        self.printing = Some(Printing { told, was: 0, shots: Vec::new(), next: 0, asked: None, to_image });
+        self.say(if to_image { self.w("กำลังจับภาพทั้งหน้า…", "Capturing the whole page…") } else { self.w("กำลังเตรียมพิมพ์…", "Preparing to print…") });
     }
 
-    /// A step of printing: scroll a screen on, let a frame come, keep its pixels; at the end
-    /// the screens joined, cut into A4 pages and given to the window's Print dialog.
+    /// A step of printing: the page's drawing made as tall as the whole page for a moment (as
+    /// Chrome's full-size capture: a header that stays at the top is drawn once, pictures that
+    /// load as they come into view load), one frame kept, then the window's size again; the
+    /// frame cut into A4 pages for the Print dialog, or kept whole as one picture.
     fn print_step(&mut self) -> bool {
         let Some(job) = &mut self.printing else { return false };
-        let Some((total, screen, was)) = *job.told.borrow() else { return false };
-        let Some(p) = &self.page else { return false };
-        let total = total.clamp(1, 30_000);
-        let screen = screen.max(1);
-        if job.shots.is_empty() && job.asked.is_none() {
-            job.was = was;
-        }
+        let Some((total, _screen, _was)) = *job.told.borrow() else { return false };
+        let Some(p) = &mut self.page else { return false };
+        let s = p.scale();
+        // at most 16 000 pixels down (a taller page is cut there: the drawing has a limit)
+        let tall = ((total.max(1) as f32) * s).round().min(16_000.0) as u32;
+        let wide = p.size().0;
         match job.asked {
             None => {
-                p.eval(&format!("window.scrollTo(0, {}), ''", job.next), |_| {});
+                p.resize(wide, tall);
                 job.asked = Some(std::time::Instant::now());
                 false
             }
-            // a frame drawn since it was scrolled: kept
-            Some(t) if t.elapsed() > std::time::Duration::from_millis(450) => {
-                if let Some(pic) = &p.picture {
-                    let at = job.next.min((total - screen).max(0));
-                    job.shots.push((at, crate::page::Picture { width: pic.width, height: pic.height, rgba: pic.rgba.clone() }));
-                }
-                job.next += screen;
-                job.asked = None;
-                if job.next < total {
-                    return false;
-                }
-                // all of it: joined into one picture, cut into A4 pages
-                let w = job.shots.first().map(|s| s.1.width).unwrap_or(1) as usize;
-                let mut all = vec![255u8; w * total as usize * 4];
-                for (at, pic) in &job.shots {
-                    for row in 0..pic.height as usize {
-                        let y = *at as usize + row;
-                        if y >= total as usize {
-                            break;
-                        }
-                        let from = &pic.rgba[row * pic.width as usize * 4..(row * pic.width as usize + w.min(pic.width as usize)) * 4];
-                        all[y * w * 4..y * w * 4 + from.len()].copy_from_slice(from);
+            // the tall frame here (and a moment for what loads as it comes into view)
+            Some(t) if t.elapsed() > std::time::Duration::from_millis(1200) && p.picture.as_ref().is_some_and(|pic| pic.height >= tall.saturating_sub(2)) => {
+                let Some(pic) = p.picture.as_ref() else { return false };
+                let (w, h) = (pic.width as usize, (pic.height as usize).min(tall as usize));
+                let all = pic.rgba[..w * h * 4].to_vec();
+                let title = p.title();
+                let to_image = job.to_image;
+                self.printing = None;
+                // one long picture: into the downloads folder, named after the page
+                if to_image {
+                    let dir = crate::download::folder();
+                    let _ = std::fs::create_dir_all(&dir);
+                    let stem: String = title.chars().filter(|c| c.is_alphanumeric() || *c == ' ' || ('\u{0E00}'..='\u{0E7F}').contains(c)).take(60).collect();
+                    let stem = if stem.trim().is_empty() { "หน้าเว็บ".to_string() } else { stem.trim().to_string() };
+                    let mut file = dir.join(format!("{stem}.png"));
+                    let mut n = 2;
+                    while file.exists() {
+                        file = dir.join(format!("{stem} ({n}).png"));
+                        n += 1;
                     }
+                    let words = match phai_app::save_rgba_png(w as u32, h as u32, &all, &file) {
+                        Ok(()) => format!("{}: {}", self.w("บันทึกภาพทั้งหน้าแล้ว", "The whole page saved"), file.display()),
+                        Err(e) => format!("{}: {e}", self.w("บันทึกภาพไม่ได้", "Cannot save the picture")),
+                    };
+                    self.say(&words);
+                    return true;
                 }
                 let page_h = (w as f64 * 297.0 / 210.0) as usize;
                 let mut pages = Vec::new();
                 let mut y = 0;
-                while y < total as usize {
-                    let h = page_h.min(total as usize - y);
+                while y < h {
+                    let ph = page_h.min(h - y);
                     let mut px = vec![255u8; w * page_h * 4];
-                    px[..w * h * 4].copy_from_slice(&all[y * w * 4..(y + h) * w * 4]);
+                    px[..w * ph * 4].copy_from_slice(&all[y * w * 4..(y + ph) * w * 4]);
                     pages.push((w as u32, page_h as u32, px));
                     y += page_h;
                 }
-                let was = job.was;
-                p.eval(&format!("window.scrollTo(0, {was}), ''"), |_| {});
-                phai_app::print_later(phai_app::Printout { title: p.title(), pages });
+                phai_app::print_later(phai_app::Printout { title, pages });
                 self.orders.push(Order::Print);
+                true
+            }
+            // waited long and no tall frame came: given up
+            Some(t) if t.elapsed() > std::time::Duration::from_secs(20) => {
                 self.printing = None;
+                self.say(self.w("จับภาพทั้งหน้าไม่ได้", "Cannot capture the whole page"));
                 true
             }
             Some(_) => false,
@@ -676,6 +690,7 @@ impl Browser {
             }
             "find_open" => self.find_open(),
             "print" => self.print_start(),
+            "save_image" => self.capture_start(true),
             "settings" => self.settings_page(),
             "profiles" => self.profiles_page(),
             "save_page" => {
@@ -851,6 +866,7 @@ impl Program for Browser {
             Key::Ctrl('j', false) => Some("downloads"),
             Key::Ctrl('o', true) => Some("bookmarks"),
             Key::Ctrl('s', false) => Some("save_page"),
+            Key::Ctrl('s', true) => Some("save_image"),
             Key::Ctrl('p', false) => Some("print"),
             Key::Ctrl('=', _) => Some("zoom_in"),
             Key::Ctrl('-', _) => Some("zoom_out"),
@@ -957,7 +973,10 @@ impl Program for Browser {
             // window's units times the scale
             let s = phai_app::scale();
             page.set_scale(s);
-            page.resize(((r.w.max(1) as f32) * s).round() as u32, ((r.h.max(1) as f32) * s).round() as u32);
+            // while the whole page is being captured its drawing stays tall
+            if self.printing.as_ref().is_none_or(|j| j.asked.is_none()) {
+                page.resize(((r.w.max(1) as f32) * s).round() as u32, ((r.h.max(1) as f32) * s).round() as u32);
+            }
             if let Some(pic) = &page.picture {
                 let (w, h) = ((pic.width as f32 / s).round() as i32, (pic.height as f32 / s).round() as i32);
                 let dest = Rect::new(r.x, r.y, w.min(r.w), h.min(r.h));

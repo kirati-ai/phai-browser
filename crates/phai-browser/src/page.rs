@@ -466,6 +466,11 @@ impl Page {
         self.tab().heard.ready.set(true);
     }
 
+    /// The pages' size in device pixels (as last resized).
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
     /// The screen's scale the pages are drawn at.
     pub fn scale(&self) -> f32 {
         self.scale

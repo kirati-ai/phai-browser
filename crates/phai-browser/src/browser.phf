@@ -192,6 +192,7 @@ items = [
   { id = "print", label = "พิมพ์…", label_en = "Print…", key = "Ctrl+P", glyph = "office" },
   { id = "find_open", label = "ค้นหาในหน้า", label_en = "Find in page", key = "Ctrl+F", glyph = "search" },
   { id = "save_page", label = "บันทึกหน้านี้", label_en = "Save page", key = "Ctrl+S", glyph = "backup" },
+  { id = "save_image", label = "บันทึกหน้าเป็นรูปภาพ", label_en = "Save page as picture", key = "Ctrl+Shift+S", glyph = "disk" },
   { label = "ธีม", label_en = "Theme", items = [{ id = "theme_light", label = "สว่าง", label_en = "Light" }, { id = "theme_dark", label = "มืด", label_en = "Dark" }, { id = "theme_phai", label = "มรกต", label_en = "Phai" }] },
   { label = "ภาษา", label_en = "Language", glyph = "lang-th", items = [{ id = "lang_th", label = "ไทย" }, { id = "lang_en", label = "English" }] },
   { separator = true },
