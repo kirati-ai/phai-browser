@@ -3,13 +3,14 @@
 //! Servo draws the page in software into its panel.
 //!
 //! On Windows too:
-//! - `phai-browser --window OUT.png URL [SECONDS] [--tab URL] [--click X,Y]` draws the whole
-//!   window, the form and the page (after a second tab and a click at X,Y, if given).
+//! - `phai-browser --window OUT.png URL [SECONDS] [--tab URL] [--click X,Y]...` draws the
+//!   whole window, the form and the page (after a second tab and clicks at X,Y, if given).
 //! - `phai-browser --picture URL OUT.ppm [WIDTH HEIGHT SECONDS]` draws only the page.
 
 mod browser;
 mod browser_ui;
 mod page;
+mod places;
 
 use std::time::{Duration, Instant};
 
@@ -53,8 +54,9 @@ fn main() {
                 wait(&mut b);
             }
             // `--click X,Y`: a click there in the window, as a person's, then the wait again
-            let click = args.iter().position(|a| a == "--click").and_then(|i| args.get(i + 1)).and_then(|v| v.split_once(','));
-            if let Some((x, y)) = click.and_then(|(x, y)| Some((x.parse::<i32>().ok()?, y.parse::<i32>().ok()?))) {
+            // (each `--click` in turn)
+            let clicks: Vec<(i32, i32)> = args.windows(2).filter(|w| w[0] == "--click").filter_map(|w| w[1].split_once(',')).filter_map(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))).collect();
+            for (x, y) in clicks {
                 // as phai-app takes a click: a control's first, else the page's
                 use phai_app::{Pointer, Program};
                 let area = phai_surface::Rect::new(0, 0, browser_ui::FORM.size[0], browser_ui::FORM.size[1]);

@@ -15,7 +15,9 @@ pub static FORM: Form = Form {
         Control { kind: Kind::Button, id: "back", text: "", bounds: [10, 8, 40, 36], anchor: 3, class: "", image: "back", font_size: 0, bold: false, on_click: "back" },
         Control { kind: Kind::Button, id: "forward", text: "", bounds: [54, 8, 40, 36], anchor: 3, class: "", image: "forward", font_size: 0, bold: false, on_click: "forward" },
         Control { kind: Kind::Button, id: "reload", text: "", bounds: [98, 8, 40, 36], anchor: 3, class: "", image: "restart", font_size: 0, bold: false, on_click: "reload" },
-        Control { kind: Kind::Edit, id: "address", text: "", bounds: [146, 8, 760, 36], anchor: 7, class: "", image: "", font_size: 0, bold: false, on_click: "" },
+        Control { kind: Kind::Edit, id: "address", text: "", bounds: [146, 8, 672, 36], anchor: 7, class: "", image: "", font_size: 0, bold: false, on_click: "" },
+        Control { kind: Kind::Button, id: "bookmark", text: "", bounds: [826, 8, 40, 36], anchor: 6, class: "", image: "bookmark", font_size: 0, bold: false, on_click: "bookmark" },
+        Control { kind: Kind::Button, id: "places", text: "", bounds: [870, 8, 40, 36], anchor: 6, class: "", image: "clock", font_size: 0, bold: false, on_click: "places" },
         Control { kind: Kind::Button, id: "firefox", text: "เปิดด้วย Firefox", bounds: [914, 8, 176, 36], anchor: 6, class: "", image: "web", font_size: 0, bold: false, on_click: "firefox" },
         Control { kind: Kind::Button, id: "tab0", text: "", bounds: [10, 52, 150, 32], anchor: 3, class: "nav", image: "web", font_size: 0, bold: false, on_click: "tab" },
         Control { kind: Kind::Button, id: "tab1", text: "", bounds: [166, 52, 150, 32], anchor: 3, class: "nav", image: "web", font_size: 0, bold: false, on_click: "tab" },
@@ -42,6 +44,12 @@ pub trait BrowserEvents {
     fn reload(&mut self, sender: &Control) {
         let _ = sender;
     }
+    fn bookmark(&mut self, sender: &Control) {
+        let _ = sender;
+    }
+    fn places(&mut self, sender: &Control) {
+        let _ = sender;
+    }
     fn firefox(&mut self, sender: &Control) {
         let _ = sender;
     }
@@ -62,6 +70,8 @@ pub fn clicked<E: BrowserEvents + ?Sized>(events: &mut E, c: &Control) {
         "back" => events.back(c),
         "forward" => events.forward(c),
         "reload" => events.reload(c),
+        "bookmark" => events.bookmark(c),
+        "places" => events.places(c),
         "firefox" => events.firefox(c),
         "tab" => events.tab(c),
         "newtab" => events.newtab(c),

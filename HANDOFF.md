@@ -74,7 +74,7 @@ The owner allowed the downloads and asked for it to be carried to done ("อน�
   toolbar, address box, tabs), painting these pixels and sending input to the WebView.
 
 
-## 2026-12-04, 14:00: the shell's window: a Studio form with Servo's page in it (step 2)
+## 2026-12-04, 11:50: the shell's window: a Studio form with Servo's page in it (step 2)
 
 - `crates/phai-browser/src/browser.phf` (Phai Studio, `platform = "phai"`): ย้อน, ไปข้างหน้า, โหลดใหม่
   (Phai's icons back, forward (new, phai-os 2a77ecc), restart), the address box, "เปิดด้วย Firefox",
@@ -96,7 +96,7 @@ The owner allowed the downloads and asked for it to be carried to done ("อน�
 - Next, in this order: tabs; history and bookmarks (a file in the person's home); downloads to
   ดาวน์โหลด; Servo for Alpine (musl) on a build VM with 8 GB or more; บ2 Thai word breaks.
 
-## 2026-12-04, 15:10: tabs; Thai addresses readable
+## 2026-12-04, 12:10: tabs; Thai addresses readable
 
 - Up to six tabs: `tab0`..`tab5` in browser.phf are `nav` buttons (the pill slides to the tab
   shown), with ใหม่ (`add`) and ปิดแท็บ (`close`). One Servo, one rendering context, a web view
@@ -112,3 +112,18 @@ The owner allowed the downloads and asked for it to be carried to done ("อน�
 - Seen: Wikipedia's small icons (CSS mask images) are black squares in Servo: Servo's, for บ2's list.
 - Next: history and bookmarks (a file in the person's home), downloads to ดาวน์โหลด, Servo for
   Alpine (musl), บ2.
+
+## 2026-12-04, 12:20: bookmarks and history
+
+- `places.rs`: `~/.local/share/phai-browser/history.txt` and `bookmarks.txt` (USERPROFILE on
+  Windows), one place a line (`seconds<TAB>address<TAB>title`). A page that finishes loading goes
+  into the history once; ที่คั่นหน้า (the new icon `bookmark`, phai-os 013096e) keeps the page
+  shown ("คั่นหน้านี้แล้ว", or "หน้านี้คั่นไว้แล้ว").
+- ประวัติ (icon `clock`): Phai Browser's own page, Thai HTML written to `page-places.html` in
+  the same folder and drawn by Servo, so its links open as any link: the bookmarks, then the
+  history, newest first, each address once, with Thai dates (4 ธ.ค. 2569 12.13, Thai time).
+- Evidence: `--window shots/phai-browser-places.png https://phai-erp.monrak.net/ 12 --tab
+  https://th.wikipedia.org/ --click 846,26 --click 890,26` (every `--click` in turn): the page
+  lists Wikipedia under ที่คั่นหน้า and both sites under ประวัติ. Tests: 5 pass (places to the
+  file and back, the page's order and escaping, Thai dates including a leap day).
+- Next: downloads to ดาวน์โหลด, Servo for Alpine (musl), บ2.

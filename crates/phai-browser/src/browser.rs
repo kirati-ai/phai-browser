@@ -4,6 +4,7 @@
 
 use crate::browser_ui::{clicked, BrowserEvents, FORM};
 use crate::page::{self, Page};
+use crate::places;
 use phai_app::{Key, Pointer, Program};
 use phai_surface::{Control, Edit, Form, Live, Painter, Rect, DIM};
 
@@ -14,12 +15,14 @@ pub struct Browser {
     trouble: String,
     /// The window's size, as last drawn: the page's area follows it.
     area: Rect,
+    /// The address last put in the history.
+    kept: String,
 }
 
 impl Browser {
     /// The window, opening `url`.
     pub fn open(url: &str) -> Browser {
-        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]) };
+        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new() };
         b.live.edits.insert("address".into(), Edit::new(url));
         let r = b.page_rect();
         match page::address(url).ok_or_else(|| format!("ที่อยู่นี้ใช้ไม่ได้: {url}")).and_then(|u| Page::open(u, r.w as u32, r.h as u32)) {
@@ -57,6 +60,11 @@ impl Browser {
         self.live.check_nav(&FORM, &format!("tab{shown}"));
         set_hidden(&mut self.live, "newtab", names.len() >= TABS);
         set_hidden(&mut self.live, "closetab", names.len() < 2);
+        // a page that has finished loading goes into the history, once
+        if !p.loading() && places::worth_keeping(&p.url()) && self.kept != p.url() {
+            self.kept = p.url();
+            let _ = places::add(&places::folder().join("history.txt"), &p.url(), &p.title());
+        }
         let (url, title) = (page::readable(&p.url()), p.title());
         let status = match (p.loading(), title.is_empty()) {
             (true, _) => "กำลังเปิด…".to_string(),
@@ -167,6 +175,39 @@ impl BrowserEvents for Browser {
     fn reload(&mut self, _sender: &Control) {
         if let Some(p) = &self.page {
             p.reload();
+        }
+    }
+
+    fn bookmark(&mut self, _sender: &Control) {
+        let Some(p) = &self.page else { return };
+        let (url, title) = (p.url(), p.title());
+        if !places::worth_keeping(&url) {
+            return;
+        }
+        let file = places::folder().join("bookmarks.txt");
+        let words = if places::read(&file).iter().any(|b| b.url == url) {
+            "หน้านี้คั่นไว้แล้ว".to_string()
+        } else {
+            match places::add(&file, &url, &title) {
+                Ok(()) => "คั่นหน้านี้แล้ว".to_string(),
+                Err(e) => format!("คั่นหน้าไม่ได้: {e}"),
+            }
+        };
+        self.live.set_text("status", words);
+    }
+
+    fn places(&mut self, _sender: &Control) {
+        // one page of Phai Browser's own: the bookmarks, then the history
+        let dir = places::folder();
+        let marks = places::page("ที่คั่นหน้า", &places::read(&dir.join("bookmarks.txt")), 500, "ยังไม่มีที่คั่นหน้า: กดปุ่มที่คั่นบนหน้าที่อยากเก็บไว้");
+        let history = places::page("ประวัติ", &places::read(&dir.join("history.txt")), 300, "ยังไม่มีประวัติ");
+        // the two lists on one page: the second's body after the first's
+        let body = |h: &str| h.split_once("<body>").and_then(|(_, b)| b.split_once("</body>")).map(|(b, _)| b.to_string()).unwrap_or_default();
+        let html = marks.replace("</body>", &format!("<hr style=\"border:0;height:24px\">{}</body>", body(&history))).replacen("<title>ที่คั่นหน้า</title>", "<title>ที่คั่นหน้าและประวัติ</title>", 1);
+        match (places::write_page("places", &html), &self.page) {
+            (Ok(u), Some(p)) => p.load(u),
+            (Err(e), _) => self.live.set_text("status", format!("เปิดประวัติไม่ได้: {e}")),
+            _ => {}
         }
     }
 

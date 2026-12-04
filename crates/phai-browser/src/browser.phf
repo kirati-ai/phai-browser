@@ -35,8 +35,24 @@ on_click = "reload"
 [[control]]
 kind = "edit"
 id = "address"
-bounds = [146, 8, 760, 36]
+bounds = [146, 8, 672, 36]
 anchor = "left right top"
+
+[[control]]
+kind = "button"
+id = "bookmark"
+image = "bookmark"
+bounds = [826, 8, 40, 36]
+anchor = "right top"
+on_click = "bookmark"
+
+[[control]]
+kind = "button"
+id = "places"
+image = "clock"
+bounds = [870, 8, 40, 36]
+anchor = "right top"
+on_click = "places"
 
 [[control]]
 kind = "button"
