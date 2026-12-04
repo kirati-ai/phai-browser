@@ -408,6 +408,27 @@ impl Page {
         // (Servo sends one language only, against fingerprinting: components/shared/net)
         let mut prefs = servo::Preferences::default();
         prefs.intl_locale_override = if crate::places::setting("lang").as_deref() == Some("en") { "en-US" } else { "th-TH" }.to_string();
+        // what sites take for granted, as Chrome has it, which Servo keeps behind switches still
+        // (servoshell turns them on with its experimental features): IntersectionObserver above
+        // all, as sites fade their cards in with it and show nothing without it (monrak.net).
+        // Not those that ask the person (notifications, the clipboard) or are not ready (WebGPU).
+        for p in [
+            "dom_intersection_observer_enabled",
+            "dom_fontface_enabled",
+            "dom_indexeddb_enabled",
+            "dom_exec_command_enabled",
+            "dom_offscreen_canvas_enabled",
+            "dom_webgl2_enabled",
+            "layout_css_aspect_ratio_enabled",
+            "layout_css_backdrop_filter_enabled",
+            "layout_css_columns_enabled",
+            "layout_css_container_queries_enabled",
+            "layout_css_ellipse_corners_enabled",
+            "layout_css_font_variations_enabled",
+            "layout_css_writing_mode_enabled",
+        ] {
+            prefs.set_value(p, servo::PrefValue::Bool(true));
+        }
         // cookies, logins and site storage kept in the person's profile across starts, as Chrome
         // keeps them (Servo writes them there when it shuts down: components/net resource_thread)
         let mut opts = servo::Opts::default();
