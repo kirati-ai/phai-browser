@@ -213,3 +213,11 @@ The owner allowed the downloads and asked for it to be carried to done ("อน�
   a soft light and rim only under the pointer; the + of the tab row likewise.
 - Not seen live: the hover lights (the test window stays behind other windows, so the real cursor
   cannot reach it); both have unit tests (phai-surface, phai-app).
+
+## 2026-12-04, 17:56: built again, a new installer (the owner: "build ใหม่แล้วทำ installer ใหม่เลย")
+
+- `tools/build.ps1` then `make_installer`: only phai-browser compiled again (15.6 s; phai-app and
+  phai-surface had nothing new since 16:14), the installer 0.5 min. `dist/PhaiBrowser-0.1.0-setup.exe`:
+  99 MB, 92 files, 282 MB installed. Pushed to github.com/kirati-ai/phai-browser (main) at 17:52.
+- Not yet: installing it over the copy in %LOCALAPPDATA%\Programs\Phai Browser (close Phai Browser
+  first); the auto mode of the assistant's session would not let it start or look for the program.
