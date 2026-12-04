@@ -16,6 +16,8 @@
 
 use std::path::{Path, PathBuf};
 
+include!("../src/kinds.rs");
+
 /// The quoted names in the list that starts at `start` in `text` (up to its `]`).
 fn quoted_list(text: &str, start: &str) -> Vec<String> {
     let Some(i) = text.find(start) else { return Vec::new() };
@@ -151,6 +153,8 @@ fn main() {
         files: vec![],
         file_types: vec![],
         browser: true,
+        // each kind asked in the setup, a box for each (src/kinds.rs, the settings' list too)
+        opens: KINDS.iter().map(|(ext, th, _, on)| phai_pack::Opens { ext: ext.to_string(), description: th.to_string(), on: *on }).collect(),
     };
     let dist = root.join("dist");
     std::fs::create_dir_all(&dist).expect("dist");

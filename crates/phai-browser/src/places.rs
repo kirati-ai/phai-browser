@@ -99,6 +99,18 @@ pub fn settings_page(en: bool, get: &dyn Fn(&str) -> String, version: &str) -> S
     let picker = choice("picker", &global_setting("picker").unwrap_or_else(|| "1".into()), &[("1", "แสดง", "Show"), ("0", "ไม่แสดง", "Don't show")]);
     let field = |key: &str, now: &str, ok: &str| format!("<form action=\"page-settings.html\" onsubmit=\"location.href=this.getAttribute('action')+'?'+Array.prototype.map.call(this.querySelectorAll('input[name]'),function(i){{return encodeURIComponent(i.name)+'='+encodeURIComponent(i.value)}}).join('&');return false\"><input name=\"{key}\" value=\"{}\"><button>{}</button></form>", escape(now), escape(ok));
     let save = w("บันทึก", "Save");
+    // each kind of file: offered in Windows (Default apps, "Open with") or not
+    let offered = offered_kinds();
+    let kinds = crate::kinds::KINDS
+        .iter()
+        .map(|(ext, th, e, _)| {
+            let on = offered.iter().any(|o| o == ext);
+            let link = |v: u8, label: String| format!("<a{} href=\"page-settings.html?kind={ext}:{v}\">{}</a>", if on == (v == 1) { " class=\"on\"" } else { "" }, escape(&label));
+            row(format!(".{ext}  {}", w(th, e)), link(1, w("เปิดได้", "Offered")) + &link(0, w("ไม่", "No")))
+        })
+        .collect::<Vec<_>>()
+        .join("
+");
     let body = [
         format!("<h2>{}</h2>", escape(&w("หน้าตา", "Appearance"))),
         row(w("ธีม", "Theme"), theme),
@@ -119,6 +131,12 @@ pub fn settings_page(en: bool, get: &dyn Fn(&str) -> String, version: &str) -> S
         ),
         row(w("โปรไฟล์นี้", "This profile"), format!("<b>{}</b> <a href=\"page-settings.html?do=profiles\">{}</a>", escape(&profile_name(&profile())), escape(&w("โปรไฟล์ทั้งหมด", "All profiles")))),
         row(w("หน้าเลือกโปรไฟล์ตอนเปิด", "Profile picker on start-up"), picker),
+        format!("<h2>{}</h2>", escape(&w("ชนิดไฟล์ที่เปิดด้วย Phai Browser", "Files opened with Phai Browser"))),
+        kinds,
+        row(
+            w("แต่ละชนิดเปิดด้วยโปรแกรมใด เลือกเองได้ใน Windows", "Windows lets you choose what opens each kind"),
+            format!("<a href=\"page-settings.html?do=default_apps\">{}</a>", escape(&w("ตั้งเป็นโปรแกรมหลัก…", "Make it the default…"))),
+        ),
         format!("<h2>{}</h2>", escape(&w("สำหรับนักพัฒนา", "For developers"))),
         row(w("เซิร์ฟเวอร์ devtools (127.0.0.1:7000, ใช้กับ DevTools ของ Firefox; มีผลเมื่อเปิดโปรแกรมใหม่)", "Devtools server (127.0.0.1:7000, for Firefox's DevTools; from the next start)"), choice("devtools", &get("devtools"), &[("1", "เปิด", "On"), ("0", "ปิด", "Off")])),
         format!("<h2>{}</h2>", escape(&w("ความเป็นส่วนตัว", "Privacy"))),
@@ -432,4 +450,89 @@ mod tests {
         assert_eq!(thai_time(1_796_369_400), "4 ธ.ค. 2569 07.30");
         assert_eq!(thai_time(951_782_400), "29 ก.พ. 2543 00.00", "a leap day");
     }
+}
+
+/// Windows' key for Phai Browser as a browser (the setup writes it; the settings add to it).
+#[cfg(windows)]
+const CLIENT: &str = r"HKCU\Software\Clients\StartMenuInternet\Phai Browser";
+#[cfg(windows)]
+const PROG_ID: &str = "PhaiBrowserHTML";
+
+/// Windows' own `reg.exe`, without a window: whether it did it, and what it said.
+#[cfg(windows)]
+fn reg(args: &[&str]) -> (bool, String) {
+    use std::os::windows::process::CommandExt;
+    match std::process::Command::new("reg.exe").args(args).creation_flags(0x0800_0000).output() {
+        Ok(o) => (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned()),
+        Err(_) => (false, String::new()),
+    }
+}
+
+/// The kinds of file (endings, no dot) Phai Browser is offered for in Windows (Default apps,
+/// "Open with"): chosen in the setup or the settings.
+#[cfg(windows)]
+pub fn offered_kinds() -> Vec<String> {
+    let (_, out) = reg(&["query", &format!(r"{CLIENT}\Capabilities\FileAssociations")]);
+    out.lines()
+        .filter_map(|l| {
+            let mut w = l.split_whitespace();
+            let ext = w.next()?.strip_prefix('.')?.to_ascii_lowercase();
+            (w.next() == Some("REG_SZ") && w.next() == Some(PROG_ID)).then_some(ext)
+        })
+        .filter(|e| e != "htm" && e != "html")
+        .collect()
+}
+
+/// Phai Browser offered for files ending `.ext` in Windows, or no longer. When the setup has not
+/// registered it (a build run from its folder), it is registered first, as this program.
+#[cfg(windows)]
+pub fn offer_kind(ext: &str, on: bool) -> bool {
+    let caps = format!(r"{CLIENT}\Capabilities");
+    let with = format!(r"HKCU\Software\Classes\.{ext}\OpenWithProgids");
+    let ok = if on {
+        if !reg(&["query", &caps]).0 {
+            let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+            let icon = format!("{exe},0");
+            let open = format!("\"{exe}\" \"%1\"");
+            let kind = format!(r"HKCU\Software\Classes\{PROG_ID}");
+            for (key, name, value) in [
+                (CLIENT.to_string(), "", "Phai Browser"),
+                (caps.clone(), "ApplicationName", "Phai Browser"),
+                (caps.clone(), "ApplicationDescription", "Phai Browser"),
+                (caps.clone(), "ApplicationIcon", icon.as_str()),
+                (r"HKCU\Software\RegisteredApplications".to_string(), "Phai Browser", caps.as_str()),
+                (kind.clone(), "", "Phai Browser HTML Document"),
+                (format!(r"{kind}\DefaultIcon"), "", icon.as_str()),
+                (format!(r"{kind}\shell\open\command"), "", open.as_str()),
+            ] {
+                if name.is_empty() {
+                    reg(&["add", &key, "/ve", "/d", value, "/f"]);
+                } else {
+                    reg(&["add", &key, "/v", name, "/d", value, "/f"]);
+                }
+            }
+        }
+        reg(&["add", &format!(r"{caps}\FileAssociations"), "/v", &format!(".{ext}"), "/d", PROG_ID, "/f"]).0 && reg(&["add", &with, "/v", PROG_ID, "/d", "", "/f"]).0
+    } else {
+        reg(&["delete", &format!(r"{caps}\FileAssociations"), "/v", &format!(".{ext}"), "/f"]);
+        reg(&["delete", &with, "/v", PROG_ID, "/f"]);
+        true
+    };
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHChangeNotify(event: i32, flags: u32, a: *const std::ffi::c_void, b: *const std::ffi::c_void);
+    }
+    // SHCNE_ASSOCCHANGED: Explorer reads the kinds again
+    unsafe { SHChangeNotify(0x0800_0000, 0, std::ptr::null(), std::ptr::null()) };
+    ok
+}
+
+#[cfg(not(windows))]
+pub fn offered_kinds() -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(not(windows))]
+pub fn offer_kind(_ext: &str, _on: bool) -> bool {
+    false
 }

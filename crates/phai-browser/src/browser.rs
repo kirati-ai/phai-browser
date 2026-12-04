@@ -603,6 +603,14 @@ impl Browser {
             "devtools" => {
                 let _ = places::set_setting("devtools", if v == "1" { "1" } else { "0" });
             }
+            // a kind of file offered in Windows for Phai Browser to open, or no longer
+            "kind" => {
+                if let Some((ext, on)) = v.split_once(':') {
+                    if crate::kinds::KINDS.iter().any(|k| k.0 == ext) && !places::offer_kind(ext, on == "1") {
+                        self.say(self.w("Windows ไม่ยอมบันทึกชนิดไฟล์นี้", "Windows did not take this kind of file"));
+                    }
+                }
+            }
             "picker" => {
                 let _ = set_global("picker", if v == "0" { "0" } else { "1" });
             }
@@ -628,6 +636,10 @@ impl Browser {
                     self.say(&words);
                 }
                 "profiles" => return self.profiles_page(),
+                // Windows' own page: a program may offer itself, the person makes it the default
+                "default_apps" => {
+                    let _ = std::process::Command::new("explorer.exe").arg("ms-settings:defaultapps?registeredAppUser=Phai%20Browser").spawn();
+                }
                 "update" => {
                     let newer = self.newer.clone();
                     std::thread::spawn(move || {

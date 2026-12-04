@@ -13,6 +13,7 @@
 mod browser;
 mod browser_ui;
 mod download;
+mod kinds;
 mod markdown;
 mod markdown_inline;
 mod page;

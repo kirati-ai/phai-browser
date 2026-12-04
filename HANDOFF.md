@@ -325,3 +325,18 @@ Left: translate (waits for Phai AI); a release on GitHub so updates find it (the
 publish: `gh release create v0.1.1 dist/PhaiBrowser-0.1.1-setup.exe` after the version is raised);
 tried by hand on the owner's screen: printing to a printer, moving the window between screens of
 different scales.
+
+## 2026-12-04, 21:10: Markdown pages, no search engine at first, kinds of file asked one by one
+
+- `.md` files open as pages to read (markdown.rs, markdown_inline.rs: our own CommonMark and GFM;
+  raw HTML shown, never run); a Windows path typed or given opens its file (829db6f)
+- the search engine is none until one is chosen (the owner: "set default search เป็น nothing")
+- the kinds of file Phai Browser can open (src/kinds.rs: md, markdown, svg, txt, json, xml, png,
+  jpg, jpeg, gif, webp) are one list for two places: the setup asks for each with a box
+  (phai-pack's `Manifest::opens`, phai-setup's wizard; md and markdown ticked at first), and the
+  settings' "ชนิดไฟล์ที่เปิดด้วย Phai Browser" offers or takes back each later (reg.exe, HKCU:
+  the browser's Capabilities\FileAssociations and Classes\.ext\OpenWithProgids). Windows lets
+  no program make itself the default: both open Settings > Default apps for Phai Browser, where
+  the person chooses. Tried off screen: .webp offered and taken back, the registry back as it was.
+- dist/PhaiBrowser-0.1.0-setup.exe made again with the boxes; the wizard with eleven boxes is
+  not yet seen on screen.
