@@ -67,6 +67,52 @@ fn main() {
                 Err(e) => fail(&e),
             }
         }
+        // `--bench URL`: the page scrolled as a wheel scrolls it, two seconds, and how long each part
+        // of a frame takes (Servo drawing, reading its pixels back, the whole window drawn)
+        Some("--bench") if args.len() >= 2 => {
+            if let Some(s) = std::env::var("PHAI_SCALE").ok().and_then(|s| s.parse::<f32>().ok()) {
+                phai_app::set_scale(s);
+            }
+            let mut b = browser::Browser::open(&args[1]);
+            let _ = phai_app::picture_scaled(&mut b, None);
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(8) {
+                phai_app::Program::tick(&mut b);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = page::TIMES.take();
+            let (mut window_us, mut windows) = (0u128, 0u32);
+            // one canvas and one set of letters kept, as the window keeps them
+            let sc = phai_app::scale();
+            let [fw, fh] = phai_app::Program::form(&b).size;
+            let (pw, ph) = (((fw.max(1) as f32) * sc).round() as usize, ((fh.max(1) as f32) * sc).round() as usize);
+            let mut canvas = phai_display::canvas::Canvas::new(pw, ph);
+            let mut look = phai_display::look(pw, ph);
+            let start = Instant::now();
+            let mut next_notch = Instant::now();
+            while start.elapsed() < Duration::from_secs(2) {
+                // a notch every 100 ms, as a hand turns a wheel
+                if Instant::now() >= next_notch {
+                    phai_app::Program::pointer(&mut b, phai_app::Pointer::Wheel(500, 400, 0.0, 48.0));
+                    next_notch += Duration::from_millis(100);
+                }
+                let frame = Instant::now();
+                if phai_app::Program::tick(&mut b) {
+                    let t = Instant::now();
+                    phai_app::render_at(&mut canvas, &mut look, &mut b, None, sc);
+                    window_us += t.elapsed().as_micros();
+                    windows += 1;
+                }
+                // the window's own pace: a frame each 16 ms at most
+                std::thread::sleep(Duration::from_millis(16).saturating_sub(frame.elapsed()));
+            }
+            let (frames, paint, read) = page::TIMES.take();
+            println!(
+                "phai-browser bench: {frames} page frames in 2 s ({:.0} a second); Servo drawing {paint:.1} ms, reading back {read:.1} ms, the window drawn {:.1} ms ({windows} times)",
+                frames as f64 / 2.0,
+                if windows == 0 { 0.0 } else { window_us as f64 / windows as f64 / 1000.0 }
+            );
+        }
         Some("--window") if args.len() >= 3 => {
             // PHAI_SCALE=1.5: drawn as on a screen at 150 % (a test of sharpness)
             if let Some(s) = std::env::var("PHAI_SCALE").ok().and_then(|s| s.parse::<f32>().ok()) {

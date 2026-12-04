@@ -11,11 +11,15 @@ servo = { path = "../../servo/components/servo" }
 # updates as Chrome's: looked for quietly, offered in the ⋮ menu, downloaded and checked (SHA-256)
 phai-update = { path = "../../../phai-studio/crates/phai-update", default-features = false }
 url = "2"
+# which graphics card draws the pages (PHAI_GL=1), at the version Servo uses
+gleam = "0.15"
 # Chrome's bookmarks file read, to bring them over (places.rs)
 serde_json = "1"
 dpi = "0.1"
 euclid = "0.22"
 phai-app = { path = "../../../phai-os/crates/phai-app" }
+# the window drawn as phai-app draws it, timed (main.rs --bench)
+phai-display = { path = "../../../phai-os/crates/phai-display" }
 phai-surface = { path = "../../../phai-studio/crates/phai-surface" }
 # downloads (download.rs): the HTTPS pieces Servo itself uses, at the versions in Servo's lock
 hyper = { version = "1", features = ["client", "http1"] }

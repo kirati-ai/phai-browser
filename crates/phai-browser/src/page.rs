@@ -250,6 +250,33 @@ pub fn address(typed: &str) -> Option<url::Url> {
     Some(u)
 }
 
+/// How long the page's frames take: Servo drawing it, and its pixels read back (`--bench`).
+pub struct Times {
+    pub frames: std::sync::atomic::AtomicU64,
+    pub paint_us: std::sync::atomic::AtomicU64,
+    pub read_us: std::sync::atomic::AtomicU64,
+}
+
+pub static TIMES: Times = Times { frames: std::sync::atomic::AtomicU64::new(0), paint_us: std::sync::atomic::AtomicU64::new(0), read_us: std::sync::atomic::AtomicU64::new(0) };
+
+impl Times {
+    fn note(&self, paint: std::time::Duration, read: std::time::Duration) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.frames.fetch_add(1, Relaxed);
+        self.paint_us.fetch_add(paint.as_micros() as u64, Relaxed);
+        self.read_us.fetch_add(read.as_micros() as u64, Relaxed);
+    }
+
+    /// Frames, and the average milliseconds of drawing and of reading back, since last asked.
+    pub fn take(&self) -> (u64, f64, f64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let n = self.frames.swap(0, Relaxed);
+        let (p, r) = (self.paint_us.swap(0, Relaxed), self.read_us.swap(0, Relaxed));
+        let avg = |us: u64| if n == 0 { 0.0 } else { us as f64 / n as f64 / 1000.0 };
+        (n, avg(p), avg(r))
+    }
+}
+
 /// Whether `u` is a Markdown file (`.md`, `.markdown`).
 pub fn is_markdown(u: &url::Url) -> bool {
     let p = u.path().to_ascii_lowercase();
@@ -402,7 +429,13 @@ impl Page {
     /// Opens `url`; `private`: nothing kept on disk (a private window's cookies end with it).
     pub fn open_as(url: url::Url, width: u32, height: u32, private: bool) -> Result<Page, String> {
         let (width, height) = (width.max(1), height.max(1));
-        let rc = Rc::new(SoftwareRenderingContext::new(PhysicalSize::new(width, height)).map_err(|e| format!("Servo's software rendering: {e:?}"))?);
+        // an off-screen surface (on Windows ANGLE draws it with the graphics card all the same:
+        // PHAI_GL=1 says which), its pixels read back each frame and drawn in the window
+        let rc = Rc::new(SoftwareRenderingContext::new(PhysicalSize::new(width, height)).map_err(|e| format!("Servo's rendering: {e:?}"))?);
+        if std::env::var_os("PHAI_GL").is_some() {
+            let gl = rc.gleam_gl_api();
+            eprintln!("phai-browser: drawn by {} ({})", gl.get_string(gleam::gl::RENDERER), gl.get_string(gleam::gl::VENDOR));
+        }
         let _ = rc.make_current();
         // the language asked of web sites (Accept-Language): Thai first, as the person chose
         // (Servo sends one language only, against fingerprinting: components/shared/net)
@@ -567,14 +600,17 @@ impl Page {
             }
         }
         if self.tab().heard.ready.replace(false) {
+            let t0 = std::time::Instant::now();
             let _ = self.rc.make_current();
             self.tab().webview.paint();
+            let t1 = std::time::Instant::now();
             let (w, h) = self.size;
             let rect = euclid::Box2D::from_size(euclid::Size2D::new(w as i32, h as i32));
             if let Some(img) = self.rc.read_to_image(rect) {
                 self.picture = Some(Picture { width: img.width(), height: img.height(), rgba: img.into_raw() });
                 news = true;
             }
+            TIMES.note(t1 - t0, t1.elapsed());
         }
         news
     }
