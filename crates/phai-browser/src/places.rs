@@ -113,6 +113,10 @@ pub fn settings_page(en: bool, get: &dyn Fn(&str) -> String, version: &str) -> S
         format!("<h2>{}</h2>", escape(&w("คุณและโปรไฟล์", "You and profiles"))),
         row(w("แถบที่คั่นหน้า", "Bookmarks bar"), choice("bookmarks_bar", &get("bookmarks_bar"), &[("1", "แสดง", "Show"), ("0", "ไม่แสดง", "Don't show")])),
         row(w("ที่คั่นหน้าจาก Chrome", "Bookmarks from Chrome"), format!("<a href=\"page-settings.html?do=import_chrome\">{}</a>", escape(&w("นำเข้า", "Import")))),
+        row(
+            format!("{} ({})", w("รหัสผ่านที่บันทึกไว้", "Saved passwords"), crate::passwords::load(&folder()).len()),
+            format!("<a href=\"page-settings.html?do=forget_passwords\">{}</a>", escape(&w("ลบทั้งหมด", "Delete all"))),
+        ),
         row(w("โปรไฟล์นี้", "This profile"), format!("<b>{}</b> <a href=\"page-settings.html?do=profiles\">{}</a>", escape(&profile_name(&profile())), escape(&w("โปรไฟล์ทั้งหมด", "All profiles")))),
         row(w("หน้าเลือกโปรไฟล์ตอนเปิด", "Profile picker on start-up"), picker),
         format!("<h2>{}</h2>", escape(&w("ความเป็นส่วนตัว", "Privacy"))),

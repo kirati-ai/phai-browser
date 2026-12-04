@@ -36,6 +36,10 @@ struct Heard {
     downloads: RefCell<Vec<url::Url>>,
     /// Choices made on Phai Browser's own pages (settings, profiles): their `?key=value`.
     asks: RefCell<Vec<(String, String)>>,
+    /// Sign-ins the page sent (passwords.rs), to offer to keep.
+    logins: RefCell<Vec<crate::passwords::Login>>,
+    /// The page finished loading (a kept sign-in may be filled in).
+    loaded: Cell<bool>,
     /// The tab reached a file: it goes back to the page before.
     step_back: Cell<bool>,
     /// The pointer's shape the page wants (a link: the hand), as CSS's `cursor`.
@@ -125,7 +129,19 @@ impl WebViewDelegate for Heard {
         *self.status.borrow_mut() = status;
         self.changed.set(true);
     }
+    fn show_console_message(&self, _: WebView, _level: servo::ConsoleLogLevel, message: String) {
+        if let Some(l) = crate::passwords::from_message(&message) {
+            let mut v = self.logins.borrow_mut();
+            if !v.contains(&l) {
+                v.push(l);
+            }
+            self.changed.set(true);
+        }
+    }
     fn notify_load_status_changed(&self, _: WebView, status: LoadStatus) {
+        if matches!(status, LoadStatus::Complete) {
+            self.loaded.set(true);
+        }
         self.loading.set(!matches!(status, LoadStatus::Complete));
         self.changed.set(true);
     }
@@ -302,6 +318,8 @@ pub struct Page {
     last_down: Cell<Option<(i32, i32)>>,
     /// The screen's scale (1.5 at 150 %): pages drawn at the screen's own resolution.
     scale: f32,
+    /// What is put into every page (the sign-in watcher; none in a private window).
+    contents: Option<Rc<servo::UserContentManager>>,
 }
 
 impl Page {
@@ -330,7 +348,13 @@ impl Page {
             opts.config_dir = Some(dir);
         }
         let servo = ServoBuilder::default().opts(opts).preferences(prefs).event_loop_waker(Box::new(Waker)).build();
-        let mut p = Page { servo, rc, tabs: Vec::new(), shown: 0, size: (width, height), picture: None, last_down: Cell::new(None), scale: 1.0 };
+        let mut p = Page { servo, rc, tabs: Vec::new(), shown: 0, size: (width, height), picture: None, last_down: Cell::new(None), scale: 1.0, contents: None };
+        // sign-ins watched for, to offer to keep (not in a private window, which keeps nothing)
+        if !private {
+            let ucm = Rc::new(servo::UserContentManager::new(&p.servo));
+            ucm.add_script(Rc::new(servo::UserScript::new(crate::passwords::WATCH_JS.to_string(), None)));
+            p.contents = Some(ucm);
+        }
         p.new_tab(url);
         Ok(p)
     }
@@ -342,7 +366,11 @@ impl Page {
     /// A new tab opening `url`, shown.
     pub fn new_tab(&mut self, url: url::Url) {
         let heard = Rc::new(Heard { url: RefCell::new(url.to_string()), loading: Cell::new(true), ..Heard::default() });
-        let webview = WebViewBuilder::new(&self.servo, self.rc.clone()).url(url).delegate(heard.clone()).hidpi_scale_factor(euclid::Scale::new(self.scale)).build();
+        let mut b = WebViewBuilder::new(&self.servo, self.rc.clone()).url(url).delegate(heard.clone()).hidpi_scale_factor(euclid::Scale::new(self.scale));
+        if let Some(ucm) = &self.contents {
+            b = b.user_content_manager(ucm.clone());
+        }
+        let webview = b.build();
         self.tabs.push(Tab { webview, heard, icon: Vec::new() });
         self.show(self.tabs.len() - 1);
     }
@@ -416,7 +444,11 @@ impl Page {
         let opened: Vec<servo::CreateNewWebViewRequest> = self.tabs.iter().flat_map(|t| t.heard.opened.borrow_mut().drain(..).collect::<Vec<_>>()).collect();
         for request in opened {
             let heard = Rc::new(Heard { loading: Cell::new(true), ..Heard::default() });
-            let webview = request.builder(self.rc.clone()).delegate(heard.clone()).hidpi_scale_factor(euclid::Scale::new(self.scale)).build();
+            let mut b = request.builder(self.rc.clone()).delegate(heard.clone()).hidpi_scale_factor(euclid::Scale::new(self.scale));
+            if let Some(ucm) = &self.contents {
+                b = b.user_content_manager(ucm.clone());
+            }
+            let webview = b.build();
             self.tabs.push(Tab { webview, heard, icon: Vec::new() });
             self.show(self.tabs.len() - 1);
             news = true;
@@ -548,6 +580,21 @@ impl Page {
     /// The choices made on Phai Browser's own pages since last asked.
     pub fn take_asks(&self) -> Vec<(String, String)> {
         self.tabs.iter().flat_map(|t| t.heard.asks.borrow_mut().drain(..).collect::<Vec<_>>()).collect()
+    }
+
+    /// Sign-ins the pages sent since last asked.
+    pub fn take_logins(&self) -> Vec<crate::passwords::Login> {
+        self.tabs.iter().flat_map(|t| t.heard.logins.borrow_mut().drain(..).collect::<Vec<_>>()).collect()
+    }
+
+    /// Whether the shown page has finished loading since last asked.
+    pub fn take_loaded(&self) -> bool {
+        self.tab().heard.loaded.replace(false)
+    }
+
+    /// The shown page's site (`https://host[:port]`).
+    pub fn origin(&self) -> String {
+        url::Url::parse(&self.url()).map(|u| u.origin().ascii_serialization()).unwrap_or_default()
     }
 
     /// Every tab's address (to open them again next time).

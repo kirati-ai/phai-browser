@@ -109,6 +109,8 @@ pub struct Browser {
     found: std::rc::Rc<std::cell::RefCell<Option<String>>>,
     /// A page being printed: scrolled a screen at a time, each screen's pixels kept.
     printing: Option<Printing>,
+    /// A sign-in the page sent, waiting for "keep it?" to be answered.
+    login: Option<crate::passwords::Login>,
 }
 
 /// The whole page captured for printing, a screen at a time.
@@ -134,7 +136,7 @@ impl Browser {
 
     /// The window, opening `url`; `private`: a private window (no history kept).
     pub fn open_as(url: &str, private: bool) -> Browser {
-        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None };
+        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None };
         b.bar_refresh();
         // the find bar hidden until Ctrl+F
         for id in FIND_BAR {
@@ -562,6 +564,10 @@ impl Browser {
             }
             "do" => match v {
                 "clear" => return self.choose("clear_history"),
+                "forget_passwords" => {
+                    let _ = std::fs::remove_file(places::folder().join("passwords.dat"));
+                    self.say(self.w("ลบรหัสผ่านที่บันทึกไว้ทั้งหมดแล้ว", "All saved passwords deleted"));
+                }
                 "import_chrome" => {
                     // Chrome's bookmarks brought over (the bar's first), each address once
                     let file = places::folder().join("bookmarks.txt");
@@ -746,6 +752,19 @@ impl Browser {
                 self.orders.push(Order::Fullscreen);
             }
             "find_open" => self.find_open(),
+            "pw_save" => {
+                if let Some(l) = self.login.take() {
+                    let dir = places::folder();
+                    let mut all = crate::passwords::load(&dir);
+                    all.retain(|k| !(k.origin == l.origin && k.user == l.user));
+                    all.push(l);
+                    let words = match crate::passwords::save(&dir, &all) {
+                        Ok(()) => self.w("บันทึกรหัสผ่านแล้ว", "Password saved").to_string(),
+                        Err(e) => format!("{}: {e}", self.w("บันทึกรหัสผ่านไม่ได้", "Cannot save the password")),
+                    };
+                    self.say(&words);
+                }
+            }
             "show_bookmarks_bar" => {
                 let on = !self.bar_shown();
                 let _ = places::set_setting("bookmarks_bar", if on { "1" } else { "0" });
@@ -1153,6 +1172,8 @@ impl Program for Browser {
         if !matches!(self.control, Some(C::SimpleDialog(_))) {
             if id != "cancel" {
                 self.choose(id);
+            } else {
+                self.login = None;
             }
             return;
         }
@@ -1222,6 +1243,33 @@ impl Program for Browser {
             news = true;
         }
         news |= self.print_step();
+        // a sign-in sent: offered to be kept (as Chrome: "Save password?"), unless kept already
+        let logins = self.page.as_ref().map(Page::take_logins).unwrap_or_default();
+        if let (Some(l), None, false) = (logins.into_iter().last(), &self.live.dialog, self.private) {
+            let kept = crate::passwords::load(&places::folder());
+            let same = kept.iter().any(|k| k.origin == l.origin && k.user == l.user && k.pass == l.pass);
+            if !same {
+                let changed = kept.iter().any(|k| k.origin == l.origin && k.user == l.user);
+                let host = url::Url::parse(&l.origin).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
+                let title = if changed { self.w("อัปเดตรหัสผ่านไหม", "Update password?") } else { self.w("บันทึกรหัสผ่านไหม", "Save password?") };
+                let msg = format!("{host}\n{}: {}", self.w("ชื่อผู้ใช้", "Username"), if l.user.is_empty() { "-" } else { &l.user });
+                let mut d = Dialog::confirm(title, &msg, self.w("ไม่ต้อง", "No thanks"), if changed { self.w("อัปเดต", "Update") } else { self.w("บันทึก", "Save") });
+                d.buttons[1].0 = "pw_save".into();
+                d.top = self.page_rect().y + 6;
+                self.live.dialog = Some(d);
+                self.login = Some(l);
+                news = true;
+            }
+        }
+        // a page loaded: a sign-in kept for its site filled in
+        if self.page.as_ref().is_some_and(Page::take_loaded) && !self.private {
+            if let Some(p) = &self.page {
+                let origin = p.origin();
+                if let Some(k) = crate::passwords::load(&places::folder()).into_iter().find(|k| k.origin == origin) {
+                    p.eval(&format!("{}({}, {})", crate::passwords::FILL_JS, js_string(&k.user), js_string(&k.pass)), |_| {});
+                }
+            }
+        }
         // choices made on the settings or profiles page
         let asks = self.page.as_ref().map(Page::take_asks).unwrap_or_default();
         for (k, v) in asks {

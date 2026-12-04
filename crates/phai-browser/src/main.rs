@@ -14,6 +14,7 @@ mod browser;
 mod browser_ui;
 mod download;
 mod page;
+mod passwords;
 mod places;
 
 use std::time::{Duration, Instant};
