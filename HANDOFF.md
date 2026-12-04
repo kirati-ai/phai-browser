@@ -95,3 +95,20 @@ The owner allowed the downloads and asked for it to be carried to done ("อน�
   for musl first (step 4 below).
 - Next, in this order: tabs; history and bookmarks (a file in the person's home); downloads to
   ดาวน์โหลด; Servo for Alpine (musl) on a build VM with 8 GB or more; บ2 Thai word breaks.
+
+## 2026-12-04, 15:10: tabs; Thai addresses readable
+
+- Up to six tabs: `tab0`..`tab5` in browser.phf are `nav` buttons (the pill slides to the tab
+  shown), with ใหม่ (`add`) and ปิดแท็บ (`close`). One Servo, one rendering context, a web view
+  per tab: the one shown is shown, focused and painted (`page.rs`: new_tab, show, close, tabs).
+  A tab's name is its title cut to 16 letters, never inside a Thai letter (test).
+- The address box shows a Thai address as Thai (`page::readable`: escaped bytes beyond ASCII as
+  letters; %20 and the like stay), and it reads back as the same address (test).
+- Found here and fixed in Studio (phai-studio, phai-surface `edit.rs`): a long address ran past its
+  box over the Firefox button; a single-line text box now scrolls to the caret and draws only what fits.
+- `--window ... --tab URL --click X,Y` drive it as a person would (a click goes to a control first,
+  as phai-app does): Phai ERP, then th.wikipedia.org in a second tab, then a click on the first tab
+  shows Phai ERP again (shots/phai-browser-tabs.png, -tabs-back.png).
+- Seen: Wikipedia's small icons (CSS mask images) are black squares in Servo: Servo's, for บ2's list.
+- Next: history and bookmarks (a file in the person's home), downloads to ดาวน์โหลด, Servo for
+  Alpine (musl), บ2.

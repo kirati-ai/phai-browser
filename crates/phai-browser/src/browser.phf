@@ -1,5 +1,5 @@
 # Phai Browser (phai-browser): its window, a form for Phai OS designed in Phai Studio; Studio
-# writes browser_ui.rs. The page itself is drawn by Servo into the panel "page".
+# writes browser_ui.rs. Up to six tabs (nav buttons: the pill marks the one shown). The page itself is drawn by Servo into the panel "page".
 format = 1
 
 [form]
@@ -48,9 +48,79 @@ anchor = "right top"
 on_click = "firefox"
 
 [[control]]
+kind = "button"
+id = "tab0"
+class = "nav"
+image = "web"
+bounds = [10, 52, 150, 32]
+anchor = "left top"
+on_click = "tab"
+
+[[control]]
+kind = "button"
+id = "tab1"
+class = "nav"
+image = "web"
+bounds = [166, 52, 150, 32]
+anchor = "left top"
+on_click = "tab"
+
+[[control]]
+kind = "button"
+id = "tab2"
+class = "nav"
+image = "web"
+bounds = [322, 52, 150, 32]
+anchor = "left top"
+on_click = "tab"
+
+[[control]]
+kind = "button"
+id = "tab3"
+class = "nav"
+image = "web"
+bounds = [478, 52, 150, 32]
+anchor = "left top"
+on_click = "tab"
+
+[[control]]
+kind = "button"
+id = "tab4"
+class = "nav"
+image = "web"
+bounds = [634, 52, 150, 32]
+anchor = "left top"
+on_click = "tab"
+
+[[control]]
+kind = "button"
+id = "tab5"
+class = "nav"
+image = "web"
+bounds = [790, 52, 150, 32]
+anchor = "left top"
+on_click = "tab"
+
+[[control]]
+kind = "button"
+id = "newtab"
+image = "add"
+bounds = [946, 52, 36, 32]
+anchor = "left top"
+on_click = "newtab"
+
+[[control]]
+kind = "button"
+id = "closetab"
+image = "close"
+bounds = [986, 52, 36, 32]
+anchor = "left top"
+on_click = "closetab"
+
+[[control]]
 kind = "panel"
 id = "page"
-bounds = [0, 52, 1100, 640]
+bounds = [0, 90, 1100, 602]
 anchor = "all"
 
 [[control]]

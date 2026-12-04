@@ -40,7 +40,24 @@ impl Browser {
             self.live.set_text("status", self.trouble.clone());
             return;
         };
-        let (url, title) = (p.url(), p.title());
+        // the tab buttons: one for each tab (its title, cut short), the one shown checked
+        let (shown, names) = p.tabs();
+        for i in 0..TABS {
+            let id = format!("tab{i}");
+            match names.get(i) {
+                Some(n) => {
+                    self.live.hidden.remove(&id);
+                    self.live.set_text(&id, short(n, 16));
+                }
+                None => {
+                    self.live.hidden.insert(id);
+                }
+            }
+        }
+        self.live.check_nav(&FORM, &format!("tab{shown}"));
+        set_hidden(&mut self.live, "newtab", names.len() >= TABS);
+        set_hidden(&mut self.live, "closetab", names.len() < 2);
+        let (url, title) = (page::readable(&p.url()), p.title());
         let status = match (p.loading(), title.is_empty()) {
             (true, _) => "กำลังเปิด…".to_string(),
             (false, true) => url.clone(),
@@ -70,13 +87,71 @@ impl Browser {
         (x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h).then(|| (x - r.x, y - r.y))
     }
 
+    /// A new tab opening `url`, shown.
+    pub fn open_tab(&mut self, url: &str) {
+        if let (Some(p), Some(u)) = (&mut self.page, page::address(url)) {
+            p.new_tab(u);
+        }
+        self.show();
+    }
+
     /// The current address, for another browser.
     pub fn url(&self) -> String {
         self.page.as_ref().map(Page::url).unwrap_or_default()
     }
 }
 
+/// How many tabs the form has buttons for.
+const TABS: usize = 6;
+
+/// The first `n` letters of `s`, with … when it was longer (letters, so Thai is never cut inside one).
+fn short(s: &str, n: usize) -> String {
+    let mut out: String = s.chars().take(n).collect();
+    if s.chars().count() > n {
+        // a Thai mark (vowel above or below, tone) belongs to the letter before it: keep it
+        let rest: String = s.chars().skip(n).take_while(|c| matches!(*c as u32, 0x0E31 | 0x0E34..=0x0E3A | 0x0E47..=0x0E4E)).collect();
+        out.push_str(&rest);
+        out.push('…');
+    }
+    out
+}
+
+fn set_hidden(live: &mut Live, id: &str, hide: bool) {
+    if hide {
+        live.hidden.insert(id.to_string());
+    } else {
+        live.hidden.remove(id);
+    }
+}
+
 impl BrowserEvents for Browser {
+    fn tab(&mut self, sender: &Control) {
+        if let (Some(p), Some(i)) = (&mut self.page, sender.id.strip_prefix("tab").and_then(|n| n.parse().ok())) {
+            p.show(i);
+            self.live.focus = None;
+        }
+        self.show();
+    }
+
+    fn newtab(&mut self, _sender: &Control) {
+        if let (Some(p), Some(u)) = (&mut self.page, page::address(crate::HOME)) {
+            p.new_tab(u);
+            // the address box has the keyboard, empty, for where to go
+            self.live.edits.insert("address".into(), Edit::new(""));
+            self.live.focus = Some("address".into());
+        }
+        self.show();
+    }
+
+    fn closetab(&mut self, _sender: &Control) {
+        if let Some(p) = &mut self.page {
+            let (shown, _) = p.tabs();
+            p.close(shown);
+            self.live.focus = None;
+        }
+        self.show();
+    }
+
     fn back(&mut self, _sender: &Control) {
         if let Some(p) = &self.page {
             p.back();
@@ -205,5 +280,19 @@ impl Program for Browser {
             self.show();
         }
         news
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tab_names_are_cut_between_letters() {
+        assert_eq!(short("Phai ERP", 16), "Phai ERP");
+        assert_eq!(short("abcdefghij", 4), "abcd…");
+        // "ที่" is one letter with two marks: cut after ท, its marks stay with it
+        assert_eq!(short("ทที่นี่", 2), "ทที่…");
+        assert_eq!(short("วิกิพีเดีย", 1), "วิ…");
     }
 }

@@ -3,8 +3,8 @@
 //! Servo draws the page in software into its panel.
 //!
 //! On Windows too:
-//! - `phai-browser --window OUT.png URL [SECONDS] [--click X,Y]` draws the whole window, the form
-//!   and the page (after a click at X,Y in the window, if given).
+//! - `phai-browser --window OUT.png URL [SECONDS] [--tab URL] [--click X,Y]` draws the whole
+//!   window, the form and the page (after a second tab and a click at X,Y, if given).
 //! - `phai-browser --picture URL OUT.ppm [WIDTH HEIGHT SECONDS]` draws only the page.
 
 mod browser;
@@ -14,7 +14,7 @@ mod page;
 use std::time::{Duration, Instant};
 
 /// The page opened when none is given.
-const HOME: &str = "https://th.wikipedia.org/";
+pub const HOME: &str = "https://th.wikipedia.org/";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -47,13 +47,24 @@ fn main() {
                 }
             };
             wait(&mut b);
+            // `--tab URL`: a second tab opening URL, then the wait again
+            if let Some(u) = args.iter().position(|a| a == "--tab").and_then(|i| args.get(i + 1)) {
+                b.open_tab(u);
+                wait(&mut b);
+            }
             // `--click X,Y`: a click there in the window, as a person's, then the wait again
             let click = args.iter().position(|a| a == "--click").and_then(|i| args.get(i + 1)).and_then(|v| v.split_once(','));
             if let Some((x, y)) = click.and_then(|(x, y)| Some((x.parse::<i32>().ok()?, y.parse::<i32>().ok()?))) {
+                // as phai-app takes a click: a control's first, else the page's
                 use phai_app::{Pointer, Program};
+                let area = phai_surface::Rect::new(0, 0, browser_ui::FORM.size[0], browser_ui::FORM.size[1]);
                 b.pointer(Pointer::Move(x, y));
-                b.pointer(Pointer::Down(x, y, 0x110));
-                b.pointer(Pointer::Up(x, y, 0x110));
+                if let Some(c) = browser_ui::FORM.hit(area, b.live(), x, y) {
+                    b.clicked(c);
+                } else {
+                    b.pointer(Pointer::Down(x, y, 0x110));
+                    b.pointer(Pointer::Up(x, y, 0x110));
+                }
                 wait(&mut b);
             }
             let c = phai_app::picture(&mut b, None);
@@ -63,7 +74,7 @@ fn main() {
             println!("phai-browser: the window, {} x {}, at {}", c.w, c.h, b.url());
         }
         Some(a) if a.starts_with("--") => {
-            eprintln!("usage: phai-browser [URL] | --window OUT.png URL [SECONDS] [--click X,Y] | --picture URL OUT.ppm [WIDTH HEIGHT SECONDS]");
+            eprintln!("usage: phai-browser [URL] | --window OUT.png URL [SECONDS] [--tab URL] [--click X,Y] | --picture URL OUT.ppm [WIDTH HEIGHT SECONDS]");
             std::process::exit(2);
         }
         given => {

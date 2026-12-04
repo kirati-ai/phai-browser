@@ -79,37 +79,121 @@ pub fn address(typed: &str) -> Option<url::Url> {
     Some(u)
 }
 
-/// One page, open: Servo, its web view, its pixels.
+/// An address as a person reads it: escaped letters beyond ASCII (Thai, %E0%B8%AB...) shown as
+/// the letters; escaped ASCII (%20, %2F) stays escaped, so it reads back as the same address.
+pub fn readable(url: &str) -> String {
+    let b = url.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(b.len());
+    let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                let v = h * 16 + l;
+                if v >= 0x80 {
+                    out.push(v);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| url.to_string())
+}
+
+/// A tab: a web view and what it told.
+struct Tab {
+    webview: WebView,
+    heard: Rc<Heard>,
+}
+
+/// Servo, open, with its tabs (web views sharing one rendering context; the one shown is
+/// painted) and the shown tab's pixels.
 pub struct Page {
     servo: Servo,
     rc: Rc<SoftwareRenderingContext>,
-    webview: WebView,
-    heard: Rc<Heard>,
+    tabs: Vec<Tab>,
+    shown: usize,
     size: (u32, u32),
-    /// The last frame Servo drew.
+    /// The last frame Servo drew of the shown tab.
     pub picture: Option<Picture>,
 }
 
 impl Page {
-    /// Opens `url` at `width` x `height` pixels.
+    /// Opens `url` in a first tab at `width` x `height` pixels.
     pub fn open(url: url::Url, width: u32, height: u32) -> Result<Page, String> {
         let (width, height) = (width.max(1), height.max(1));
         let rc = Rc::new(SoftwareRenderingContext::new(PhysicalSize::new(width, height)).map_err(|e| format!("Servo's software rendering: {e:?}"))?);
         let _ = rc.make_current();
         let servo = ServoBuilder::default().event_loop_waker(Box::new(Waker)).build();
-        let heard = Rc::new(Heard { url: RefCell::new(url.to_string()), loading: Cell::new(true), ..Heard::default() });
-        let webview = WebViewBuilder::new(&servo, rc.clone()).url(url).delegate(heard.clone()).build();
-        webview.set_focused(true);
-        Ok(Page { servo, rc, webview, heard, size: (width, height), picture: None })
+        let mut p = Page { servo, rc, tabs: Vec::new(), shown: 0, size: (width, height), picture: None };
+        p.new_tab(url);
+        Ok(p)
     }
 
-    /// Lets Servo work; true when a new frame was drawn or what is shown about the page changed.
+    fn tab(&self) -> &Tab {
+        &self.tabs[self.shown]
+    }
+
+    /// A new tab opening `url`, shown.
+    pub fn new_tab(&mut self, url: url::Url) {
+        let heard = Rc::new(Heard { url: RefCell::new(url.to_string()), loading: Cell::new(true), ..Heard::default() });
+        let webview = WebViewBuilder::new(&self.servo, self.rc.clone()).url(url).delegate(heard.clone()).build();
+        self.tabs.push(Tab { webview, heard });
+        self.show(self.tabs.len() - 1);
+    }
+
+    /// Shows tab `i`.
+    pub fn show(&mut self, i: usize) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        for (j, t) in self.tabs.iter().enumerate() {
+            if j == i {
+                t.webview.show();
+                t.webview.set_focused(true);
+            } else {
+                t.webview.hide();
+                t.webview.set_focused(false);
+            }
+        }
+        self.shown = i;
+        self.picture = None;
+        // the tab shown is drawn again
+        self.tab().heard.ready.set(true);
+        self.tab().heard.changed.set(true);
+    }
+
+    /// Closes tab `i` (never the last one); the one beside it is shown.
+    pub fn close(&mut self, i: usize) {
+        if self.tabs.len() > 1 && i < self.tabs.len() {
+            self.tabs.remove(i);
+            let next = if self.shown > i || self.shown == self.tabs.len() { self.shown.saturating_sub(1) } else { self.shown };
+            self.show(next.min(self.tabs.len() - 1));
+        }
+    }
+
+    /// How many tabs, which is shown, and each one's title (or address).
+    pub fn tabs(&self) -> (usize, Vec<String>) {
+        let names = self.tabs.iter().map(|t| {
+            let title = t.heard.title.borrow().clone();
+            if title.is_empty() { t.heard.url.borrow().clone() } else { title }
+        });
+        (self.shown, names.collect())
+    }
+
+    /// Lets Servo work; true when a new frame was drawn or what is shown about the tabs changed.
     pub fn tick(&mut self) -> bool {
         self.servo.spin_event_loop();
-        let mut news = self.heard.changed.replace(false);
-        if self.heard.ready.replace(false) {
+        let mut news = false;
+        for t in &self.tabs {
+            news |= t.heard.changed.replace(false);
+        }
+        if self.tab().heard.ready.replace(false) {
             let _ = self.rc.make_current();
-            self.webview.paint();
+            self.tab().webview.paint();
             let (w, h) = self.size;
             let rect = euclid::Box2D::from_size(euclid::Size2D::new(w as i32, h as i32));
             if let Some(img) = self.rc.read_to_image(rect) {
@@ -120,40 +204,40 @@ impl Page {
         news
     }
 
-    /// The page's size changes with the window.
+    /// The pages' size changes with the window.
     pub fn resize(&mut self, width: u32, height: u32) {
         let (width, height) = (width.max(1), height.max(1));
         if (width, height) != self.size {
-            // the web view resizes its rendering context too (WebView::resize)
+            // a web view resizes the rendering context, and so every web view on it (WebView::resize)
             self.size = (width, height);
-            self.webview.resize(PhysicalSize::new(width, height));
+            self.tab().webview.resize(PhysicalSize::new(width, height));
         }
     }
 
     pub fn load(&self, url: url::Url) {
-        self.webview.load(url);
+        self.tab().webview.load(url);
     }
     pub fn back(&self) {
-        if self.webview.can_go_back() {
-            self.webview.go_back(1);
+        if self.tab().webview.can_go_back() {
+            self.tab().webview.go_back(1);
         }
     }
     pub fn forward(&self) {
-        if self.webview.can_go_forward() {
-            self.webview.go_forward(1);
+        if self.tab().webview.can_go_forward() {
+            self.tab().webview.go_forward(1);
         }
     }
     pub fn reload(&self) {
-        self.webview.reload();
+        self.tab().webview.reload();
     }
     pub fn url(&self) -> String {
-        self.heard.url.borrow().clone()
+        self.tab().heard.url.borrow().clone()
     }
     pub fn title(&self) -> String {
-        self.heard.title.borrow().clone()
+        self.tab().heard.title.borrow().clone()
     }
     pub fn loading(&self) -> bool {
-        self.heard.loading.get()
+        self.tab().heard.loading.get()
     }
 
     fn at(x: i32, y: i32) -> WebViewPoint {
@@ -162,7 +246,7 @@ impl Page {
 
     /// The pointer moved to (x, y) on the page.
     pub fn moved(&self, x: i32, y: i32) {
-        self.webview.notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(Self::at(x, y))));
+        self.tab().webview.notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(Self::at(x, y))));
     }
 
     /// A button (evdev's code) went down or up at (x, y) on the page.
@@ -173,20 +257,20 @@ impl Page {
             _ => MouseButton::Primary,
         };
         let action = if down { MouseButtonAction::Down } else { MouseButtonAction::Up };
-        self.webview.notify_input_event(InputEvent::MouseButton(MouseButtonEvent::new(action, button, Self::at(x, y))));
+        self.tab().webview.notify_input_event(InputEvent::MouseButton(MouseButtonEvent::new(action, button, Self::at(x, y))));
     }
 
     /// The wheel at (x, y): `down` pixels, positive to read further down.
     pub fn wheel(&self, x: i32, y: i32, across: f32, down: f32) {
         // WheelDelta: a positive y scrolls up (shows what is above), so reading on is negative
         let delta = WheelDelta { x: -across as f64, y: -down as f64, z: 0.0, mode: WheelMode::DeltaPixel };
-        self.webview.notify_input_event(InputEvent::Wheel(WheelEvent::new(delta, Self::at(x, y), Modifiers::empty())));
+        self.tab().webview.notify_input_event(InputEvent::Wheel(WheelEvent::new(delta, Self::at(x, y), Modifiers::empty())));
     }
 
     /// A key typed on the page (when the address box does not have the keyboard).
     pub fn key(&self, key: servo::Key) {
         for state in [KeyState::Down, KeyState::Up] {
-            self.webview.notify_input_event(InputEvent::Keyboard(KeyboardEvent::from_state_and_key(state, key.clone())));
+            self.tab().webview.notify_input_event(InputEvent::Keyboard(KeyboardEvent::from_state_and_key(state, key.clone())));
         }
     }
 
@@ -221,5 +305,10 @@ mod tests {
         assert_eq!(s.host_str(), Some("duckduckgo.com"));
         assert!(s.query_pairs().any(|(k, v)| k == "q" && v == "ข่าว วันนี้"), "{s}");
         assert!(address("   ").is_none());
+        let wiki = "https://th.wikipedia.org/wiki/%E0%B8%AB%E0%B8%99%E0%B9%89%E0%B8%B2%E0%B8%AB%E0%B8%A5%E0%B8%B1%E0%B8%81?q=a%20b";
+        assert_eq!(readable(wiki), "https://th.wikipedia.org/wiki/หน้าหลัก?q=a%20b");
+        assert_eq!(address(&readable(wiki)).unwrap().as_str(), wiki, "read back, the same address");
+        assert_eq!(readable("https://x/%E0%B8"), "https://x/%E0%B8", "not UTF-8: as it was");
+        assert_eq!(readable("https://x/%"), "https://x/%");
     }
 }
