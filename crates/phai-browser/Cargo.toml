@@ -22,3 +22,8 @@ bytes = "1"
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 webpki-roots = "1"
 tokio = { version = "1", features = ["rt"] }
+
+[dev-dependencies]
+# the icon (examples/make_icon.rs) and the Windows installer (examples/make_installer.rs)
+phai-icon = { path = "../../../phai-studio/crates/phai-icon" }
+phai-pack = { path = "../../../phai-studio/crates/phai-pack" }

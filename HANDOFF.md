@@ -155,3 +155,30 @@ The owner allowed the downloads and asked for it to be carried to done ("อน�
   every break between words ("ตรง|ไหน" is two dictionary words). So บ2 is no change to Servo
   for now; what is left is comparing it with phai-font's breaks on a long Thai text, and offering
   Servo phai-font's dictionary only where they differ for the worse.
+
+## 2026-12-04, 14:20: Phai Browser installs on Windows, as Chrome does (the owner: "ต้องทำติดตั้งเหมือนๆ chrome เลย")
+
+- **A real Windows window**: phai-app got a Win32 window (phai-os d724d01, 86ae742: the same form,
+  springs, text boxes, pointer, wheel and keys; tick every loop, or a loading page never loaded).
+  phai-browser is a window program (no console; `--window`/`--picture` take the parent's console);
+  the window's title is the page's. Seen: Phai ERP opened, a click on ภาษาไทย turned it Thai.
+- **Its icon**: `examples/make_icon.rs` draws Phai's `web` globe in white on a green glass tile
+  (phai-icon) at 256/48/32/16 into `assets/phai-browser.ico`; `build.rs` puts it and the version
+  information in the exe with LLVM's llvm-rc (no new crate).
+- **The installer**: `examples/make_installer.rs` → `dist/PhaiBrowser-<version>-setup.exe`, **99 MB**
+  (Chrome's offline installer is about 110-130 MB). Studio's phai-setup with Phai Browser's icon put
+  on it (UpdateResource), and packed onto it: phai-browser.exe, Visual C++'s runtime, ANGLE's
+  libEGL/libGLESv2, and GStreamer exactly as Servo's own packaging lists it (50 libraries, 36
+  plugins, read from servo/python/servo/gstreamer.py and gstreamer_plugin_lists). Installed: 93
+  files, 284 MB, for the one person in %LOCALAPPDATA%\Programs\Phai Browser (no administrator),
+  Start menu and desktop shortcuts, Windows' list of apps with an uninstaller, and registered as a
+  browser (phai-setup's new `browser=1`, phai-studio 47a90bd: Settings > Default apps offers it).
+- Evidence: a quiet install (`/S /D=... /NOSHORTCUTS /NOREG`) into a scratch folder took 2.3 s; the
+  installed copy, run with only Windows' own PATH, opened Thai Wikipedia; `uninstall.exe /uninstall
+  /S` took the folder away. The shortcuts, apps entry and browser registration have phai-setup's
+  unit tests; the full install on a person's Windows is the owner's to try.
+- From Git Bash, MSYS turns `/S` into a path: run the setup with MSYS_NO_PATHCONV=1 (or from
+  PowerShell/cmd).
+- Not yet: the window is not DPI-aware (Windows scales it, a little soft on 125-150 %); signing the
+  exe (Windows SmartScreen warns about an unsigned download); updates; YouTube's sound on Windows
+  not tried.

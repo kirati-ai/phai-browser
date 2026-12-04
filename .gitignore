@@ -10,3 +10,4 @@ uv-install.log
 !shots/phai-browser-erp.png
 shots/*.ppm
 build-browser.log
+dist/
