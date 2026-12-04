@@ -127,3 +127,21 @@ The owner allowed the downloads and asked for it to be carried to done ("อน�
   lists Wikipedia under ที่คั่นหน้า and both sites under ประวัติ. Tests: 5 pass (places to the
   file and back, the page's order and escaping, Thai dates including a leap day).
 - Next: downloads to ดาวน์โหลด, Servo for Alpine (musl), บ2.
+
+## 2026-12-04, 12:25: downloads to ดาวน์โหลด
+
+- Servo has no downloads. `download.rs`: an address whose name ends as a file (.zip .iso .exe .msi
+  .deb .apk .pdf .docx .xlsx .odt .phu ... ; media stays with Servo) is held back from Servo in
+  `request_navigation` and fetched here; one reached through a redirect (a button that counts its
+  downloads) is caught when the tab's address becomes it, and the tab steps back. Fetched with the
+  HTTPS pieces Servo itself uses (hyper, hyper-rustls, rustls with aws-lc-rs, webpki-roots: all
+  already in Servo's lock, nothing new downloaded), redirects followed, written as NAME.part
+  and renamed when whole (its length checked). The name is the address's last part read as
+  letters (Thai stays Thai), never one already there (`ชื่อ (2).pdf`). The folder: XDG_DOWNLOAD_DIR,
+  else `ดาวน์โหลด` in the home. The status line: กำลังดาวน์โหลด NAME · 45%, then ดาวน์โหลดแล้ว: ดาวน์โหลด/NAME.
+- Evidence: Phai ERP's "Download zip" (download.php redirects to the zip) with HOME in a scratch
+  folder: phai-erp-1.0.0-fa7b6e1.zip, 3,918,018 bytes, 773 entries, every CRC right (Python's
+  zipfile), the tab back on Phai ERP (shots/phai-browser-download.png). Tests: 7 pass. (Each try
+  counts on the site's download counter.)
+- Not yet: a download named by Content-Disposition on an address with no file ending (Servo would
+  show "Unknown content type"); a list of downloads; opening the file from the status line.

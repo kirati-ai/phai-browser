@@ -17,12 +17,14 @@ pub struct Browser {
     area: Rect,
     /// The address last put in the history.
     kept: String,
+    /// The downloads, newest last.
+    downloads: Vec<crate::download::Download>,
 }
 
 impl Browser {
     /// The window, opening `url`.
     pub fn open(url: &str) -> Browser {
-        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new() };
+        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new() };
         b.live.edits.insert("address".into(), Edit::new(url));
         let r = b.page_rect();
         match page::address(url).ok_or_else(|| format!("ที่อยู่นี้ใช้ไม่ได้: {url}")).and_then(|u| Page::open(u, r.w as u32, r.h as u32)) {
@@ -70,6 +72,11 @@ impl Browser {
             (true, _) => "กำลังเปิด…".to_string(),
             (false, true) => url.clone(),
             (false, false) => title,
+        };
+        // a download going, or the last one's end, says how it is
+        let status = match self.downloads.last() {
+            Some(d) => d.words(),
+            None => status,
         };
         self.live.set_text("status", status);
         if self.live.focus.as_deref() != Some("address") {
@@ -311,12 +318,23 @@ impl Program for Browser {
     }
 
     fn busy(&self) -> bool {
-        self.page.as_ref().is_some_and(Page::loading)
+        self.page.as_ref().is_some_and(Page::loading) || self.downloads.iter().any(|d| d.going())
     }
 
     fn tick(&mut self) -> bool {
         let Some(p) = &mut self.page else { return false };
-        let news = p.tick();
+        let mut news = p.tick();
+        for u in p.take_downloads() {
+            self.downloads.push(crate::download::Download::start(u, crate::download::folder()));
+            news = true;
+        }
+        // a download's progress shows as it goes (and its end once)
+        if let Some(d) = self.downloads.last() {
+            let words = d.words();
+            if self.live.text.get("status") != Some(&words) {
+                news = true;
+            }
+        }
         if news {
             self.show();
         }

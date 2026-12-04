@@ -9,6 +9,7 @@
 
 mod browser;
 mod browser_ui;
+mod download;
 mod page;
 mod places;
 

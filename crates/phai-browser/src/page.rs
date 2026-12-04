@@ -32,6 +32,10 @@ struct Heard {
     url: RefCell<String>,
     title: RefCell<String>,
     loading: Cell<bool>,
+    /// Files asked for (download.rs), held back from Servo.
+    downloads: RefCell<Vec<url::Url>>,
+    /// The tab reached a file: it goes back to the page before.
+    step_back: Cell<bool>,
 }
 
 impl WebViewDelegate for Heard {
@@ -39,12 +43,30 @@ impl WebViewDelegate for Heard {
         self.ready.set(true);
     }
     fn notify_url_changed(&self, _: WebView, url: url::Url) {
+        // a file reached through a redirect (a download button that counts its downloads): it is
+        // fetched into ดาวน์โหลด and the tab steps back to the page it came from
+        if crate::download::is_file(&url) {
+            self.downloads.borrow_mut().push(url);
+            self.step_back.set(true);
+            self.changed.set(true);
+            return;
+        }
         *self.url.borrow_mut() = url.to_string();
         self.changed.set(true);
     }
     fn notify_page_title_changed(&self, _: WebView, title: Option<String>) {
         *self.title.borrow_mut() = title.unwrap_or_default();
         self.changed.set(true);
+    }
+    fn request_navigation(&self, _: WebView, request: servo::NavigationRequest) {
+        // a file (a .zip, a .pdf...) is not a page: Phai Browser fetches it into ดาวน์โหลด
+        if crate::download::is_file(&request.url) {
+            self.downloads.borrow_mut().push(request.url.clone());
+            self.changed.set(true);
+            request.deny();
+        } else {
+            request.allow();
+        }
     }
     fn notify_load_status_changed(&self, _: WebView, status: LoadStatus) {
         self.loading.set(!matches!(status, LoadStatus::Complete));
@@ -229,6 +251,15 @@ impl Page {
     }
     pub fn reload(&self) {
         self.tab().webview.reload();
+    }
+    /// The files asked for in any tab since last asked.
+    pub fn take_downloads(&self) -> Vec<url::Url> {
+        for t in &self.tabs {
+            if t.heard.step_back.replace(false) && t.webview.can_go_back() {
+                t.webview.go_back(1);
+            }
+        }
+        self.tabs.iter().flat_map(|t| t.heard.downloads.borrow_mut().drain(..).collect::<Vec<_>>()).collect()
     }
     pub fn url(&self) -> String {
         self.tab().heard.url.borrow().clone()

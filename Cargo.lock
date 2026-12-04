@@ -3972,12 +3972,20 @@ dependencies = [
 name = "phai-browser"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "dpi",
  "euclid",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
  "phai-app",
  "phai-surface",
+ "rustls",
  "servo",
+ "tokio",
  "url",
+ "webpki-roots",
 ]
 
 [[package]]
