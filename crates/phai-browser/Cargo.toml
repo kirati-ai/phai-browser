@@ -8,6 +8,8 @@ description = "Phai Browser: Phai's shell on the Servo engine, Thai first (bluep
 
 [dependencies]
 servo = { path = "../../servo/components/servo" }
+# updates as Chrome's: looked for quietly, offered in the ⋮ menu, downloaded and checked (SHA-256)
+phai-update = { path = "../../../phai-studio/crates/phai-update", default-features = false }
 url = "2"
 dpi = "0.1"
 euclid = "0.22"

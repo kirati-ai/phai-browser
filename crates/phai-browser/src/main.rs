@@ -38,6 +38,14 @@ fn main() {
     if args.first().is_some_and(|a| a.starts_with("--") && a != "--private") {
         parent_console();
     }
+    // `--profile NAME` (anywhere): the profile this window is in ("." the first)
+    let mut args = args;
+    if let Some(i) = args.iter().position(|a| a == "--profile") {
+        let name = args.get(i + 1).cloned().unwrap_or_default();
+        places::use_profile(if name == "." { "" } else { &name });
+        args.drain(i..(i + 2).min(args.len()));
+    }
+    let picked = std::env::args().any(|a| a == "--profile");
     let num = |i: usize, d: u32| args.get(i).and_then(|v| v.parse().ok()).unwrap_or(d);
     match args.first().map(String::as_str) {
         Some("--picture") if args.len() >= 3 => {
@@ -72,13 +80,46 @@ fn main() {
                 b.open_tab(u);
                 wait(&mut b);
             }
-            // `--click X,Y`: a click there in the window, as a person's, then the wait again
-            // (each `--click` in turn)
-            let clicks: Vec<(i32, i32)> = args.windows(2).filter(|w| w[0] == "--click").filter_map(|w| w[1].split_once(',')).filter_map(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))).collect();
-            for (x, y) in clicks {
-                // as phai-app takes a click: a dialog's, a menu's, a control's, else the page's
-                phai_app::click(&mut b, x, y);
+            // in their order, each followed by the wait: `--click X,Y` a click there as a person's
+            // (a dialog's, a menu's, a control's, else the page's), `--type WORDS` typed,
+            // `--key enter|escape|tab|ctrl+f|f3` pressed
+            for w in args.windows(2) {
+                use phai_app::Key;
+                match w[0].as_str() {
+                    "--click" => {
+                        if let Some((x, y)) = w[1].split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))) {
+                            phai_app::click(&mut b, x, y);
+                        }
+                    }
+                    "--type" => {
+                        for c in w[1].chars() {
+                            phai_app::key(&mut b, Key::Char(c), None);
+                        }
+                    }
+                    "--key" => {
+                        let k = match w[1].to_ascii_lowercase().as_str() {
+                            "enter" => Some(Key::Enter),
+                            "escape" => Some(Key::Escape),
+                            "tab" => Some(Key::Tab),
+                            "f3" => Some(Key::F(3)),
+                            "f11" => Some(Key::F(11)),
+                            k => k.strip_prefix("ctrl+").and_then(|c| c.chars().next()).map(|c| Key::Ctrl(c, false)),
+                        };
+                        if let Some(k) = k {
+                            phai_app::key(&mut b, k, None);
+                        }
+                    }
+                    _ => continue,
+                }
                 wait(&mut b);
+            }
+            // pages given to print: written beside the picture (OUT-page1.png...), for a test
+            if let Some(p) = phai_app::take_printout() {
+                for (i, (w, h, px)) in p.pages.iter().enumerate() {
+                    let f = args[1].replace(".png", &format!("-page{}.png", i + 1));
+                    let _ = phai_app::save_rgba_png(*w, *h, px, std::path::Path::new(&f));
+                }
+                println!("phai-browser: {} page(s) to print", p.pages.len());
             }
             let c = phai_app::picture(&mut b, None);
             if let Err(e) = phai_app::save_png(&c, std::path::Path::new(&args[1])) {
@@ -94,11 +135,24 @@ fn main() {
             }
         }
         Some(a) if a.starts_with("--") => {
-            eprintln!("usage: phai-browser [URL] | --private [URL] | --window OUT.png URL [SECONDS] [--tab URL] [--click X,Y] | --picture URL OUT.ppm [WIDTH HEIGHT SECONDS]");
+            eprintln!("usage: phai-browser [URL] | --private [URL] | --window OUT.png URL [SECONDS] [--tab URL] [--click X,Y] [--type WORDS] [--key KEY] | --picture URL OUT.ppm [WIDTH HEIGHT SECONDS]");
             std::process::exit(2);
         }
         given => {
-            let mut b = browser::Browser::open(given.unwrap_or(HOME));
+            // as Chrome: "Who's using Phai Browser?" first when there are profiles to choose from
+            // and it is not turned off; else what the settings say to open
+            let picker = given.is_none() && !picked && places::profiles().len() > 1 && places::global_setting("picker").as_deref() != Some("0");
+            let urls = match given {
+                Some(u) => vec![u.to_string()],
+                None => browser::start_urls(),
+            };
+            let mut b = browser::Browser::open(&urls[0]);
+            for u in urls.iter().skip(1) {
+                b.open_tab(u);
+            }
+            if picker {
+                b.show_profiles();
+            }
             if let Err(e) = phai_app::run("เว็บ", "phai-browser", &mut b) {
                 fail(&e.to_string());
             }

@@ -118,6 +118,57 @@ bounds = [0, 78, 1100, 642]
 anchor = "all"
 
 [[control]]
+kind = "panel"
+id = "find_box"
+class = "float card"
+bounds = [688, 82, 404, 44]
+anchor = "right top"
+
+[[control]]
+kind = "edit"
+id = "find"
+class = "float"
+text = "ค้นหาในหน้า"
+text_en = "Find in page"
+font_size = 9
+bounds = [696, 87, 224, 34]
+anchor = "right top"
+
+[[control]]
+kind = "label"
+id = "find_count"
+class = "float dim"
+bounds = [924, 87, 64, 34]
+anchor = "right top"
+
+[[control]]
+kind = "button"
+id = "find_prev"
+class = "float flat"
+image = "back"
+bounds = [990, 89, 30, 30]
+anchor = "right top"
+on_click = "find_prev"
+
+[[control]]
+kind = "button"
+id = "find_next"
+class = "float flat"
+image = "forward"
+bounds = [1022, 89, 30, 30]
+anchor = "right top"
+on_click = "find_next"
+
+[[control]]
+kind = "button"
+id = "find_close"
+class = "float flat"
+image = "close"
+bounds = [1056, 89, 30, 30]
+anchor = "right top"
+on_click = "find_close"
+
+[[control]]
 kind = "label"
 id = "status"
 class = "dim float"
@@ -138,10 +189,14 @@ items = [
   { separator = true },
   { label = "ซูม", label_en = "Zoom", items = [{ id = "zoom_out", label = "−" }, { id = "zoom_level", label = "100%", disabled = true }, { id = "zoom_in", label = "+" }, { id = "fullscreen", label = "@restore" }] },
   { separator = true },
+  { id = "print", label = "พิมพ์…", label_en = "Print…", key = "Ctrl+P", glyph = "office" },
+  { id = "find_open", label = "ค้นหาในหน้า", label_en = "Find in page", key = "Ctrl+F", glyph = "search" },
   { id = "save_page", label = "บันทึกหน้านี้", label_en = "Save page", key = "Ctrl+S", glyph = "backup" },
   { label = "ธีม", label_en = "Theme", items = [{ id = "theme_light", label = "สว่าง", label_en = "Light" }, { id = "theme_dark", label = "มืด", label_en = "Dark" }, { id = "theme_phai", label = "มรกต", label_en = "Phai" }] },
   { label = "ภาษา", label_en = "Language", glyph = "lang-th", items = [{ id = "lang_th", label = "ไทย" }, { id = "lang_en", label = "English" }] },
   { separator = true },
+  { id = "settings", label = "การตั้งค่า", label_en = "Settings", glyph = "settings" },
+  { id = "profiles", label = "โปรไฟล์", label_en = "Profiles", glyph = "user" },
   { id = "about", label = "เกี่ยวกับ Phai Browser", label_en = "About Phai Browser", glyph = "help" },
   { id = "quit", label = "ออก", label_en = "Exit", glyph = "power" },
 ]

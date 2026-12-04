@@ -13,10 +13,162 @@ pub struct Place {
     pub title: String,
 }
 
-/// The folder the files are in: `$HOME/.local/share/phai-browser` (USERPROFILE on Windows).
-pub fn folder() -> PathBuf {
+/// Phai Browser's own folder: `$HOME/.local/share/phai-browser` (USERPROFILE on Windows); the
+/// first profile's files are here, the others' in `profiles/<name>`.
+pub fn base() -> PathBuf {
+    // a test's own folder, so a test never touches the person's history, logins or settings
+    if let Some(d) = std::env::var_os("PHAI_BROWSER_HOME") {
+        return PathBuf::from(d);
+    }
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default();
     home.join(".local/share/phai-browser")
+}
+
+/// The profile this window is in ("" the first one), as Chrome's profiles: each its own
+/// history, bookmarks, settings, logins (set once, as the program starts).
+static PROFILE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Uses profile `name` ("" the first) from now on.
+pub fn use_profile(name: &str) {
+    let _ = PROFILE.set(name.trim().to_string());
+}
+
+/// The profile this window is in ("" the first).
+pub fn profile() -> String {
+    PROFILE.get().cloned().unwrap_or_default()
+}
+
+/// The folder the files are in: the profile's.
+pub fn folder() -> PathBuf {
+    match profile().as_str() {
+        "" => base(),
+        name => base().join("profiles").join(name),
+    }
+}
+
+/// Every profile: the first ("") and those made since, by name.
+pub fn profiles() -> Vec<String> {
+    let mut v = vec![String::new()];
+    let mut more: Vec<String> = std::fs::read_dir(base().join("profiles")).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    more.sort();
+    v.extend(more);
+    v
+}
+
+/// A profile's name for people: its own, or (the first) the person's name on this computer.
+pub fn profile_name(name: &str) -> String {
+    if name.is_empty() {
+        std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_else(|_| "หลัก".into())
+    } else {
+        name.to_string()
+    }
+}
+
+/// A name for a new profile: letters, digits, spaces, `-` and `_` (Thai too), no more than 40.
+pub fn clean_profile_name(s: &str) -> Option<String> {
+    let t: String = s.trim().chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_') || ('\u{0E00}'..='\u{0E7F}').contains(c)).take(40).collect();
+    let t = t.trim().to_string();
+    (!t.is_empty() && t != "." && t != "..").then_some(t)
+}
+
+/// A setting kept for every profile (`base/settings.txt`): the profile picker's.
+pub fn global_setting(name: &str) -> Option<String> {
+    let text = std::fs::read_to_string(base().join("settings.txt")).ok()?;
+    text.lines().find_map(|l| l.split_once('=').filter(|(k, _)| k.trim() == name).map(|(_, v)| v.trim().to_string()))
+}
+
+/// The settings page (Chrome's chrome://settings): each choice a link or a small form back to
+/// this page with `?key=value`, which the browser takes instead of loading (page.rs).
+pub fn settings_page(en: bool, get: &dyn Fn(&str) -> String, version: &str) -> String {
+    let w = |th: &str, e: &str| if en { e.to_string() } else { th.to_string() };
+    let choice = |key: &str, now: &str, opts: &[(&str, &str, &str)]| -> String {
+        opts.iter()
+            .map(|(v, th, e)| {
+                let on = if *v == now { " class=\"on\"" } else { "" };
+                format!("<a{on} href=\"page-settings.html?{key}={v}\">{}</a>", escape(&w(th, e)))
+            })
+            .collect::<Vec<_>>()
+            .join("")
+    };
+    let row = |label: String, body: String| format!("<div class=\"row\"><span>{}</span><div>{body}</div></div>", escape(&label));
+    let theme = choice("theme", &get("theme"), &[("light", "สว่าง", "Light"), ("dark", "มืด", "Dark"), ("phai", "มรกต", "Phai")]);
+    let lang = choice("lang", &get("lang"), &[("th", "ไทย", "ไทย"), ("en", "English", "English")]);
+    let start = choice("start", &get("start"), &[("blank", "หน้าว่าง", "A blank page"), ("restore", "หน้าที่เปิดค้างไว้", "Where I left off"), ("home", "หน้าที่ตั้งไว้", "A page I choose")]);
+    let search = choice("search", &get("search"), &[("duckduckgo", "DuckDuckGo", "DuckDuckGo"), ("google", "Google", "Google"), ("bing", "Bing", "Bing")]);
+    let zoom = choice("zoom", &get("zoom"), &[("0.9", "90%", "90%"), ("1", "100%", "100%"), ("1.1", "110%", "110%"), ("1.25", "125%", "125%")]);
+    let picker = choice("picker", &global_setting("picker").unwrap_or_else(|| "1".into()), &[("1", "แสดง", "Show"), ("0", "ไม่แสดง", "Don't show")]);
+    let field = |key: &str, now: &str, ok: &str| format!("<form action=\"page-settings.html\"><input name=\"{key}\" value=\"{}\"><button>{}</button></form>", escape(now), escape(ok));
+    let save = w("บันทึก", "Save");
+    let body = [
+        format!("<h2>{}</h2>", escape(&w("หน้าตา", "Appearance"))),
+        row(w("ธีม", "Theme"), theme),
+        row(w("ภาษา", "Language"), lang),
+        row(w("ซูมหน้าเว็บ", "Page zoom"), zoom),
+        format!("<h2>{}</h2>", escape(&w("เมื่อเปิดโปรแกรม", "On start-up"))),
+        row(w("เปิด", "Open"), start),
+        row(w("หน้าที่ตั้งไว้", "The page I choose"), field("home", &get("home"), &save)),
+        format!("<h2>{}</h2>", escape(&w("ค้นหาและดาวน์โหลด", "Search and downloads"))),
+        row(w("เครื่องมือค้นหาในช่องที่อยู่", "Search engine in the address box"), search),
+        row(w("เก็บไฟล์ที่ดาวน์โหลดไว้ที่", "Save downloads in"), field("download_dir", &crate::download::folder().to_string_lossy(), &save)),
+        format!("<h2>{}</h2>", escape(&w("คุณและโปรไฟล์", "You and profiles"))),
+        row(w("โปรไฟล์นี้", "This profile"), format!("<b>{}</b> <a href=\"page-settings.html?do=profiles\">{}</a>", escape(&profile_name(&profile())), escape(&w("โปรไฟล์ทั้งหมด", "All profiles")))),
+        row(w("หน้าเลือกโปรไฟล์ตอนเปิด", "Profile picker on start-up"), picker),
+        format!("<h2>{}</h2>", escape(&w("ความเป็นส่วนตัว", "Privacy"))),
+        row(w("ประวัติ, cookie และข้อมูลเว็บ", "History, cookies and site data"), format!("<a href=\"page-settings.html?do=clear\">{}</a>", escape(&w("ล้างข้อมูลการท่องเว็บ…", "Delete browsing data…")))),
+        format!("<h2>{}</h2>", escape(&w("เกี่ยวกับ Phai Browser", "About Phai Browser"))),
+        row(format!("Phai Browser {version}"), format!("<a href=\"page-settings.html?do=update\">{}</a>", escape(&w("ตรวจหารุ่นใหม่", "Check for updates")))),
+    ]
+    .join("\n");
+    format!(
+        "<!doctype html><html lang=\"th\"><head><meta charset=\"utf-8\"><title>{t}</title><style>{STYLE}{SETTINGS_STYLE}</style></head><body><h1>{t}</h1><div class=\"card\">{body}</div></body></html>\n",
+        t = escape(&w("การตั้งค่า", "Settings"))
+    )
+}
+
+const SETTINGS_STYLE: &str = ".card{background:#fff;border-radius:10px;box-shadow:0 1px 3px rgba(0,0,0,.12);padding:4px 20px 14px}\
+h2{font-size:14px;font-weight:600;color:#056e4d;margin:18px 0 6px}.row{display:flex;align-items:center;justify-content:space-between;padding:9px 0;border-bottom:1px solid #eef1ef;font-size:13px}\
+.row:last-child{border-bottom:0}.row a{display:inline-block;margin-left:6px;padding:4px 12px;border:1px solid #d5ddd9;border-radius:14px;color:#1f2924;font-size:13px}\
+.row a.on{background:#059669;border-color:#059669;color:#fff}input{font:13px sans-serif;padding:4px 8px;border:1px solid #d5ddd9;border-radius:6px;width:300px}\
+button{font:13px sans-serif;margin-left:6px;padding:4px 12px;border:0;border-radius:14px;background:#059669;color:#fff}";
+
+/// The profile picker (Chrome's "Who's using Chrome?"): a card for each profile, one to add, a
+/// guest window, and whether it shows as the program starts.
+pub fn profiles_page(en: bool) -> String {
+    let w = |th: &str, e: &str| if en { e.to_string() } else { th.to_string() };
+    let cards: String = profiles()
+        .iter()
+        .map(|p| {
+            let name = profile_name(p);
+            let first: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+            let href = if p.is_empty() { "page-profiles.html?use=.".to_string() } else { format!("page-profiles.html?use={}", url_escape(p)) };
+            format!("<a class=\"p\" href=\"{href}\"><span class=\"av\">{}</span><span>{}</span></a>", escape(&first), escape(&name))
+        })
+        .collect();
+    let picker_on = global_setting("picker").as_deref() != Some("0");
+    format!(
+        "<!doctype html><html lang=\"th\"><head><meta charset=\"utf-8\"><title>{t}</title><style>{STYLE}{PROFILES_STYLE}</style></head><body>\
+<h1 class=\"big\">{t}</h1><p class=\"sub\">{sub}</p><div class=\"ps\">{cards}\
+<form class=\"p add\" action=\"page-profiles.html\"><span class=\"av\">+</span><input name=\"add\" placeholder=\"{addh}\"><button>{add}</button></form></div>\
+<p class=\"foot\"><a href=\"page-profiles.html?guest=1\">{guest}</a> · <a href=\"page-profiles.html?picker={pk}\">{pkw}</a></p></body></html>\n",
+        t = escape(&w("ใครกำลังใช้ Phai Browser", "Who's using Phai Browser?")),
+        sub = escape(&w("แต่ละโปรไฟล์มีบุ๊กมาร์ก ประวัติ การล็อกอิน และการตั้งค่าแยกกัน แยกงานกับเรื่องส่วนตัว หรือแบ่งให้คนในบ้าน", "Each profile keeps its own bookmarks, history, sign-ins and settings: for work and home, or for each person.")),
+        addh = escape(&w("ชื่อโปรไฟล์ใหม่", "New profile's name")),
+        add = escape(&w("เพิ่ม", "Add")),
+        guest = escape(&w("โหมดผู้เยี่ยมชม", "Guest mode")),
+        pk = if picker_on { "0" } else { "1" },
+        pkw = escape(&if picker_on { w("แสดงหน้านี้ตอนเปิด: เปิดอยู่ (กดเพื่อปิด)", "Show on start-up: on (click to turn off)") } else { w("แสดงหน้านี้ตอนเปิด: ปิดอยู่ (กดเพื่อเปิด)", "Show on start-up: off (click to turn on)") }),
+    )
+}
+
+const PROFILES_STYLE: &str = "body{max-width:none;text-align:center;padding-top:70px}.big{font-size:26px;font-weight:500}.sub{color:#5c6c64;max-width:560px;margin:8px auto 30px;font-size:14px}\
+.ps{display:flex;gap:18px;justify-content:center;flex-wrap:wrap}.p{display:flex;flex-direction:column;align-items:center;gap:12px;width:190px;padding:22px 10px;background:#fff;border-radius:12px;box-shadow:0 1px 3px rgba(0,0,0,.12);color:#1f2924;font-size:14px}\
+.av{width:84px;height:84px;border-radius:50%;background:#d1fae5;color:#056e4d;font-size:36px;line-height:84px}.add{border:1px dashed #b9c6bf;box-shadow:none;background:none}\
+.add .av{background:#eef1ef;color:#5c6c64}.add input{width:150px;font:13px sans-serif;padding:4px;border:1px solid #d5ddd9;border-radius:6px}.add button{font:13px sans-serif;padding:4px 14px;border:0;border-radius:14px;background:#059669;color:#fff}\
+.foot{margin-top:40px;font-size:13px}";
+
+/// Words for a URL's query (Thai and spaces escaped).
+fn url_escape(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
 fn now() -> u64 {

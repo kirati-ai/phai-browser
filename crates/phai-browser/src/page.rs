@@ -34,6 +34,8 @@ struct Heard {
     loading: Cell<bool>,
     /// Files asked for (download.rs), held back from Servo.
     downloads: RefCell<Vec<url::Url>>,
+    /// Choices made on Phai Browser's own pages (settings, profiles): their `?key=value`.
+    asks: RefCell<Vec<(String, String)>>,
     /// The tab reached a file: it goes back to the page before.
     step_back: Cell<bool>,
     /// The pointer's shape the page wants (a link: the hand), as CSS's `cursor`.
@@ -73,6 +75,14 @@ impl WebViewDelegate for Heard {
         self.changed.set(true);
     }
     fn request_navigation(&self, _: WebView, request: servo::NavigationRequest) {
+        // a choice on Phai Browser's own settings or profiles page: taken, not loaded
+        let own = request.url.scheme() == "file" && (request.url.path().ends_with("/page-settings.html") || request.url.path().ends_with("/page-profiles.html"));
+        if own && request.url.query().is_some_and(|q| !q.is_empty()) {
+            self.asks.borrow_mut().extend(request.url.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())));
+            self.changed.set(true);
+            request.deny();
+            return;
+        }
         // a file (a .zip, a .pdf...) is not a page: Phai Browser fetches it into ดาวน์โหลด
         if crate::download::is_file(&request.url) {
             self.downloads.borrow_mut().push(request.url.clone());
@@ -186,8 +196,14 @@ pub fn address(typed: &str) -> Option<url::Url> {
     if !t.contains(' ') && t.contains('.') {
         return url::Url::parse(&format!("https://{t}")).ok();
     }
-    let mut u = url::Url::parse("https://duckduckgo.com/html/").ok()?;
-    u.query_pairs_mut().append_pair("q", t);
+    // words, not an address: asked of the search engine chosen in the settings
+    let (base, key) = match crate::places::setting("search").as_deref() {
+        Some("google") => ("https://www.google.com/search", "q"),
+        Some("bing") => ("https://www.bing.com/search", "q"),
+        _ => ("https://duckduckgo.com/html/", "q"),
+    };
+    let mut u = url::Url::parse(base).ok()?;
+    u.query_pairs_mut().append_pair(key, t);
     Some(u)
 }
 
@@ -479,6 +495,41 @@ impl Page {
     pub fn loading(&self) -> bool {
         self.tab().heard.loading.get()
     }
+    /// Every site's cookies and stored data taken away (logins with them), as Chrome's "Delete
+    /// browsing data" does: Servo's site data manager, public and private.
+    pub fn clear_site_data(&self) {
+        let m = self.servo.site_data_manager();
+        let all = servo::StorageType::all();
+        let sites: Vec<String> = m.site_data(all).iter().map(|s| s.name()).collect();
+        let names: Vec<&str> = sites.iter().map(String::as_str).collect();
+        m.clear_site_data(&names, all);
+        m.clear_cookies(None);
+    }
+
+    /// Runs `script` in the shown page; `done` gets its value as words (a number or words; empty
+    /// when it failed).
+    pub fn eval(&self, script: &str, done: impl FnOnce(String) + 'static) {
+        self.tab().webview.evaluate_javascript(script, move |r| {
+            let words = match r {
+                Ok(servo::JSValue::String(s)) => s,
+                Ok(servo::JSValue::Number(n)) => n.to_string(),
+                Ok(servo::JSValue::Boolean(b)) => b.to_string(),
+                _ => String::new(),
+            };
+            done(words);
+        });
+    }
+
+    /// The choices made on Phai Browser's own pages since last asked.
+    pub fn take_asks(&self) -> Vec<(String, String)> {
+        self.tabs.iter().flat_map(|t| t.heard.asks.borrow_mut().drain(..).collect::<Vec<_>>()).collect()
+    }
+
+    /// Every tab's address (to open them again next time).
+    pub fn urls(&self) -> Vec<String> {
+        self.tabs.iter().map(|t| t.heard.url.borrow().clone()).collect()
+    }
+
     /// The shown page's zoom (1 is 100 %).
     pub fn zoom(&self) -> f32 {
         self.tab().webview.page_zoom()

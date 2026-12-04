@@ -8,6 +8,74 @@ use crate::places;
 use phai_app::{Key, Order, Pointer, Program};
 use phai_surface::{Control, Cursor, Dialog, Edit, Form, Live, Menu, MenuItem, Painter, Rect, TabHit, Tabs, Theme};
 
+/// Where Phai Browser's releases are (its setup and SHA-256 on GitHub Releases).
+pub const APP: phai_update::App = phai_update::App { name: "Phai Browser", repo: "kirati-ai/phai-browser", site: "", version: env!("CARGO_PKG_VERSION") };
+
+/// Find in page (Servo has none of its own): the page's words walked, each match a Range, the
+/// one shown chosen (the page draws a choice) and scrolled to; gives "3/12", or "0/0".
+const FIND_JS: &str = r#"(function(q, d) {
+  // as Chrome: every match yellow, the one shown orange, scrolled to; marks of the last search
+  // taken away first (their text joined back), so the page is as it was
+  var old = document.querySelectorAll('mark[data-phai-find]');
+  for (var m = 0; m < old.length; m++) {
+    var e = old[m], par = e.parentNode;
+    par.replaceChild(document.createTextNode(e.textContent), e);
+    par.normalize();
+  }
+  var s = window.__phaiFind || (window.__phaiFind = { q: null, i: -1 });
+  if (s.q !== q) { s.q = q; s.i = -1; }
+  if (!q) return '';
+  var lq = q.toLowerCase(), hits = [];
+  var w = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
+  var n;
+  while ((n = w.nextNode())) {
+    var p = n.parentNode && n.parentNode.nodeName;
+    if (p === 'SCRIPT' || p === 'STYLE' || p === 'NOSCRIPT') continue;
+    var t = n.data.toLowerCase(), k = t.indexOf(lq), at = [];
+    while (k >= 0) { at.push(k); k = t.indexOf(lq, k + q.length); }
+    if (at.length) hits.push([n, at]);
+  }
+  var total = 0;
+  for (var h = 0; h < hits.length; h++) total += hits[h][1].length;
+  if (!total) return '0/0';
+  if (d === 0 && s.i < 0) d = 1;
+  s.i = ((s.i + d) % total + total) % total;
+  var count = 0, shown = null;
+  for (var h = 0; h < hits.length; h++) {
+    var node = hits[h][0], at = hits[h][1], first = count;
+    count += at.length;
+    // from the last match back, so the offsets before it stay right
+    for (var a = at.length - 1; a >= 0; a--) {
+      var r = document.createRange();
+      r.setStart(node, at[a]); r.setEnd(node, at[a] + q.length);
+      var mk = document.createElement('mark');
+      mk.setAttribute('data-phai-find', '');
+      var cur = (first + a) === s.i;
+      mk.style.cssText = 'background:' + (cur ? '#ff9632' : '#ffff00') + ';color:#000;border-radius:2px';
+      r.surroundContents(mk);
+      if (cur) shown = mk;
+    }
+  }
+  if (shown) {
+    var b = shown.getBoundingClientRect();
+    if (b.top < 0 || b.bottom > window.innerHeight) window.scrollBy(0, b.top - window.innerHeight / 3);
+  }
+  return (s.i + 1) + '/' + total;
+})"#;
+
+/// The ids of the find bar's controls (hidden until Ctrl+F).
+const FIND_BAR: [&str; 6] = ["find_box", "find", "find_count", "find_prev", "find_next", "find_close"];
+
+/// Words as a JavaScript string, every letter escaped (Thai, quotes and all).
+fn js_string(s: &str) -> String {
+    let mut o = String::from("'");
+    for u in s.encode_utf16() {
+        o.push_str(&format!("\\u{u:04x}"));
+    }
+    o.push('\'');
+    o
+}
+
 /// The page sizes the zoom steps through, as Chrome's (1 is 100 %).
 const ZOOMS: [f32; 15] = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 
@@ -33,6 +101,27 @@ pub struct Browser {
     orders: Vec<Order>,
     /// A short word for the person (a bookmark kept), shown in the corner until then.
     note: Option<(String, std::time::Instant)>,
+    /// A newer Phai Browser, looked for quietly as it starts (a thread of its own), as Chrome does.
+    newer: std::sync::Arc<std::sync::Mutex<Option<phai_update::Release>>>,
+    /// The newer one's setup being downloaded: its path when it is here and checked, or why not.
+    fetching: Option<std::sync::mpsc::Receiver<Result<std::path::PathBuf, String>>>,
+    /// The find bar's count, as the page answers it ("3/12").
+    found: std::rc::Rc<std::cell::RefCell<Option<String>>>,
+    /// A page being printed: scrolled a screen at a time, each screen's pixels kept.
+    printing: Option<Printing>,
+}
+
+/// The whole page captured for printing, a screen at a time.
+struct Printing {
+    /// The page's height and the screen's, as the page told (0: not yet told).
+    told: std::rc::Rc<std::cell::RefCell<Option<(i32, i32, i32)>>>,
+    /// Where the page was scrolled to before (to put it back).
+    was: i32,
+    /// The screens captured: where each starts on the page, and its pixels.
+    shots: Vec<(i32, crate::page::Picture)>,
+    /// The next place to scroll to, and when it was asked (a frame is let come first).
+    next: i32,
+    asked: Option<std::time::Instant>,
 }
 
 impl Browser {
@@ -43,7 +132,20 @@ impl Browser {
 
     /// The window, opening `url`; `private`: a private window (no history kept).
     pub fn open_as(url: &str, private: bool) -> Browser {
-        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), note: None, control: None };
+        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None };
+        // the find bar hidden until Ctrl+F
+        for id in FIND_BAR {
+            b.live.hidden.insert(id.into());
+        }
+        // a newer Phai Browser looked for without asking (a release on GitHub with its SHA-256)
+        if std::env::var_os("PHAI_NO_UPDATE").is_none() {
+            let newer = b.newer.clone();
+            std::thread::spawn(move || {
+                if let Some(r) = phai_update::newer_quietly(&APP) {
+                    *newer.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+                }
+            });
+        }
         // the theme chosen last, light when none was (the owner: "default theme เป็นสีสว่าง")
         b.live.theme = places::setting("theme").and_then(|t| Theme::named(&t)).unwrap_or(Theme::LIGHT);
         // Thai unless English was chosen (the owner: "มีเปลี่ยนภาษาไหม?")
@@ -55,6 +157,10 @@ impl Browser {
         match page::address(url).ok_or_else(|| format!("ที่อยู่นี้ใช้ไม่ได้: {url}")).and_then(|u| Page::open_as(u, r.w as u32, r.h as u32, private)) {
             Ok(p) => b.page = Some(p),
             Err(e) => b.trouble = e,
+        }
+        // the page zoom chosen in the settings
+        if let (Some(p), Some(z)) = (&b.page, places::setting("zoom").and_then(|z| z.parse::<f32>().ok())) {
+            p.set_zoom(z);
         }
         b.show();
         b
@@ -120,6 +226,11 @@ impl Browser {
     fn on_page(&self, x: i32, y: i32) -> Option<(i32, i32)> {
         let r = self.page_rect();
         (x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h).then(|| (x - r.x, y - r.y))
+    }
+
+    /// The profile picker, as the window opens.
+    pub fn show_profiles(&mut self) {
+        self.profiles_page();
     }
 
     /// A new tab opening `url`, shown.
@@ -243,6 +354,218 @@ impl Browser {
         .to_string()
     }
 
+    /// Printing begins: the page asked its height, the screen's, and where it is scrolled to.
+    fn print_start(&mut self) {
+        let Some(p) = &self.page else { return };
+        if self.printing.is_some() {
+            return;
+        }
+        let told = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let t = told.clone();
+        p.eval("[document.documentElement.scrollHeight, window.innerHeight, window.scrollY].join(' ')", move |w| {
+            let v: Vec<i32> = w.split_whitespace().filter_map(|n| n.parse::<f64>().ok().map(|f| f as i32)).collect();
+            if v.len() == 3 {
+                *t.borrow_mut() = Some((v[0], v[1], v[2]));
+            }
+        });
+        self.printing = Some(Printing { told, was: 0, shots: Vec::new(), next: 0, asked: None });
+        self.say(self.w("กำลังเตรียมพิมพ์…", "Preparing to print…"));
+    }
+
+    /// A step of printing: scroll a screen on, let a frame come, keep its pixels; at the end
+    /// the screens joined, cut into A4 pages and given to the window's Print dialog.
+    fn print_step(&mut self) -> bool {
+        let Some(job) = &mut self.printing else { return false };
+        let Some((total, screen, was)) = *job.told.borrow() else { return false };
+        let Some(p) = &self.page else { return false };
+        let total = total.clamp(1, 30_000);
+        let screen = screen.max(1);
+        if job.shots.is_empty() && job.asked.is_none() {
+            job.was = was;
+        }
+        match job.asked {
+            None => {
+                p.eval(&format!("window.scrollTo(0, {}), ''", job.next), |_| {});
+                job.asked = Some(std::time::Instant::now());
+                false
+            }
+            // a frame drawn since it was scrolled: kept
+            Some(t) if t.elapsed() > std::time::Duration::from_millis(450) => {
+                if let Some(pic) = &p.picture {
+                    let at = job.next.min((total - screen).max(0));
+                    job.shots.push((at, crate::page::Picture { width: pic.width, height: pic.height, rgba: pic.rgba.clone() }));
+                }
+                job.next += screen;
+                job.asked = None;
+                if job.next < total {
+                    return false;
+                }
+                // all of it: joined into one picture, cut into A4 pages
+                let w = job.shots.first().map(|s| s.1.width).unwrap_or(1) as usize;
+                let mut all = vec![255u8; w * total as usize * 4];
+                for (at, pic) in &job.shots {
+                    for row in 0..pic.height as usize {
+                        let y = *at as usize + row;
+                        if y >= total as usize {
+                            break;
+                        }
+                        let from = &pic.rgba[row * pic.width as usize * 4..(row * pic.width as usize + w.min(pic.width as usize)) * 4];
+                        all[y * w * 4..y * w * 4 + from.len()].copy_from_slice(from);
+                    }
+                }
+                let page_h = (w as f64 * 297.0 / 210.0) as usize;
+                let mut pages = Vec::new();
+                let mut y = 0;
+                while y < total as usize {
+                    let h = page_h.min(total as usize - y);
+                    let mut px = vec![255u8; w * page_h * 4];
+                    px[..w * h * 4].copy_from_slice(&all[y * w * 4..(y + h) * w * 4]);
+                    pages.push((w as u32, page_h as u32, px));
+                    y += page_h;
+                }
+                let was = job.was;
+                p.eval(&format!("window.scrollTo(0, {was}), ''"), |_| {});
+                phai_app::print_later(phai_app::Printout { title: p.title(), pages });
+                self.orders.push(Order::Print);
+                self.printing = None;
+                true
+            }
+            Some(_) => false,
+        }
+    }
+
+    /// The settings page (Chrome's chrome://settings), in the tab shown.
+    fn settings_page(&mut self) {
+        let get = |k: &str| match k {
+            "theme" => self.live.theme.name.to_string(),
+            "lang" => if self.live.english.is_some() { "en".into() } else { "th".into() },
+            "start" => places::setting("start").unwrap_or_else(|| "blank".into()),
+            "search" => places::setting("search").unwrap_or_else(|| "duckduckgo".into()),
+            "zoom" => places::setting("zoom").unwrap_or_else(|| "1".into()),
+            k => places::setting(k).unwrap_or_default(),
+        };
+        let html = places::settings_page(self.live.english.is_some(), &get, env!("CARGO_PKG_VERSION"));
+        self.own_page("settings", &html);
+    }
+
+    /// The profile picker (Chrome's "Who's using Chrome?"), in the tab shown.
+    fn profiles_page(&mut self) {
+        let html = places::profiles_page(self.live.english.is_some());
+        self.own_page("profiles", &html);
+    }
+
+    /// Phai Browser again in profile `name` (None: a guest, keeping nothing); this window closes
+    /// when it is only the picker.
+    fn start_profile(&mut self, name: Option<&str>) {
+        let Ok(exe) = std::env::current_exe() else { return };
+        let mut c = std::process::Command::new(exe);
+        match name {
+            Some(n) => {
+                c.arg("--profile").arg(if n.is_empty() { "." } else { n });
+            }
+            None => {
+                c.arg("--private");
+            }
+        }
+        if c.spawn().is_ok() && self.page.as_ref().is_some_and(|p| p.urls().len() == 1 && p.url().ends_with("/page-profiles.html")) {
+            self.orders.push(Order::Close);
+        }
+    }
+
+    /// A choice made on the settings or profiles page (`key=value`), kept and put to use.
+    fn settle(&mut self, key: &str, value: &str) {
+        let v = value.trim();
+        match key {
+            "theme" => {
+                if let Some(th) = Theme::named(v) {
+                    self.live.theme = th;
+                    let _ = places::set_setting("theme", th.name);
+                }
+            }
+            "lang" => {
+                self.live.english = (v == "en").then_some(ENGLISH);
+                let _ = places::set_setting("lang", if v == "en" { "en" } else { "th" });
+            }
+            "start" | "search" | "home" | "download_dir" => {
+                let _ = places::set_setting(key, v);
+            }
+            "zoom" => {
+                if let Ok(z) = v.parse::<f32>() {
+                    let _ = places::set_setting("zoom", v);
+                    if let Some(p) = &self.page {
+                        p.set_zoom(z);
+                    }
+                }
+            }
+            "picker" => {
+                let _ = set_global("picker", if v == "0" { "0" } else { "1" });
+            }
+            "do" => match v {
+                "clear" => return self.choose("clear_history"),
+                "profiles" => return self.profiles_page(),
+                "update" => {
+                    let newer = self.newer.clone();
+                    std::thread::spawn(move || {
+                        if let Some(r) = phai_update::newer_quietly(&APP) {
+                            *newer.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+                        }
+                    });
+                    return self.say(self.w("กำลังตรวจหารุ่นใหม่… ถ้ามีจะขึ้นในเมนู ⋮", "Looking for a new version… it shows in the ⋮ menu if there is one"));
+                }
+                _ => {}
+            },
+            "use" => return self.start_profile(Some(if v == "." { "" } else { v })),
+            "add" => {
+                if let Some(name) = places::clean_profile_name(v) {
+                    let _ = std::fs::create_dir_all(places::base().join("profiles").join(&name));
+                    return self.start_profile(Some(&name));
+                }
+                return;
+            }
+            "guest" => return self.start_profile(None),
+            _ => return,
+        }
+        // the page shown again with the new choice
+        if self.page.as_ref().is_some_and(|p| p.url().ends_with("/page-settings.html")) {
+            self.settings_page();
+        } else if self.page.as_ref().is_some_and(|p| p.url().ends_with("/page-profiles.html")) {
+            self.profiles_page();
+        }
+    }
+
+    /// The find bar: shown with the keyboard in it and its words chosen (Ctrl+F again finds anew).
+    fn find_open(&mut self) {
+        for id in FIND_BAR {
+            self.live.hidden.remove(id);
+        }
+        self.live.focus = Some("find".into());
+        self.live.edits.entry("find".into()).or_default().select_all();
+    }
+
+    /// The find bar away, the page's choice with it.
+    fn find_close(&mut self) {
+        for id in FIND_BAR {
+            self.live.hidden.insert(id.into());
+        }
+        if self.live.focus.as_deref() == Some("find") {
+            self.live.focus = None;
+        }
+        self.live.set_text("find_count", "");
+        if let Some(p) = &self.page {
+            // the marks taken away, the page as it was
+            p.eval(&format!("({FIND_JS})('', 0), window.__phaiFind = null"), |_| {});
+        }
+    }
+
+    /// Looks for what is typed in the find bar: `step` 1 the next, -1 the one before, 0 from the
+    /// start (the words changed).
+    fn find(&mut self, step: i32) {
+        let q = self.live.edits.get("find").map(|e| e.text.clone()).unwrap_or_default();
+        let Some(p) = &self.page else { return };
+        let found = self.found.clone();
+        p.eval(&format!("{FIND_JS}({}, {step})", js_string(&q)), move |w| *found.borrow_mut() = Some(w));
+    }
+
     /// Words in the window's language: Thai, or English when chosen.
     fn w(&self, th: &'static str, en: &'static str) -> &'static str {
         if self.live.english.is_some() {
@@ -317,8 +640,23 @@ impl Browser {
                 self.own_page("downloads", &html);
             }
             "clear_history" => {
+                // asked first, as Chrome asks: what goes, and that logins go with it
+                let mut d = Dialog::confirm(
+                    self.w("ล้างข้อมูลการท่องเว็บ", "Delete browsing data"),
+                    self.w("ประวัติ, cookie และข้อมูลที่เว็บเก็บไว้จะถูกลบทั้งหมด เว็บที่ล็อกอินไว้ต้องล็อกอินใหม่ ที่คั่นหน้าและไฟล์ที่ดาวน์โหลดยังอยู่", "History, cookies and the data sites keep are all deleted; sites you are signed in to will ask you to sign in again. Bookmarks and downloaded files stay."),
+                    self.w("ยกเลิก", "Cancel"),
+                    self.w("ล้างข้อมูล", "Delete data"),
+                );
+                d.buttons[1].0 = "clear_all".into();
+                d.top = self.page_rect().y + 6;
+                self.live.dialog = Some(d);
+            }
+            "clear_all" => {
+                if let Some(p) = &self.page {
+                    p.clear_site_data();
+                }
                 let words = match std::fs::write(dir.join("history.txt"), "") {
-                    Ok(()) => self.w("ล้างประวัติการท่องเว็บแล้ว (ที่คั่นหน้ายังอยู่)", "Browsing history cleared (bookmarks kept)").to_string(),
+                    Ok(()) => self.w("ล้างข้อมูลการท่องเว็บแล้ว (ที่คั่นหน้ายังอยู่)", "Browsing data deleted (bookmarks kept)").to_string(),
                     Err(e) => format!("{}: {e}", self.w("ล้างประวัติไม่ได้", "Cannot clear the history")),
                 };
                 self.kept.clear();
@@ -332,6 +670,10 @@ impl Browser {
                 self.live.menu = None;
                 self.orders.push(Order::Fullscreen);
             }
+            "find_open" => self.find_open(),
+            "print" => self.print_start(),
+            "settings" => self.settings_page(),
+            "profiles" => self.profiles_page(),
             "save_page" => {
                 if let Some(u) = self.page.as_ref().and_then(|p| url::Url::parse(&p.url()).ok()).filter(|u| matches!(u.scheme(), "http" | "https")) {
                     self.downloads.push(crate::download::Download::start(u, crate::download::folder()));
@@ -342,6 +684,18 @@ impl Browser {
                 self.own_page("about", &html);
             }
             "quit" => self.orders.push(Order::Close),
+            "update" => {
+                // downloaded and checked on a thread; its setup runs and Phai Browser closes for it
+                let newer = self.newer.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if let (Some(r), true) = (newer, self.fetching.is_none()) {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(phai_update::download(&r));
+                    });
+                    self.fetching = Some(rx);
+                    self.say(self.w("กำลังดาวน์โหลดรุ่นใหม่…", "Downloading the new version…"));
+                }
+            }
             "lang_th" | "lang_en" => {
                 let en = id == "lang_en";
                 self.live.english = en.then_some(ENGLISH);
@@ -358,6 +712,29 @@ impl Browser {
             _ => {}
         }
         self.show();
+    }
+}
+
+/// A setting for every profile kept (`base/settings.txt`).
+fn set_global(name: &str, value: &str) -> std::io::Result<()> {
+    let file = places::base().join("settings.txt");
+    std::fs::create_dir_all(places::base())?;
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let mut lines: Vec<String> = text.lines().filter(|l| l.split_once('=').is_none_or(|(k, _)| k.trim() != name)).map(str::to_string).collect();
+    lines.push(format!("{name}={value}"));
+    std::fs::write(file, lines.join("\n") + "\n")
+}
+
+/// What a new window opens: the tabs left open, the page chosen, or a blank one (the settings'
+/// "On start-up").
+pub fn start_urls() -> Vec<String> {
+    match places::setting("start").as_deref() {
+        Some("restore") => {
+            let v: Vec<String> = places::setting("session").unwrap_or_default().split_whitespace().map(str::to_string).collect();
+            if v.is_empty() { vec![crate::HOME.to_string()] } else { v }
+        }
+        Some("home") => vec![places::setting("home").filter(|h| !h.trim().is_empty()).unwrap_or_else(|| crate::HOME.to_string())],
+        _ => vec![crate::HOME.to_string()],
     }
 }
 
@@ -413,10 +790,29 @@ impl BrowserEvents for Browser {
         self.say(&words);
     }
 
+    fn find_prev(&mut self, _sender: &Control) {
+        self.find(-1);
+    }
+
+    fn find_next(&mut self, _sender: &Control) {
+        self.find(1);
+    }
+
+    fn find_close(&mut self, _sender: &Control) {
+        Browser::find_close(self);
+    }
+
     fn open_menu(&mut self, _sender: &Control) {
         // the ⋮ menu (designed in browser.phf), its top-right corner under the button
         let Some(r) = FORM.rect(self.area, "menu") else { return };
-        let mut m = Menu::new(menu_main_for(self.live.english.is_some()), r.right(), r.bottom() + 2);
+        let mut items = menu_main_for(self.live.english.is_some());
+        // a newer Phai Browser: its row first, as Chrome's "Update" row
+        if let Some(r) = self.newer.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            let words = format!("{} {}", self.w("อัปเดต Phai Browser เป็นรุ่น", "Update Phai Browser to"), r.version);
+            items.insert(0, MenuItem::new("update", &words).icon("update"));
+            items.insert(1, MenuItem::line());
+        }
+        let mut m = Menu::new(items, r.right(), r.bottom() + 2);
         set_zoom_words(&mut m, self.page.as_ref().map(Page::zoom).unwrap_or(1.0));
         self.live.menu = Some(m);
     }
@@ -447,9 +843,11 @@ impl Program for Browser {
             Key::Ctrl('n', false) => Some("new_window"),
             Key::Ctrl('n', true) => Some("private_window"),
             Key::Ctrl('h', false) => Some("history"),
+            Key::Ctrl('f', false) | Key::F(3) if self.live.hidden.contains("find") => Some("find_open"),
             Key::Ctrl('j', false) => Some("downloads"),
             Key::Ctrl('o', true) => Some("bookmarks"),
             Key::Ctrl('s', false) => Some("save_page"),
+            Key::Ctrl('p', false) => Some("print"),
             Key::Ctrl('=', _) => Some("zoom_in"),
             Key::Ctrl('-', _) => Some("zoom_out"),
             Key::Ctrl('0', _) => Some("zoom_reset"),
@@ -479,6 +877,16 @@ impl Program for Browser {
         if let Some(id) = short {
             self.choose(id);
             return;
+        }
+        // the find bar's keys: Enter the next (Shift+Enter is not told apart yet), Escape away,
+        // F3 the next, Ctrl+F the words chosen again
+        if !self.live.hidden.contains("find") {
+            match k {
+                Key::Enter | Key::F(3) if self.live.focus.as_deref() == Some("find") || k == Key::F(3) => return self.find(1),
+                Key::Escape => return self.find_close(),
+                Key::Ctrl('f', false) => return self.find_open(),
+                _ => {}
+            }
         }
         if self.live.focus.as_deref() == Some("address") {
             match k {
@@ -591,11 +999,28 @@ impl Program for Browser {
         v
     }
 
+    fn closing(&mut self) {
+        // the tabs kept, to open them again (on start-up: "Where I left off")
+        if !self.private {
+            if let Some(p) = &self.page {
+                let urls: Vec<String> = p.urls().into_iter().filter(|u| places::worth_keeping(u)).collect();
+                let _ = places::set_setting("session", &urls.join(" "));
+            }
+        }
+    }
+
     fn title(&self) -> Option<String> {
         // the page's title, and whose window it is
         let t = self.page.as_ref().map(Page::title).unwrap_or_default();
         let who = if self.private { self.w("Phai Browser (ส่วนตัว)", "Phai Browser (private)") } else { "Phai Browser" };
         Some(if t.is_empty() { who.to_string() } else { format!("{t} - {who}") })
+    }
+
+    fn typed(&mut self, id: &str) {
+        // the find bar looks as the words are typed, from the start
+        if id == "find" {
+            self.find(0);
+        }
     }
 
     fn menu(&mut self, id: &str) {
@@ -620,6 +1045,13 @@ impl Program for Browser {
 
     fn dialog(&mut self, id: &str, typed: Option<String>) {
         use servo::EmbedderControl as C;
+        // the browser's own questions (not a page's)
+        if !matches!(self.control, Some(C::SimpleDialog(_))) {
+            if id != "cancel" {
+                self.choose(id);
+            }
+            return;
+        }
         if let Some(C::SimpleDialog(d)) = self.control.take() {
             match (d, id) {
                 (servo::SimpleDialog::Prompt(mut p), "ok") => {
@@ -664,6 +1096,37 @@ impl Program for Browser {
         let Some(p) = &mut self.page else { return news };
         for u in p.take_downloads() {
             self.downloads.push(crate::download::Download::start(u, crate::download::folder()));
+            news = true;
+        }
+        // the newer one's setup here and checked: it runs, and the window closes for it
+        if let Some(got) = self.fetching.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.fetching = None;
+            match got.and_then(|setup| std::process::Command::new(&setup).spawn().map(|_| ()).map_err(|e| e.to_string())) {
+                Ok(()) => self.orders.push(Order::Close),
+                Err(e) => self.say(&format!("{}: {e}", self.w("อัปเดตไม่ได้", "Cannot update"))),
+            }
+            news = true;
+        }
+        // the ⋮ lit while a newer Phai Browser waits, as Chrome lights its menu
+        let waiting = self.newer.lock().map(|n| n.is_some()).unwrap_or(false);
+        if waiting != self.live.checked.contains("menu") {
+            if waiting {
+                self.live.checked.insert("menu".into());
+            } else {
+                self.live.checked.remove("menu");
+            }
+            news = true;
+        }
+        news |= self.print_step();
+        // choices made on the settings or profiles page
+        let asks = self.page.as_ref().map(Page::take_asks).unwrap_or_default();
+        for (k, v) in asks {
+            self.settle(&k, &v);
+            news = true;
+        }
+        // the page answered the find bar
+        if let Some(w) = self.found.borrow_mut().take() {
+            self.live.set_text("find_count", w);
             news = true;
         }
         // a word in the corner goes when its time is up

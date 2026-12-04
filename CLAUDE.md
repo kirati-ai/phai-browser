@@ -18,4 +18,6 @@ answer in Thai), the standing rules, the garden.
   phai-os's phai-display).
 - Build with `tools/build.ps1` or Phai Studio's Build (Cargo.toml `[workspace.metadata.phai.build]`), always
   from this folder: never run Cargo inside `servo/` (its own `.cargo/config.toml` rebuilds all of Servo).
+- **How it looks and behaves: `docs/design.md`** (small letters, compact, Chrome as the model). Read it
+  before changing the window.
 - Commit locally; push only when the owner says. HANDOFF.md, last section: where things stand.

@@ -24,10 +24,19 @@ pub fn is_file(url: &url::Url) -> bool {
 
 /// The person's download folder: XDG_DOWNLOAD_DIR when set, else `ดาวน์โหลด` in their home.
 pub fn folder() -> PathBuf {
+    // the folder chosen in the settings first
+    if let Some(d) = crate::places::setting("download_dir").filter(|d| !d.trim().is_empty()) {
+        return PathBuf::from(d.trim());
+    }
     if let Some(d) = std::env::var_os("XDG_DOWNLOAD_DIR") {
         return PathBuf::from(d);
     }
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default();
+    // Windows' own Downloads where there is one (as Chrome keeps them), else ดาวน์โหลด
+    let windows = home.join("Downloads");
+    if cfg!(windows) && windows.is_dir() {
+        return windows;
+    }
     home.join("ดาวน์โหลด")
 }
 

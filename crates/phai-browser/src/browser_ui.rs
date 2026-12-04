@@ -25,6 +25,12 @@ pub static FORM: Form = Form {
         Control { kind: Kind::Button, id: "menu", text: "", bounds: [1062, 40, 34, 34], anchor: 6, class: "flat", image: "menu", font_size: 0, bold: false, on_click: "open_menu" },
         Control { kind: Kind::Panel, id: "divider", text: "", bounds: [0, 77, 1100, 1], anchor: 7, class: "line", image: "", font_size: 0, bold: false, on_click: "" },
         Control { kind: Kind::Panel, id: "page", text: "", bounds: [0, 78, 1100, 642], anchor: 15, class: "", image: "", font_size: 0, bold: false, on_click: "" },
+        Control { kind: Kind::Panel, id: "find_box", text: "", bounds: [688, 82, 404, 44], anchor: 6, class: "float card", image: "", font_size: 0, bold: false, on_click: "" },
+        Control { kind: Kind::Edit, id: "find", text: "ค้นหาในหน้า", bounds: [696, 87, 224, 34], anchor: 6, class: "float", image: "", font_size: 9, bold: false, on_click: "" },
+        Control { kind: Kind::Label, id: "find_count", text: "", bounds: [924, 87, 64, 34], anchor: 6, class: "float dim", image: "", font_size: 0, bold: false, on_click: "" },
+        Control { kind: Kind::Button, id: "find_prev", text: "", bounds: [990, 89, 30, 30], anchor: 6, class: "float flat", image: "back", font_size: 0, bold: false, on_click: "find_prev" },
+        Control { kind: Kind::Button, id: "find_next", text: "", bounds: [1022, 89, 30, 30], anchor: 6, class: "float flat", image: "forward", font_size: 0, bold: false, on_click: "find_next" },
+        Control { kind: Kind::Button, id: "find_close", text: "", bounds: [1056, 89, 30, 30], anchor: 6, class: "float flat", image: "close", font_size: 0, bold: false, on_click: "find_close" },
         Control { kind: Kind::Label, id: "status", text: "", bounds: [4, 694, 640, 24], anchor: 9, class: "dim float", image: "", font_size: 0, bold: false, on_click: "" },
     ],
 };
@@ -32,6 +38,7 @@ pub static FORM: Form = Form {
 /// The controls' words in English, by id: `live.english = Some(ENGLISH)` shows the form in English.
 pub static ENGLISH: &[(&str, &str)] = &[
     ("address", "Search or type a web address"),
+    ("find", "Find in page"),
 ];
 
 /// The menu "main" as designed.
@@ -55,10 +62,14 @@ pub fn menu_main_for(english: bool) -> Vec<phai_surface::MenuItem> {
         MenuItem::line(),
         MenuItem::new("", if english { "Zoom" } else { "ซูม" }).icon("").parts(&[("zoom_out", "−"), ("", "100%"), ("zoom_in", "+"), ("fullscreen", "@restore")]),
         MenuItem::line(),
+        MenuItem::new("print", if english { "Print…" } else { "พิมพ์…" }).icon("office").keys("Ctrl+P"),
+        MenuItem::new("find_open", if english { "Find in page" } else { "ค้นหาในหน้า" }).icon("search").keys("Ctrl+F"),
         MenuItem::new("save_page", if english { "Save page" } else { "บันทึกหน้านี้" }).icon("backup").keys("Ctrl+S"),
         MenuItem::new("", if english { "Theme" } else { "ธีม" }).icon("").parts(&[("theme_light", if english { "Light" } else { "สว่าง" }), ("theme_dark", if english { "Dark" } else { "มืด" }), ("theme_phai", if english { "Phai" } else { "มรกต" })]),
         MenuItem::new("", if english { "Language" } else { "ภาษา" }).icon("lang-th").parts(&[("lang_th", "ไทย"), ("lang_en", "English")]),
         MenuItem::line(),
+        MenuItem::new("settings", if english { "Settings" } else { "การตั้งค่า" }).icon("settings").keys(""),
+        MenuItem::new("profiles", if english { "Profiles" } else { "โปรไฟล์" }).icon("user").keys(""),
         MenuItem::new("about", if english { "About Phai Browser" } else { "เกี่ยวกับ Phai Browser" }).icon("help").keys(""),
         MenuItem::new("quit", if english { "Exit" } else { "ออก" }).icon("power").keys(""),
     ]
@@ -82,6 +93,15 @@ pub trait BrowserEvents {
     fn open_menu(&mut self, sender: &Control) {
         let _ = sender;
     }
+    fn find_prev(&mut self, sender: &Control) {
+        let _ = sender;
+    }
+    fn find_next(&mut self, sender: &Control) {
+        let _ = sender;
+    }
+    fn find_close(&mut self, sender: &Control) {
+        let _ = sender;
+    }
 }
 
 /// Calls the method of the control clicked (from `FORM.hit`).
@@ -92,6 +112,9 @@ pub fn clicked<E: BrowserEvents + ?Sized>(events: &mut E, c: &Control) {
         "reload" => events.reload(c),
         "bookmark" => events.bookmark(c),
         "open_menu" => events.open_menu(c),
+        "find_prev" => events.find_prev(c),
+        "find_next" => events.find_next(c),
+        "find_close" => events.find_close(c),
         _ => {}
     }
 }
