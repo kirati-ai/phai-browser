@@ -32,3 +32,30 @@ The owner allowed the downloads and asked for it to be carried to done ("อน�
 - Next: try the rest of docs/sites.md; then the shell (a crate using Servo as a library), its
   window and tabs as Phai Studio forms, all Thai, "เปิดด้วย Firefox"; then Phai Desktop.
 
+## 2026-12-04, 10:40: eight of twelve Thai sites; the shell's design
+
+- docs/sites.md: 8 of 12 open well (more than half, as บ1 asks); YouTube, Shopee, gov.go.th and
+  Sanook not yet (the shell sends them to Firefox in one click).
+- **The shell's design (chosen; the owner corrects):** the browser is a **phai-app program**
+  (phai-os `crates/phai-app`): its toolbar (back, forward, reload, the address box, เปิดด้วย Firefox),
+  its tabs and its status line are a Phai Studio form (`platform = "phai"`), drawn by phai-surface.
+  Each page is drawn by Servo with its `SoftwareRenderingContext`
+  (servo/components/shared/paint/rendering_context.rs) and read back with `read_to_image`; the shell
+  paints those pixels into its form's `page` panel (`Painter::image`) and sends the pointer and
+  keys to Servo's `WebView`. So it runs on Phai Desktop's own compositor without OpenGL, and the
+  same form shows in Studio. Servo's own servoshell (ports/servoshell) is the reference for the
+  embedding calls; none of its code is copied.
+- The hard part is Phai Desktop itself: Servo supports glibc Linux; Phai Desktop is Alpine (musl).
+  Building there needs a VM or machine with much more memory than Alpine-Phai's 1.5 GB (Servo's
+  release link alone wants several GB), and Alpine's packages of GStreamer, fontconfig, freetype,
+  harfbuzz, and mozjs built with clang.
+
+### Next, in this order
+1. `crates/phai-browser`: a phai-app program with `browser.phf` (Studio) and Servo as a library
+   (path dependency on `servo/components/servo`), software rendering; on Windows `--picture
+   OUT.png URL` draws the whole window (the form and the page), to prove the pieces together.
+2. Tabs, history, bookmarks (a file in the person's home), downloads (to ดาวน์โหลด), all Thai.
+3. "เปิดด้วย Firefox": the current address to `firefox` (Phai Desktop's).
+4. Servo for Alpine (musl): a build VM with 8 GB or more; what builds, what does not.
+5. บ2: phai-font's Thai word breaks in Servo's line breaking (offered to Servo).
+
