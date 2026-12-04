@@ -370,3 +370,24 @@ different scales.
 - Tests (`--window`, `--bench`) still draw off screen and read back.
 - Seen, not mine: Wikipedia's icons are squares in Servo (mask-image: url(), image masks are not
   drawn; patches/servo 0001 draws only whole-box masks). Next for Servo.
+
+## Next (2026-12-05): image masks in Servo (Wikipedia's icons are squares)
+
+Nothing written yet; the plan, from reading Servo:
+- Wikipedia draws its icons with `mask-image: url(icon.svg)` (+ mask-size, mask-position: center,
+  no-repeat) over `background-color: currentColor`; Servo draws no image mask, so squares.
+- WebRender has it: `define_clip_image_mask(spatial_id, ImageMask { image: ImageKey, rect }, &[],
+  FillRule::Nonzero)` (webrender_api 0.70 display_list.rs:1703); outside `rect` is clipped away.
+- In layout/display_list/clip.rs: a `Clip` gets an optional `MaskImage { style: ServoArc<ComputedValues>,
+  node, layer, positioning: LayoutRect }` (with `#[conditional_malloc_size_of]` or skipped);
+  `add_for_mask` makes one when `mask_shape` gives None and there is exactly one url layer
+  (mask-mode not luminance). Its rect: the mask-clip box; positioning: the mask-origin box
+  (node: `box_fragment.base.tag.map(|t| t.node)`, style: `(*box_fragment.style).clone()`).
+- In mod.rs `add_clip_to_display_list` (runs with `builder.image_resolver`): resolve the image
+  (`resolve_image`, then `image_key_from_cached_image` at the tile's device size, as background
+  images do at mod.rs:2067-2092), the tile's size and place from mask-size/mask-position as
+  background.rs `layout_layer`/`layout_1d` do (make them take the mask's values too), define
+  the image mask clip and chain it with the rect clip. No image yet (still loading): a zero clip,
+  so nothing shows rather than a square. Repeat: one tile first.
+- Test: th.wikipedia.org (the menu, search, language icons) off screen with `--window`, as Chrome
+  shows them; add to patches/servo as 0002 with a line in its README.
