@@ -6,7 +6,7 @@ use crate::browser_ui::{clicked, BrowserEvents, FORM};
 use crate::page::{self, Page};
 use crate::places;
 use phai_app::{Key, Pointer, Program};
-use phai_surface::{Control, Edit, Form, Live, Painter, Rect, DIM};
+use phai_surface::{Control, Edit, Form, Live, Painter, Rect, TabHit, Tabs, DIM};
 
 pub struct Browser {
     live: Live,
@@ -45,23 +45,9 @@ impl Browser {
             self.live.set_text("status", self.trouble.clone());
             return;
         };
-        // the tab buttons: one for each tab (its title, cut short), the one shown checked
+        // the row of tabs (Studio's tabs kind): each tab's title, which one is shown
         let (shown, names) = p.tabs();
-        for i in 0..TABS {
-            let id = format!("tab{i}");
-            match names.get(i) {
-                Some(n) => {
-                    self.live.hidden.remove(&id);
-                    self.live.set_text(&id, short(n, 16));
-                }
-                None => {
-                    self.live.hidden.insert(id);
-                }
-            }
-        }
-        self.live.check_nav(&FORM, &format!("tab{shown}"));
-        set_hidden(&mut self.live, "newtab", names.len() >= TABS);
-        set_hidden(&mut self.live, "closetab", names.len() < 2);
+        self.live.tabs.insert("tabs".into(), Tabs { names, shown });
         // a page that has finished loading goes into the history, once
         if !p.loading() && places::worth_keeping(&p.url()) && self.kept != p.url() {
             self.kept = p.url();
@@ -116,57 +102,7 @@ impl Browser {
     }
 }
 
-/// How many tabs the form has buttons for.
-const TABS: usize = 6;
-
-/// The first `n` letters of `s`, with … when it was longer (letters, so Thai is never cut inside one).
-fn short(s: &str, n: usize) -> String {
-    let mut out: String = s.chars().take(n).collect();
-    if s.chars().count() > n {
-        // a Thai mark (vowel above or below, tone) belongs to the letter before it: keep it
-        let rest: String = s.chars().skip(n).take_while(|c| matches!(*c as u32, 0x0E31 | 0x0E34..=0x0E3A | 0x0E47..=0x0E4E)).collect();
-        out.push_str(&rest);
-        out.push('…');
-    }
-    out
-}
-
-fn set_hidden(live: &mut Live, id: &str, hide: bool) {
-    if hide {
-        live.hidden.insert(id.to_string());
-    } else {
-        live.hidden.remove(id);
-    }
-}
-
 impl BrowserEvents for Browser {
-    fn tab(&mut self, sender: &Control) {
-        if let (Some(p), Some(i)) = (&mut self.page, sender.id.strip_prefix("tab").and_then(|n| n.parse().ok())) {
-            p.show(i);
-            self.live.focus = None;
-        }
-        self.show();
-    }
-
-    fn newtab(&mut self, _sender: &Control) {
-        if let (Some(p), Some(u)) = (&mut self.page, page::address(crate::HOME)) {
-            p.new_tab(u);
-            // the address box has the keyboard, empty, for where to go
-            self.live.edits.insert("address".into(), Edit::new(""));
-            self.live.focus = Some("address".into());
-        }
-        self.show();
-    }
-
-    fn closetab(&mut self, _sender: &Control) {
-        if let Some(p) = &mut self.page {
-            let (shown, _) = p.tabs();
-            p.close(shown);
-            self.live.focus = None;
-        }
-        self.show();
-    }
-
     fn back(&mut self, _sender: &Control) {
         if let Some(p) = &self.page {
             p.back();
@@ -317,6 +253,29 @@ impl Program for Browser {
         p.text(words, 15.0, r.x + 24, r.y + 40, DIM, false);
     }
 
+    fn tab(&mut self, _id: &str, hit: TabHit) {
+        let Some(p) = &mut self.page else { return };
+        match hit {
+            TabHit::Show(i) => {
+                p.show(i);
+                self.live.focus = None;
+            }
+            TabHit::Close(i) => {
+                p.close(i);
+                self.live.focus = None;
+            }
+            TabHit::New => {
+                if let Some(u) = page::address(crate::HOME) {
+                    p.new_tab(u);
+                    // the address box has the keyboard, empty, for where to go
+                    self.live.edits.insert("address".into(), Edit::new(""));
+                    self.live.focus = Some("address".into());
+                }
+            }
+        }
+        self.show();
+    }
+
     fn title(&self) -> Option<String> {
         // the page's title, and whose window it is
         let t = self.page.as_ref().map(Page::title).unwrap_or_default();
@@ -345,19 +304,5 @@ impl Program for Browser {
             self.show();
         }
         news
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tab_names_are_cut_between_letters() {
-        assert_eq!(short("Phai ERP", 16), "Phai ERP");
-        assert_eq!(short("abcdefghij", 4), "abcd…");
-        // "ที่" is one letter with two marks: cut after ท, its marks stay with it
-        assert_eq!(short("ทที่นี่", 2), "ทที่…");
-        assert_eq!(short("วิกิพีเดีย", 1), "วิ…");
     }
 }

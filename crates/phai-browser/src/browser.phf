@@ -1,5 +1,7 @@
 # Phai Browser (phai-browser): its window, a form for Phai OS designed in Phai Studio; Studio
-# writes browser_ui.rs. Up to six tabs (nav buttons: the pill marks the one shown). The page itself is drawn by Servo into the panel "page".
+# writes browser_ui.rs. As a web browser is laid out: the row of tabs at the top (kind tabs), the
+# bar under it in the colour of the tab shown (panel class bar) with the buttons and the address,
+# then the page, drawn by Servo into the panel "page".
 format = 1
 
 [form]
@@ -9,10 +11,24 @@ size = [1100, 720]
 platform = "phai"
 
 [[control]]
+kind = "tabs"
+id = "tabs"
+image = "web"
+bounds = [0, 0, 1100, 42]
+anchor = "left right top"
+
+[[control]]
+kind = "panel"
+id = "bar"
+class = "bar"
+bounds = [0, 42, 1100, 48]
+anchor = "left right top"
+
+[[control]]
 kind = "button"
 id = "back"
 image = "back"
-bounds = [10, 8, 40, 36]
+bounds = [10, 47, 38, 38]
 anchor = "left top"
 on_click = "back"
 
@@ -20,7 +36,7 @@ on_click = "back"
 kind = "button"
 id = "forward"
 image = "forward"
-bounds = [54, 8, 40, 36]
+bounds = [52, 47, 38, 38]
 anchor = "left top"
 on_click = "forward"
 
@@ -28,21 +44,21 @@ on_click = "forward"
 kind = "button"
 id = "reload"
 image = "restart"
-bounds = [98, 8, 40, 36]
+bounds = [94, 47, 38, 38]
 anchor = "left top"
 on_click = "reload"
 
 [[control]]
 kind = "edit"
 id = "address"
-bounds = [146, 8, 672, 36]
+bounds = [140, 47, 680, 38]
 anchor = "left right top"
 
 [[control]]
 kind = "button"
 id = "bookmark"
 image = "bookmark"
-bounds = [826, 8, 40, 36]
+bounds = [828, 47, 38, 38]
 anchor = "right top"
 on_click = "bookmark"
 
@@ -50,7 +66,7 @@ on_click = "bookmark"
 kind = "button"
 id = "places"
 image = "clock"
-bounds = [870, 8, 40, 36]
+bounds = [870, 47, 38, 38]
 anchor = "right top"
 on_click = "places"
 
@@ -59,79 +75,9 @@ kind = "button"
 id = "firefox"
 text = "เปิดด้วย Firefox"
 image = "web"
-bounds = [914, 8, 176, 36]
+bounds = [914, 47, 176, 38]
 anchor = "right top"
 on_click = "firefox"
-
-[[control]]
-kind = "button"
-id = "tab0"
-class = "nav"
-image = "web"
-bounds = [10, 52, 150, 32]
-anchor = "left top"
-on_click = "tab"
-
-[[control]]
-kind = "button"
-id = "tab1"
-class = "nav"
-image = "web"
-bounds = [166, 52, 150, 32]
-anchor = "left top"
-on_click = "tab"
-
-[[control]]
-kind = "button"
-id = "tab2"
-class = "nav"
-image = "web"
-bounds = [322, 52, 150, 32]
-anchor = "left top"
-on_click = "tab"
-
-[[control]]
-kind = "button"
-id = "tab3"
-class = "nav"
-image = "web"
-bounds = [478, 52, 150, 32]
-anchor = "left top"
-on_click = "tab"
-
-[[control]]
-kind = "button"
-id = "tab4"
-class = "nav"
-image = "web"
-bounds = [634, 52, 150, 32]
-anchor = "left top"
-on_click = "tab"
-
-[[control]]
-kind = "button"
-id = "tab5"
-class = "nav"
-image = "web"
-bounds = [790, 52, 150, 32]
-anchor = "left top"
-on_click = "tab"
-
-[[control]]
-kind = "button"
-id = "newtab"
-image = "add"
-bounds = [946, 52, 36, 32]
-anchor = "left top"
-on_click = "newtab"
-
-[[control]]
-kind = "button"
-id = "closetab"
-image = "close"
-bounds = [986, 52, 36, 32]
-anchor = "left top"
-on_click = "closetab"
 
 [[control]]
 kind = "panel"

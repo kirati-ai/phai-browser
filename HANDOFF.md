@@ -186,3 +186,17 @@ The owner allowed the downloads and asked for it to be carried to done ("อน�
   Start menu and desktop shortcuts, "Phai Browser 0.1.0 / Monrak Net" in the apps list with its
   uninstaller, RegisteredApplications and StartMenuInternet (http, https -> PhaiBrowserHTML), and
   opened from the Start menu shortcut: Thai Wikipedia, from %LOCALAPPDATA%\Programs\Phai Browser.
+
+## 2026-12-04, 16:10: tabs as Chrome has them (the owner: "tab page ไม่สวยว่ะ ทำให้เหมือนๆ tab ของ chrome")
+
+- Made in Studio first (phai-studio a80f7fe, 35ab551): phai-surface's `Tabs` kind, a row of tabs as
+  a web browser has them (icon, title, ×; the tab shown in the bar's colour, round top corners,
+  its foot flaring into a panel of class `bar`; thin lines between the others; a soft light under
+  the pointer; + after the last; the middle button closes), `Live::tabs`, `Form::tab_hit`;
+  phai-form maps a Phai form's `tabs` to it, with `image` as the tabs' icon. phai-app sends clicks
+  on it to `Program::tab` (phai-os a7258f6, tested).
+- browser.phf laid out as Chrome is: the tabs at the very top, the bar (back, forward, reload,
+  address, bookmark, history, Firefox) under them in the shown tab's colour, the page under that.
+  The six nav buttons and the new/close buttons are gone.
+- Seen in the real Windows window: + opened a tab, an address typed with the keyboard loaded in
+  it, a click on the first tab showed it again, the other tab lit under the pointer.
