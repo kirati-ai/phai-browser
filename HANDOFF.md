@@ -300,3 +300,28 @@ Not yet, in this order: the window not DPI-aware (Windows scales it: letters sof
 the next thing to do); bookmarks bar and import from Chrome; passwords; tab groups; translate
 (Phai AI); DevTools; a release on GitHub (make_installer, then the owner publishes) so updates have
 something to find.
+
+## 2026-12-04, 20:45: the rest of Chrome's list (the owner: "ทำต่อให้เสร็จ")
+
+All tried off screen (`--window ... --click/--rclick/--type/--key`, `PHAI_BROWSER_HOME` a scratch folder,
+`PHAI_SCALE=1.5` for HiDPI), committed in each repository:
+- sharp at 125-150 %: phai-app per-monitor DPI aware, Studio's `Scaled` painter, Servo at the
+  screen's resolution (phai-studio 009201e, phai-os ae371cb)
+- save the page as one picture (Ctrl+Shift+S) and print from the same capture: the page's drawing
+  made as tall as the page for a moment (fixed headers once); the print dialog chooses pages
+- bookmarks bar (Studio's panel class `chips`, phai-studio e87d38e), Ctrl+Shift+B, Chrome's
+  bookmarks imported from every Chrome profile (settings > นำเข้า); menu rows 30 px
+- passwords (passwords.rs): offered when a sign-in is sent, sealed with Windows' DPAPI in the
+  profile's passwords.dat, filled when the site loads; Delete all in the settings
+- tab groups (Studio's tabs: labels, colours, folding; phai-studio 1a15bed): a tab's right-button
+  menu
+- developer tools: F12 console tab (logs, run JavaScript), Servo's devtools server for Firefox's
+  DevTools in the settings (off by default)
+- our own pages' forms send themselves as links (a GET form's submit is not seen by
+  request_navigation; links are)
+- dist/PhaiBrowser-0.1.0-setup.exe made again (99 MB); the installed copy has this build.
+
+Left: translate (waits for Phai AI); a release on GitHub so updates find it (the owner's to
+publish: `gh release create v0.1.1 dist/PhaiBrowser-0.1.1-setup.exe` after the version is raised);
+tried by hand on the owner's screen: printing to a printer, moving the window between screens of
+different scales.
