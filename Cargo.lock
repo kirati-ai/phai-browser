@@ -3958,14 +3958,98 @@ dependencies = [
 ]
 
 [[package]]
+name = "phai-app"
+version = "0.1.0"
+dependencies = [
+ "phai-display",
+ "phai-icon",
+ "phai-input",
+ "phai-surface",
+ "phai-wayland",
+]
+
+[[package]]
 name = "phai-browser"
 version = "0.1.0"
 dependencies = [
  "dpi",
  "euclid",
+ "phai-app",
+ "phai-surface",
  "servo",
  "url",
 ]
+
+[[package]]
+name = "phai-crypto"
+version = "0.1.0"
+
+[[package]]
+name = "phai-display"
+version = "0.1.0"
+dependencies = [
+ "phai-crypto",
+ "phai-drm",
+ "phai-font",
+ "phai-icon",
+ "phai-input",
+ "phai-install",
+ "phai-ipc",
+ "phai-surface",
+ "phai-sys",
+ "phai-wayland",
+]
+
+[[package]]
+name = "phai-drm"
+version = "0.1.0"
+
+[[package]]
+name = "phai-font"
+version = "0.1.0"
+
+[[package]]
+name = "phai-icon"
+version = "0.2.21"
+
+[[package]]
+name = "phai-input"
+version = "0.1.0"
+
+[[package]]
+name = "phai-install"
+version = "0.1.0"
+
+[[package]]
+name = "phai-ipc"
+version = "0.1.0"
+dependencies = [
+ "phai-json",
+ "phai-sys",
+]
+
+[[package]]
+name = "phai-json"
+version = "0.1.0"
+
+[[package]]
+name = "phai-surface"
+version = "0.2.21"
+
+[[package]]
+name = "phai-sys"
+version = "0.1.0"
+
+[[package]]
+name = "phai-wayland"
+version = "0.1.0"
+dependencies = [
+ "phai-xml",
+]
+
+[[package]]
+name = "phai-xml"
+version = "0.1.0"
 
 [[package]]
 name = "phf"

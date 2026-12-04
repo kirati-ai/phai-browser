@@ -1,33 +1,87 @@
-//! `phai-browser`: Phai Browser (blueprint phai-os 2.8, บ1). This first piece proves Servo as a
-//! library inside Phai's own program: `phai-browser --picture URL OUT.ppm [WIDTH HEIGHT
-//! SECONDS]` opens the page with Servo's software rendering and writes what it drew.
-//! The shell's window (a phai-app program with a Phai Studio form) follows (HANDOFF).
+//! `phai-browser [URL]`: Phai Browser (blueprint phai-os 2.8, บ1), Phai's own window around the
+//! Servo engine. The window is a Phai Studio form (browser.phf) run by phai-app on Phai Desktop;
+//! Servo draws the page in software into its panel.
+//!
+//! On Windows too:
+//! - `phai-browser --window OUT.png URL [SECONDS] [--click X,Y]` draws the whole window, the form
+//!   and the page (after a click at X,Y in the window, if given).
+//! - `phai-browser --picture URL OUT.ppm [WIDTH HEIGHT SECONDS]` draws only the page.
 
+mod browser;
+mod browser_ui;
 mod page;
+
+use std::time::{Duration, Instant};
+
+/// The page opened when none is given.
+const HOME: &str = "https://th.wikipedia.org/";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) != Some("--picture") || args.len() < 3 {
-        eprintln!("usage: phai-browser --picture URL OUT.ppm [WIDTH HEIGHT SECONDS]");
-        std::process::exit(2);
-    }
     let num = |i: usize, d: u32| args.get(i).and_then(|v| v.parse().ok()).unwrap_or(d);
-    let (w, h, s) = (num(3, 1280), num(4, 800), num(5, 15) as u64);
-    match page::picture(&args[1], w, h, s) {
-        Ok(p) => {
-            // PPM (Netpbm P6): the smallest picture file there is, written without a library
-            let mut out = format!("P6\n{} {}\n255\n", p.width, p.height).into_bytes();
-            out.extend(p.rgba.chunks_exact(4).flat_map(|c| [c[0], c[1], c[2]]));
-            if let Err(e) = std::fs::write(&args[2], out) {
-                eprintln!("phai-browser: {}: {e}", args[2]);
-                std::process::exit(1);
+    match args.first().map(String::as_str) {
+        Some("--picture") if args.len() >= 3 => {
+            let (w, h, s) = (num(3, 1280), num(4, 800), num(5, 15) as u64);
+            match page::picture(&args[1], w, h, s) {
+                Ok(p) => {
+                    // PPM (Netpbm P6): the smallest picture file there is, written without a library
+                    let mut out = format!("P6\n{} {}\n255\n", p.width, p.height).into_bytes();
+                    out.extend(p.rgba.chunks_exact(4).flat_map(|c| [c[0], c[1], c[2]]));
+                    if let Err(e) = std::fs::write(&args[2], out) {
+                        fail(&format!("{}: {e}", args[2]));
+                    }
+                    println!("phai-browser: {} x {} from {}", p.width, p.height, args[1]);
+                }
+                Err(e) => fail(&e),
             }
-            println!("phai-browser: {} x {} from {}", p.width, p.height, args[1]);
-            std::process::exit(0);
         }
-        Err(e) => {
-            eprintln!("phai-browser: {e}");
-            std::process::exit(1);
+        Some("--window") if args.len() >= 3 => {
+            let mut b = browser::Browser::open(&args[2]);
+            // the page is laid out at the form's size: draw once so it knows it, then let Servo work
+            let _ = phai_app::picture(&mut b, None);
+            let wait = |b: &mut browser::Browser| {
+                let start = Instant::now();
+                while start.elapsed() < Duration::from_secs(num(3, 15) as u64) {
+                    phai_app::Program::tick(b);
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            };
+            wait(&mut b);
+            // `--click X,Y`: a click there in the window, as a person's, then the wait again
+            let click = args.iter().position(|a| a == "--click").and_then(|i| args.get(i + 1)).and_then(|v| v.split_once(','));
+            if let Some((x, y)) = click.and_then(|(x, y)| Some((x.parse::<i32>().ok()?, y.parse::<i32>().ok()?))) {
+                use phai_app::{Pointer, Program};
+                b.pointer(Pointer::Move(x, y));
+                b.pointer(Pointer::Down(x, y, 0x110));
+                b.pointer(Pointer::Up(x, y, 0x110));
+                wait(&mut b);
+            }
+            let c = phai_app::picture(&mut b, None);
+            if let Err(e) = phai_app::save_png(&c, std::path::Path::new(&args[1])) {
+                fail(&format!("{}: {e}", args[1]));
+            }
+            println!("phai-browser: the window, {} x {}, at {}", c.w, c.h, b.url());
+        }
+        Some(a) if a.starts_with("--") => {
+            eprintln!("usage: phai-browser [URL] | --window OUT.png URL [SECONDS] [--click X,Y] | --picture URL OUT.ppm [WIDTH HEIGHT SECONDS]");
+            std::process::exit(2);
+        }
+        given => {
+            let mut b = browser::Browser::open(given.unwrap_or(HOME));
+            #[cfg(unix)]
+            if let Err(e) = phai_app::run("เว็บ", "phai-browser", &mut b) {
+                fail(&e.to_string());
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = &mut b;
+                eprintln!("phai-browser's window runs on Phai Desktop; here: phai-browser --window OUT.png URL");
+            }
         }
     }
+}
+
+fn fail(e: &str) -> ! {
+    eprintln!("phai-browser: {e}");
+    std::process::exit(1);
 }

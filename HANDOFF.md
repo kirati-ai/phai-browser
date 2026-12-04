@@ -73,3 +73,25 @@ The owner allowed the downloads and asked for it to be carried to done ("อน�
 - Next: step 2 of "Next, in this order" above: the shell as a phai-app program (Studio form:
   toolbar, address box, tabs), painting these pixels and sending input to the WebView.
 
+
+## 2026-12-04, 14:00: the shell's window: a Studio form with Servo's page in it (step 2)
+
+- `crates/phai-browser/src/browser.phf` (Phai Studio, `platform = "phai"`): ย้อน, ไปข้างหน้า, โหลดใหม่
+  (Phai's icons back, forward (new, phai-os 2a77ecc), restart), the address box, "เปิดด้วย Firefox",
+  the panel `page`, the status line. `browser_ui.rs` is written by `phai-studio --gen src`.
+- `browser.rs`: a phai-app `Program`. Servo's pixels painted into `page`; the page follows the
+  window's size; the address box shows where the page is (unless it is being typed in); Enter
+  goes there (`page::address`: a URL, a name with a dot as https, anything else searched);
+  the title or "กำลังเปิด…" in the status line; keys go to the page when the address box does
+  not have them; the pointer (phai-app's new `Program::pointer`: moves, buttons, the wheel) goes
+  to Servo as its input events.
+- `page.rs`: `Page` keeps Servo open (load, back, forward, reload, resize, the delegate's
+  address, title and loading).
+- Evidence on Windows: `phai-browser --window shots/phai-browser-window.png https://phai-erp.monrak.net/ 20`
+  (the form and the page, 22 s), and `--click 1030,81` on "ภาษาไทย": the page turned Thai, the
+  address box shows `?lang=th`, the title in the status line is Thai (shots/phai-browser-click.png).
+  `cargo test --release -p phai-browser` (with tools/build.ps1's environment): 1 passed.
+- On Phai Desktop, `phai-browser [URL]` opens the window (phai_app::run); it needs Servo built
+  for musl first (step 4 below).
+- Next, in this order: tabs; history and bookmarks (a file in the person's home); downloads to
+  ดาวน์โหลด; Servo for Alpine (musl) on a build VM with 8 GB or more; บ2 Thai word breaks.

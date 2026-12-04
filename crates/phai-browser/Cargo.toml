@@ -11,3 +11,5 @@ servo = { path = "../../servo/components/servo" }
 url = "2"
 dpi = "0.1"
 euclid = "0.22"
+phai-app = { path = "../../../phai-os/crates/phai-app" }
+phai-surface = { path = "../../../phai-studio/crates/phai-surface" }

@@ -1,0 +1,209 @@
+//! Browser: what its controls do. Phai Studio made this file once; it is yours.
+//! The form itself is in browser_ui.rs, which Phai Studio writes from browser.phf; the page in
+//! the panel "page" is Servo's pixels (page.rs).
+
+use crate::browser_ui::{clicked, BrowserEvents, FORM};
+use crate::page::{self, Page};
+use phai_app::{Key, Pointer, Program};
+use phai_surface::{Control, Edit, Form, Live, Painter, Rect, DIM};
+
+pub struct Browser {
+    live: Live,
+    page: Option<Page>,
+    /// Why there is no page.
+    trouble: String,
+    /// The window's size, as last drawn: the page's area follows it.
+    area: Rect,
+}
+
+impl Browser {
+    /// The window, opening `url`.
+    pub fn open(url: &str) -> Browser {
+        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]) };
+        b.live.edits.insert("address".into(), Edit::new(url));
+        let r = b.page_rect();
+        match page::address(url).ok_or_else(|| format!("ที่อยู่นี้ใช้ไม่ได้: {url}")).and_then(|u| Page::open(u, r.w as u32, r.h as u32)) {
+            Ok(p) => b.page = Some(p),
+            Err(e) => b.trouble = e,
+        }
+        b.show();
+        b
+    }
+
+    fn page_rect(&self) -> Rect {
+        FORM.rect(self.area, "page").unwrap_or(self.area)
+    }
+
+    /// The page's title and address shown, as they are now.
+    fn show(&mut self) {
+        let Some(p) = &self.page else {
+            self.live.set_text("status", self.trouble.clone());
+            return;
+        };
+        let (url, title) = (p.url(), p.title());
+        let status = match (p.loading(), title.is_empty()) {
+            (true, _) => "กำลังเปิด…".to_string(),
+            (false, true) => url.clone(),
+            (false, false) => title,
+        };
+        self.live.set_text("status", status);
+        if self.live.focus.as_deref() != Some("address") {
+            let typed = self.live.edits.get("address").map(|e| e.text.clone());
+            if typed.as_deref() != Some(url.as_str()) {
+                self.live.edits.insert("address".into(), Edit::new(url));
+            }
+        }
+    }
+
+    /// Goes to what is typed in the address box.
+    fn go(&mut self) {
+        let typed = self.live.edits.get("address").map(|e| e.text.clone()).unwrap_or_default();
+        if let (Some(p), Some(u)) = (&self.page, page::address(&typed)) {
+            p.load(u);
+            self.live.focus = None;
+        }
+    }
+
+    /// (x, y) in the window, on the page: its place there, if it is on it.
+    fn on_page(&self, x: i32, y: i32) -> Option<(i32, i32)> {
+        let r = self.page_rect();
+        (x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h).then(|| (x - r.x, y - r.y))
+    }
+
+    /// The current address, for another browser.
+    pub fn url(&self) -> String {
+        self.page.as_ref().map(Page::url).unwrap_or_default()
+    }
+}
+
+impl BrowserEvents for Browser {
+    fn back(&mut self, _sender: &Control) {
+        if let Some(p) = &self.page {
+            p.back();
+        }
+    }
+
+    fn forward(&mut self, _sender: &Control) {
+        if let Some(p) = &self.page {
+            p.forward();
+        }
+    }
+
+    fn reload(&mut self, _sender: &Control) {
+        if let Some(p) = &self.page {
+            p.reload();
+        }
+    }
+
+    fn firefox(&mut self, _sender: &Control) {
+        // the same address in Firefox, Phai Desktop's second browser, for the sites Servo cannot draw yet
+        let url = self.url();
+        if !url.is_empty() {
+            match std::process::Command::new("firefox").arg(&url).spawn() {
+                Ok(_) => self.live.set_text("status", "เปิดใน Firefox แล้ว"),
+                Err(e) => self.live.set_text("status", format!("เปิด Firefox ไม่ได้: {e}")),
+            }
+        }
+    }
+}
+
+impl Program for Browser {
+    fn form(&self) -> &Form<'static> {
+        &FORM
+    }
+
+    fn live(&self) -> &Live {
+        &self.live
+    }
+
+    fn live_mut(&mut self) -> &mut Live {
+        &mut self.live
+    }
+
+    fn clicked(&mut self, c: &Control<'static>) {
+        clicked(self, c);
+    }
+
+    fn key(&mut self, k: Key) {
+        use servo::NamedKey as N;
+        if self.live.focus.as_deref() == Some("address") {
+            match k {
+                Key::Enter => self.go(),
+                Key::Escape => self.live.focus = None,
+                _ => {}
+            }
+            return;
+        }
+        let Some(p) = &self.page else { return };
+        match k {
+            Key::Char(c) => p.key(servo::Key::Character(c.to_string())),
+            Key::Enter => p.named(N::Enter),
+            Key::Backspace => p.named(N::Backspace),
+            Key::Delete => p.named(N::Delete),
+            Key::Escape => p.named(N::Escape),
+            Key::Tab => p.named(N::Tab),
+            Key::Left => p.named(N::ArrowLeft),
+            Key::Right => p.named(N::ArrowRight),
+            Key::Up => p.named(N::ArrowUp),
+            Key::Down => p.named(N::ArrowDown),
+            Key::Home => p.named(N::Home),
+            Key::End => p.named(N::End),
+        }
+    }
+
+    fn pointer(&mut self, ev: Pointer) -> bool {
+        let Some(p) = &self.page else { return false };
+        match ev {
+            Pointer::Move(x, y) => {
+                if let Some((x, y)) = self.on_page(x, y) {
+                    p.moved(x, y);
+                }
+            }
+            Pointer::Down(x, y, b) | Pointer::Up(x, y, b) => {
+                if let Some((px, py)) = self.on_page(x, y) {
+                    let down = matches!(ev, Pointer::Down(..));
+                    p.button(px, py, b, down);
+                    if down {
+                        // a click on the page takes the keyboard from the address box
+                        self.live.focus = None;
+                    }
+                    return true;
+                }
+            }
+            Pointer::Wheel(x, y, across, down) => {
+                if let Some((x, y)) = self.on_page(x, y) {
+                    p.wheel(x, y, across, down);
+                }
+            }
+        }
+        false
+    }
+
+    fn paint(&mut self, p: &mut dyn Painter, area: Rect) {
+        self.area = area;
+        let r = self.page_rect();
+        if let Some(page) = &mut self.page {
+            page.resize(r.w.max(1) as u32, r.h.max(1) as u32);
+            if let Some(pic) = &page.picture {
+                let dest = Rect::new(r.x, r.y, (pic.width as i32).min(r.w), (pic.height as i32).min(r.h));
+                p.image(&pic.rgba, pic.width as usize, pic.height as usize, dest);
+                return;
+            }
+        }
+        let words = if self.page.is_some() { "กำลังเปิด…" } else { self.trouble.as_str() };
+        p.text(words, 15.0, r.x + 24, r.y + 40, DIM, false);
+    }
+
+    fn busy(&self) -> bool {
+        self.page.as_ref().is_some_and(Page::loading)
+    }
+
+    fn tick(&mut self) -> bool {
+        let Some(p) = &mut self.page else { return false };
+        let news = p.tick();
+        if news {
+            self.show();
+        }
+        news
+    }
+}
