@@ -99,6 +99,10 @@ pub struct Browser {
     private: bool,
     /// What the window is asked to do next (full screen, close).
     orders: Vec<Order>,
+    /// The first address, kept until the window opens (its page drawn by the graphics card in it).
+    start: Option<String>,
+    /// What is asked before the window opens (more tabs; the profile picker), done once it has.
+    later: Vec<Later>,
     /// The wheel's scrolling still to give the page, as Chrome glides it (Glide).
     glide: Glide,
     /// Markdown files from the web being fetched, to be made into pages to read.
@@ -149,7 +153,7 @@ impl Browser {
 
     /// The window, opening `url`; `private`: a private window (no history kept).
     pub fn open_as(url: &str, private: bool) -> Browser {
-        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), glide: Glide::default(), markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default() };
+        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), start: None, later: Vec::new(), glide: Glide::default(), markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default() };
         b.bar_refresh();
         // the find bar hidden until Ctrl+F
         for id in FIND_BAR {
@@ -171,17 +175,38 @@ impl Browser {
             b.live.english = Some(ENGLISH);
         }
         b.live.edits.insert("address".into(), Edit::new(url));
-        let r = b.page_rect();
-        match page::address(url).ok_or_else(|| format!("ที่อยู่นี้ใช้ไม่ได้: {url}")).and_then(|u| Page::open_as(u, r.w as u32, r.h as u32, private)) {
-            Ok(p) => b.page = Some(p),
-            Err(e) => b.trouble = e,
+        // in a window the page waits for it (opened), to be drawn there by the graphics card
+        if page::WINDOWED.load(std::sync::atomic::Ordering::Relaxed) {
+            b.start = Some(url.to_string());
+        } else {
+            b.make_page(url, None);
+        }
+        b
+    }
+
+    /// The first page opened: in window `hwnd` by the graphics card, else (tests, or when the
+    /// card cannot) off screen and read back.
+    fn make_page(&mut self, url: &str, hwnd: Option<isize>) {
+        let r = self.page_rect();
+        let s = phai_app::scale();
+        let dev = |v: i32| ((v as f32) * s).round() as u32;
+        let private = self.private;
+        let made = page::address(url).ok_or_else(|| format!("ที่อยู่นี้ใช้ไม่ได้: {url}")).and_then(|u| match hwnd {
+            Some(h) => Page::open_on_window(u.clone(), h, (dev(FORM.size[0]), dev(FORM.size[1])), (dev(r.w), dev(r.h)), private).or_else(|e| {
+                eprintln!("phai-browser: drawn off screen, as {e}");
+                Page::open_as(u, dev(r.w), dev(r.h), private)
+            }),
+            None => Page::open_as(u, r.w as u32, r.h as u32, private),
+        });
+        match made {
+            Ok(p) => self.page = Some(p),
+            Err(e) => self.trouble = e,
         }
         // the page zoom chosen in the settings
-        if let (Some(p), Some(z)) = (&b.page, places::setting("zoom").and_then(|z| z.parse::<f32>().ok())) {
+        if let (Some(p), Some(z)) = (&self.page, places::setting("zoom").and_then(|z| z.parse::<f32>().ok())) {
             p.set_zoom(z);
         }
-        b.show();
-        b
+        self.show();
     }
 
     fn page_rect(&self) -> Rect {
@@ -299,11 +324,17 @@ impl Browser {
 
     /// The profile picker, as the window opens.
     pub fn show_profiles(&mut self) {
+        if self.start.is_some() {
+            return self.later.push(Later::Profiles);
+        }
         self.profiles_page();
     }
 
     /// A new tab opening `url`, shown.
     pub fn open_tab(&mut self, url: &str) {
+        if self.start.is_some() {
+            return self.later.push(Later::Tab(url.to_string()));
+        }
         if let (Some(p), Some(u)) = (&mut self.page, page::address(url)) {
             p.new_tab(u);
         }
@@ -1253,6 +1284,12 @@ impl Program for Browser {
             if self.printing.as_ref().is_none_or(|j| j.asked.is_none()) {
                 page.resize(((r.w.max(1) as f32) * s).round() as u32, ((r.h.max(1) as f32) * s).round() as u32);
             }
+            // drawn by the graphics card under the window: its place left see-through
+            if page.gpu.is_some() {
+                page.place((r.x as f32 * s).round() as i32, (r.y as f32 * s).round() as i32);
+                p.clear(r);
+                return;
+            }
             if let Some(pic) = &page.picture {
                 let (w, h) = ((pic.width as f32 / s).round() as i32, (pic.height as f32 / s).round() as i32);
                 let dest = Rect::new(r.x, r.y, w.min(r.w), h.min(r.h));
@@ -1421,12 +1458,32 @@ impl Program for Browser {
         self.page.as_ref().is_some_and(Page::loading) || self.downloads.iter().any(|d| d.going())
     }
 
+    fn opened(&mut self, window: isize) {
+        if let Some(url) = self.start.take() {
+            self.make_page(&url, Some(window));
+            for l in std::mem::take(&mut self.later) {
+                match l {
+                    Later::Tab(u) => self.open_tab(&u),
+                    Later::Profiles => self.show_profiles(),
+                }
+            }
+        }
+    }
+
+    fn present(&mut self, frame: &[u32], w: usize, h: usize) -> bool {
+        self.page.as_mut().is_some_and(|p| p.present(frame, w, h))
+    }
+
     fn tick(&mut self) -> bool {
+        let tested = self.autoscroll();
+        let printing = self.printing.is_some();
         let Some(p) = &mut self.page else { return false };
+        // to print or save a picture the frames are read back, even on the graphics card
+        p.capture = printing;
         if let Some((x, y, across, down)) = self.glide.step() {
             p.wheel(x, y, across, down);
         }
-        let mut news = p.tick();
+        let mut news = p.tick() || tested;
         news |= self.take_control();
         let Some(p) = &mut self.page else { return news };
         for u in p.take_downloads() {
@@ -1619,4 +1676,66 @@ mod glide_tests {
         let back: f32 = std::iter::from_fn(|| g.step().map(|s| s.3)).sum();
         assert_eq!(back, -30.0, "turned back: what was left of the first dropped");
     }
+}
+
+impl Browser {
+    /// PHAI_AUTOSCROLL=SECONDS: a test in the real window. After the page has had 6 seconds to
+    /// load, a wheel notch every 100 ms for SECONDS, then the frames' timing printed and the
+    /// window closed.
+    fn autoscroll(&mut self) -> bool {
+        thread_local! {
+            static STARTED: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+            static NOTCHES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        }
+        let Some(secs) = std::env::var("PHAI_AUTOSCROLL").ok().and_then(|s| s.parse::<f32>().ok()) else { return false };
+        // PHAI_SHOT=FILE.png (with PHAI_AUTOSCROLL=0): clicks first (PHAI_CLICKS="x,y x,y", the
+        // form's units), then the window as the graphics card shows it saved
+        let shot = std::env::var("PHAI_SHOT").ok();
+        let started = STARTED.with(|s| *s.get().get_or_insert_with(std::time::Instant::now));
+        STARTED.with(|s| s.set(Some(started)));
+        let t = started.elapsed().as_secs_f32() - 6.0;
+        if t < 0.0 {
+            let _ = page::TIMES.take();
+            return false;
+        }
+        let r = self.page_rect();
+        if let Some(shot) = shot {
+            let step = NOTCHES.with(|n| n.get());
+            if step == 0 {
+                for xy in std::env::var("PHAI_CLICKS").unwrap_or_default().split_whitespace() {
+                    if let Some((x, y)) = xy.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))) {
+                        phai_app::click(self, x, y);
+                    }
+                }
+                NOTCHES.with(|n| n.set(1));
+            } else if step == 1 && t > 1.5 {
+                if let Some(g) = self.page.as_ref().and_then(|p| p.gpu.as_ref()) {
+                    *g.shot.borrow_mut() = Some(shot.into());
+                }
+                NOTCHES.with(|n| n.set(2));
+            } else if step == 2 && t > 9.0 {
+                self.orders.push(Order::Close);
+                NOTCHES.with(|n| n.set(3));
+            }
+            return true;
+        }
+        if t < secs {
+            let due = (t / 0.1) as u32;
+            if NOTCHES.with(|n| n.get()) < due {
+                NOTCHES.with(|n| n.set(due));
+                phai_app::Program::pointer(self, phai_app::Pointer::Wheel(r.x + r.w / 2, r.y + r.h / 2, 0.0, 48.0));
+            }
+        } else if !self.orders.iter().any(|o| matches!(o, Order::Close)) {
+            let (frames, paint, read) = page::TIMES.take();
+            println!("phai-browser autoscroll: {frames} page frames in {secs} s ({:.0} a second), each {paint:.1} ms Servo drawing, {read:.1} ms reading back or (graphics card) laying down and presenting; drawn by the graphics card in the window: {}", frames as f32 / secs, self.page.as_ref().is_some_and(|p| p.gpu.is_some()));
+            self.orders.push(Order::Close);
+        }
+        false
+    }
+}
+
+/// What waits for the window to open (Browser::later).
+enum Later {
+    Tab(String),
+    Profiles,
 }

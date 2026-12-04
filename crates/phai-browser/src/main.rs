@@ -13,6 +13,7 @@
 mod browser;
 mod browser_ui;
 mod download;
+mod gpu;
 mod kinds;
 mod markdown;
 mod markdown_inline;
@@ -192,6 +193,7 @@ fn main() {
         }
         // a private window: nothing kept in the history
         Some("--private") => {
+            page::WINDOWED.store(true, std::sync::atomic::Ordering::Relaxed);
             let mut b = browser::Browser::open_as(args.get(1).map(String::as_str).unwrap_or(HOME), true);
             if let Err(e) = phai_app::run("เว็บ", "phai-browser", &mut b) {
                 fail(&e.to_string());
@@ -209,6 +211,8 @@ fn main() {
                 Some(u) => vec![u.to_string()],
                 None => browser::start_urls(),
             };
+            // drawn by the graphics card in the window (PHAI_SOFTWARE=1: off screen, read back)
+            page::WINDOWED.store(std::env::var_os("PHAI_SOFTWARE").is_none(), std::sync::atomic::Ordering::Relaxed);
             let mut b = browser::Browser::open(&urls[0]);
             for u in urls.iter().skip(1) {
                 b.open_tab(u);

@@ -351,3 +351,22 @@ different scales.
   Tried off screen on a test page (beam, gradient borders) and monrak.net#scale: as Chrome.
   The patch's unit test (clip.rs mask_tests) is written, not yet run (needs Servo's layout tests).
 - the wheel glides (browser.rs Glide): 100 px a notch over about 150 ms, tested.
+
+## 2026-12-04, 22:45: the page shown by the graphics card (the owner: "ของเราไม่มี buffer")
+
+- Before: Servo drew off screen, every frame read back to the processor and drawn again with the
+  whole window through GDI: about 14-18 frames a second while scrolling at 150 %.
+- Now (gpu.rs): in the window Servo draws into a texture (OffscreenRenderingContext) copied on the
+  card to its place in the window (WindowRenderingContext); phai-app's frame of the window (tabs,
+  bar, menus, find bar) lies over it as a texture, see-through where the page is (Painter::clear in
+  phai-surface, Canvas::clear and alpha-keeping `over` in phai-display), one present
+  (Program::opened/present in phai-app). A frame of the page alone draws nothing else again.
+- Measured in the real window (PHAI_AUTOSCROLL=4, a notch each 100 ms, at 200 %): th.wikipedia
+  45 frames a second, Servo drawing 2.9 ms, laying down and presenting 1.6 ms. monrak.net 19 a
+  second: Servo drawing 27-35 ms, the cost of its effects in WebRender (backdrop-filter blur on
+  every card 12-18 ms; PHAI_PREFS_OFF=... finds such costs). Kept on, so it looks as in Chrome.
+- Tried in the real window (PHAI_SHOT, PHAI_CLICKS): the ⋮ menu and the find bar over the page,
+  a whole page saved as one picture (read back from the texture). PHAI_SOFTWARE=1 draws as before.
+- Tests (`--window`, `--bench`) still draw off screen and read back.
+- Seen, not mine: Wikipedia's icons are squares in Servo (mask-image: url(), image masks are not
+  drawn; patches/servo 0001 draws only whole-box masks). Next for Servo.

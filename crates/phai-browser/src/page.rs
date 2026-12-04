@@ -250,6 +250,10 @@ pub fn address(typed: &str) -> Option<url::Url> {
     Some(u)
 }
 
+/// Set before the browser opens when a window is to show it: the first page then waits for the
+/// window (Browser::opened) to be drawn by the graphics card in it.
+pub static WINDOWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// How long the page's frames take: Servo drawing it, and its pixels read back (`--bench`).
 pub struct Times {
     pub frames: std::sync::atomic::AtomicU64,
@@ -406,7 +410,13 @@ pub fn icon16(img: &servo::Image) -> Vec<u8> {
 /// painted) and the shown tab's pixels.
 pub struct Page {
     servo: Servo,
-    rc: Rc<SoftwareRenderingContext>,
+    /// What the web views draw into: the graphics card's texture in the window (`gpu`), or an
+    /// off-screen surface read back each frame (tests, and a machine without the card's drawing).
+    rc: Rc<dyn RenderingContext>,
+    /// The window shown by the graphics card (gpu.rs), when the page is drawn there.
+    pub gpu: Option<crate::gpu::Gpu>,
+    /// Frames read back as pictures even on the graphics card (to print, to save a picture).
+    pub capture: bool,
     tabs: Vec<Tab>,
     shown: usize,
     size: (u32, u32),
@@ -427,11 +437,24 @@ impl Page {
     }
 
     /// Opens `url`; `private`: nothing kept on disk (a private window's cookies end with it).
+    /// Drawn off screen and read back: for tests (`--window`, `--bench`) and as a fallback.
     pub fn open_as(url: url::Url, width: u32, height: u32, private: bool) -> Result<Page, String> {
         let (width, height) = (width.max(1), height.max(1));
         // an off-screen surface (on Windows ANGLE draws it with the graphics card all the same:
         // PHAI_GL=1 says which), its pixels read back each frame and drawn in the window
-        let rc = Rc::new(SoftwareRenderingContext::new(PhysicalSize::new(width, height)).map_err(|e| format!("Servo's rendering: {e:?}"))?);
+        let rc: Rc<dyn RenderingContext> = Rc::new(SoftwareRenderingContext::new(PhysicalSize::new(width, height)).map_err(|e| format!("Servo's rendering: {e:?}"))?);
+        Page::open_with(url, rc, None, width, height, private)
+    }
+
+    /// Opens `url` drawn by the graphics card straight into window `hwnd` (`window` pixels),
+    /// the page `page` pixels big: no reading back (Chrome's way; gpu.rs).
+    pub fn open_on_window(url: url::Url, hwnd: isize, window: (u32, u32), page: (u32, u32), private: bool) -> Result<Page, String> {
+        let gpu = crate::gpu::Gpu::new(hwnd, window.0, window.1, page)?;
+        let rc: Rc<dyn RenderingContext> = gpu.offscreen.clone();
+        Page::open_with(url, rc, Some(gpu), page.0.max(1), page.1.max(1), private)
+    }
+
+    fn open_with(url: url::Url, rc: Rc<dyn RenderingContext>, gpu: Option<crate::gpu::Gpu>, width: u32, height: u32, private: bool) -> Result<Page, String> {
         if std::env::var_os("PHAI_GL").is_some() {
             let gl = rc.gleam_gl_api();
             eprintln!("phai-browser: drawn by {} ({})", gl.get_string(gleam::gl::RENDERER), gl.get_string(gleam::gl::VENDOR));
@@ -463,6 +486,10 @@ impl Page {
         ] {
             prefs.set_value(p, servo::PrefValue::Bool(true));
         }
+        // PHAI_PREFS_OFF=a,b: those switched off again (to find which costs what, in a test)
+        for p in std::env::var("PHAI_PREFS_OFF").unwrap_or_default().split(',').filter(|p| !p.is_empty()) {
+            prefs.set_value(p, servo::PrefValue::Bool(false));
+        }
         // cookies, logins and site storage kept in the person's profile across starts, as Chrome
         // keeps them (Servo writes them there when it shuts down: components/net resource_thread)
         let mut opts = servo::Opts::default();
@@ -479,7 +506,7 @@ impl Page {
             prefs.devtools_server_listen_address = "127.0.0.1:7000".to_string();
         }
         let servo = ServoBuilder::default().opts(opts).preferences(prefs).event_loop_waker(Box::new(Waker)).build();
-        let mut p = Page { servo, rc, tabs: Vec::new(), shown: 0, size: (width, height), picture: None, last_down: Cell::new(None), scale: 1.0, contents: None };
+        let mut p = Page { servo, rc, gpu, capture: false, tabs: Vec::new(), shown: 0, size: (width, height), picture: None, last_down: Cell::new(None), scale: 1.0, contents: None };
         // sign-ins watched for, to offer to keep (not in a private window, which keeps nothing)
         if !private {
             let ucm = Rc::new(servo::UserContentManager::new(&p.servo));
@@ -599,7 +626,15 @@ impl Page {
                 news = true;
             }
         }
-        if self.tab().heard.ready.replace(false) {
+        if self.gpu.is_some() && self.tab().heard.ready.get() && !self.capture {
+            // a new frame of the page: shown at once by the graphics card, the window's own frame
+            // laid over it as it is (nothing else drawn again)
+            self.tab().heard.ready.set(false);
+            if let Some(g) = &self.gpu {
+                let (paint, show) = g.show(|| self.tab().webview.paint());
+                TIMES.note(paint, show);
+            }
+        } else if self.tab().heard.ready.replace(false) {
             let t0 = std::time::Instant::now();
             let _ = self.rc.make_current();
             self.tab().webview.paint();
@@ -613,6 +648,24 @@ impl Page {
             TIMES.note(t1 - t0, t1.elapsed());
         }
         news
+    }
+
+    /// Where the page is in the window (device pixels), when the graphics card shows it.
+    pub fn place(&mut self, x: i32, y: i32) {
+        if let Some(g) = &mut self.gpu {
+            g.page_at = (x, y);
+        }
+    }
+
+    /// The window's frame (phai-app's) shown over the page by the graphics card: false when the
+    /// page is not drawn there (the frame is then put on the window as always).
+    pub fn present(&mut self, frame: &[u32], w: usize, h: usize) -> bool {
+        let Some(g) = &mut self.gpu else { return false };
+        g.resize_window(w as u32, h as u32);
+        g.upload(frame, w, h);
+        let g = self.gpu.as_ref().expect("just used");
+        let _ = g.show(|| self.tabs[self.shown].webview.paint());
+        true
     }
 
     /// The last place the main button went down on the page (to click again there).
