@@ -145,3 +145,13 @@ The owner allowed the downloads and asked for it to be carried to done ("อน�
   counts on the site's download counter.)
 - Not yet: a download named by Content-Disposition on an address with no file ending (Servo would
   show "Unknown content type"); a list of downloads; opening the file from the status line.
+
+## 2026-12-04, 12:30: บ2 (Thai word breaks): Servo already breaks Thai between words
+
+- Servo's line breaking is ICU4X's `LineSegmenter::new_auto` (components/layout/flow/inline/
+  line_breaker.rs, icu_segmenter 2.1.2), which carries a Thai model. A paragraph without spaces
+  at 260 px (`--picture` of a data: page, shots/thai-breaks.png) broke as
+  ภาษาไทยเขียนติดกันโดยไม่ | เว้นวรรคระหว่างคำ โปรแกรมจึง | ต้องรู้ว่าคำแต่ละคำเริ่มและจบตรง | ไหนเพื่อตัดบรรทัดให้ถูกต้อง | สวยงามอ่านง่าย:
+  every break between words ("ตรง|ไหน" is two dictionary words). So บ2 is no change to Servo
+  for now; what is left is comparing it with phai-font's breaks on a long Thai text, and offering
+  Servo phai-font's dictionary only where they differ for the worse.
