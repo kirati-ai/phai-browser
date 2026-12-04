@@ -271,3 +271,32 @@ studio ก็ต้องทำได้เหมือนๆ กัน"):
   the project's, and Servo is built all over again (it cost 20 minutes once today).
 - Not yet: the download words, Thai dates and the places pages' own words in English; the
   installer made again; tried by hand: the menu, the pointer's shapes, the shortcuts, ☆, language.
+
+## 2026-12-04, 20:30: as Chrome, item by item (the owner: "ทำทุกอย่างเหมือนที่มันกับฉัน")
+
+Read docs/design.md first (the owner's rules: small letters, compact, Chrome the model). Done and
+tried (off screen with `--window OUT.png URL SECONDS --click X,Y --type WORDS --key KEY`, run with
+`PHAI_BROWSER_HOME=<a scratch folder>` so the owner's profile is not touched):
+- logins kept (Servo `config_dir` = profile/; private and guest keep nothing)
+- a page's `<select>` as a menu where it is, one click (Servo closes it as the select takes the focus:
+  page.rs clicks again, `reopen`); right-click menu in Thai; alert/confirm/prompt as Studio's Dialog
+  (closing with one open no longer hangs: `control` is dropped before Servo); file upload through
+  Windows' Open dialog; target=_blank and window.open as new tabs; sites' icons on the tabs
+- Enter in the address box; Ctrl+C/X/V in text boxes (Windows' clipboard) and in the page
+- find in page (Ctrl+F, F3, Enter; yellow and orange marks, "2/4"); print (Ctrl+P: the page
+  scrolled and captured, cut into A4, Windows' Print dialog: Microsoft Print to PDF makes a PDF)
+- settings in a tab (page-settings.html; its links and forms come back as `?key=value`, taken in
+  page.rs request_navigation); profiles and "Who's using Phai Browser?" (profiles/<name>, the first
+  in the old folder; `--profile NAME`, picker on start-up when there are two or more)
+- delete browsing data (asks; history, cookies, site data); updates looked for quietly (GitHub
+  Releases of kirati-ai/phai-browser through phai-update's core; ⋮ lit, "อัปเดต" first in it)
+- the installed copy in %LOCALAPPDATA%\Programs\Phai Browser has this build (the exe copied over).
+
+Studio and phai-os gained: Dialog, float controls over the program's drawing, menus that stay open
+for small buttons, tab pictures, edge(), smaller words, two languages (text_en/label_en),
+clipboard, file picker, printing, Ctrl/F keys, cursors, themes.
+
+Not yet, in this order: the window not DPI-aware (Windows scales it: letters soft at 125-150 %:
+the next thing to do); bookmarks bar and import from Chrome; passwords; tab groups; translate
+(Phai AI); DevTools; a release on GitHub (make_installer, then the owner publishes) so updates have
+something to find.
