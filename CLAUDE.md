@@ -9,6 +9,8 @@ answer in Thai), the standing rules, the garden.
 - Servo is a dependency, never copied into Phai's own code (MPL 2.0 stays in its files). Its source
   is in `servo/` (a shallow clone, ignored by git), downloaded on 2026-12-04 at the owner's word
   ("อนุญาติ โหลดเลย และจัดการต่อให้จบ").
+- Changes to Servo itself are made in `servo/` and kept as patches in `patches/servo/` (with a line
+  in its README), since `servo/` is not in git; they are to be offered back to Servo.
 - บ1 done when: a Phai shell on Servo (window, tabs, address bar, bookmarks, downloads, all Thai,
   compact and clean as Chrome is, light by default, themes to choose); it opens Phai ERP and the guide; at least half of the
   list of Thai sites (`docs/sites.md`) open.

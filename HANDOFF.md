@@ -340,3 +340,14 @@ different scales.
   the person chooses. Tried off screen: .webp offered and taken back, the registry back as it was.
 - dist/PhaiBrowser-0.1.0-setup.exe made again with the boxes; the wizard with eleven boxes is
   not yet seen on screen.
+
+## 2026-12-04, 21:50: monrak.net as Chrome shows it; the wheel glides
+
+- Servo's switched-off features that sites take for granted turned on (page.rs): IntersectionObserver
+  (monrak.net's story showed nothing: its cards fade in with it), FontFace, IndexedDB, execCommand,
+  WebGL2, OffscreenCanvas, newer CSS. Not notifications, the clipboard, WebGPU.
+- CSS `mask` drawn as clips in Servo (patches/servo/0001-mask-as-clips.patch, see its README): the
+  gradient borders (monrak.net's "light running round the card") were wedges filling the card.
+  Tried off screen on a test page (beam, gradient borders) and monrak.net#scale: as Chrome.
+  The patch's unit test (clip.rs mask_tests) is written, not yet run (needs Servo's layout tests).
+- the wheel glides (browser.rs Glide): 100 px a notch over about 150 ms, tested.
