@@ -13,6 +13,8 @@
 mod browser;
 mod browser_ui;
 mod download;
+mod markdown;
+mod markdown_inline;
 mod page;
 mod passwords;
 mod places;

@@ -76,6 +76,15 @@ pub struct Download {
 
 impl Download {
     /// Starts fetching `url` into `dir`.
+    /// The file when it is here, or why it is not; None while it comes.
+    pub fn done(&self) -> Option<Result<PathBuf, String>> {
+        match &*self.state.lock().unwrap_or_else(|e| e.into_inner()) {
+            State::Done(f) => Some(Ok(f.clone())),
+            State::Failed(e) => Some(Err(e.clone())),
+            _ => None,
+        }
+    }
+
     pub fn start(url: url::Url, dir: PathBuf) -> Download {
         let _ = std::fs::create_dir_all(&dir);
         let name = name_for(&url, &dir);

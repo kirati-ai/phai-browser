@@ -99,6 +99,8 @@ pub struct Browser {
     private: bool,
     /// What the window is asked to do next (full screen, close).
     orders: Vec<Order>,
+    /// Markdown files from the web being fetched, to be made into pages to read.
+    markdown: Vec<(url::Url, crate::download::Download)>,
     /// A short word for the person (a bookmark kept), shown in the corner until then.
     note: Option<(String, std::time::Instant)>,
     /// A newer Phai Browser, looked for quietly as it starts (a thread of its own), as Chrome does.
@@ -145,7 +147,7 @@ impl Browser {
 
     /// The window, opening `url`; `private`: a private window (no history kept).
     pub fn open_as(url: &str, private: bool) -> Browser {
-        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default() };
+        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default() };
         b.bar_refresh();
         // the find bar hidden until Ctrl+F
         for id in FIND_BAR {
@@ -242,7 +244,8 @@ impl Browser {
             let _ = places::add(&places::folder().join("history.txt"), &p.url(), &p.title());
         }
         // the address as Chrome shows it: without "https://" and "www."
-        let url = page::readable(&p.url());
+        // a page made from a Markdown file shows the file's address
+        let url = page::readable(&page::source_of(&p.url()).unwrap_or_else(|| p.url()));
         let url = url.strip_prefix("https://").map(str::to_string).unwrap_or(url);
         let url = url.strip_prefix("www.").map(str::to_string).unwrap_or(url);
         // a blank page: the address box empty, its hint showing
@@ -271,9 +274,16 @@ impl Browser {
     /// Goes to what is typed in the address box.
     fn go(&mut self) {
         let typed = self.live.edits.get("address").map(|e| e.text.clone()).unwrap_or_default();
-        if let (Some(p), Some(u)) = (&self.page, page::address(&typed)) {
-            p.load(u);
-            self.live.focus = None;
+        match (&self.page, page::address(&typed)) {
+            (Some(p), Some(u)) => {
+                p.load(u);
+                self.live.focus = None;
+            }
+            // words, and no search engine chosen: said so, nothing asked of anyone
+            (Some(_), None) if !typed.trim().is_empty() => {
+                self.say(self.w("ยังไม่ได้เลือกเครื่องมือค้นหา: เลือกได้ใน ⋮ > การตั้งค่า หรือพิมพ์ที่อยู่เว็บ", "No search engine chosen: choose one in ⋮ > Settings, or type a web address"));
+            }
+            _ => {}
         }
     }
 
@@ -511,7 +521,7 @@ impl Browser {
             "theme" => self.live.theme.name.to_string(),
             "lang" => if self.live.english.is_some() { "en".into() } else { "th".into() },
             "start" => places::setting("start").unwrap_or_else(|| "blank".into()),
-            "search" => places::setting("search").unwrap_or_else(|| "duckduckgo".into()),
+            "search" => places::setting("search").unwrap_or_else(|| "none".into()),
             "zoom" => places::setting("zoom").unwrap_or_else(|| "1".into()),
             k => places::setting(k).unwrap_or_default(),
         };
@@ -1450,6 +1460,35 @@ impl Program for Browser {
                 }
             }
         }
+        // Markdown files a link went to: a file here shown at once, one on the web fetched first
+        let mds = self.page.as_ref().map(Page::take_markdown).unwrap_or_default();
+        for u in mds {
+            if u.scheme() == "file" {
+                if let Some(p) = &self.page {
+                    p.load(u);
+                }
+            } else {
+                let d = crate::download::Download::start(u.clone(), places::folder().join("md-cache"));
+                self.markdown.push((u, d));
+            }
+            news = true;
+        }
+        let mut still = Vec::new();
+        for (u, d) in std::mem::take(&mut self.markdown) {
+            match d.done() {
+                Some(Ok(file)) => {
+                    let text = std::fs::read(&file).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+                    if let (Some(p), Some(made)) = (&self.page, page::markdown_page(&text, &u)) {
+                        p.load(made);
+                    }
+                    let _ = std::fs::remove_file(file);
+                    news = true;
+                }
+                Some(Err(e)) => self.say(&format!("{}: {e}", self.w("เปิดไฟล์ไม่ได้", "Cannot open the file"))),
+                None => still.push((u, d)),
+            }
+        }
+        self.markdown = still;
         // choices made on the settings or profiles page
         let asks = self.page.as_ref().map(Page::take_asks).unwrap_or_default();
         for (k, v) in asks {

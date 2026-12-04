@@ -36,6 +36,8 @@ struct Heard {
     downloads: RefCell<Vec<url::Url>>,
     /// Choices made on Phai Browser's own pages (settings, profiles): their `?key=value`.
     asks: RefCell<Vec<(String, String)>>,
+    /// Markdown files a link went to: made into pages to read by the browser.
+    markdown: RefCell<Vec<url::Url>>,
     /// Sign-ins the page sent (passwords.rs), to offer to keep.
     logins: RefCell<Vec<crate::passwords::Login>>,
     /// The page finished loading (a kept sign-in may be filled in).
@@ -83,6 +85,13 @@ impl WebViewDelegate for Heard {
     fn request_navigation(&self, _: WebView, request: servo::NavigationRequest) {
         if std::env::var_os("PHAI_BROWSER_DEBUG").is_some() {
             eprintln!("phai-browser: navigation to {}", request.url);
+        }
+        // a Markdown file: made into a page to read (the browser fetches one from the web first)
+        if is_markdown(&request.url) {
+            self.markdown.borrow_mut().push(request.url.clone());
+            self.changed.set(true);
+            request.deny();
+            return;
         }
         // a choice on Phai Browser's own settings or profiles page: taken, not loaded
         let own = request.url.scheme() == "file" && ["/page-settings.html", "/page-profiles.html", "/page-console.html"].iter().any(|p| request.url.path().ends_with(p));
@@ -216,6 +225,10 @@ pub fn address(typed: &str) -> Option<url::Url> {
     if t.is_empty() {
         return None;
     }
+    // a path on this computer (D:\docs\README.md): its file
+    if (t.len() > 2 && t.as_bytes()[1] == b':' && (t.as_bytes()[2] == b'\\' || t.as_bytes()[2] == b'/')) || t.starts_with("\\\\") {
+        return url::Url::from_file_path(t).ok();
+    }
     if let Ok(u) = url::Url::parse(t) {
         if u.has_host() || matches!(u.scheme(), "file" | "about" | "data") {
             return Some(u);
@@ -224,15 +237,61 @@ pub fn address(typed: &str) -> Option<url::Url> {
     if !t.contains(' ') && t.contains('.') {
         return url::Url::parse(&format!("https://{t}")).ok();
     }
-    // words, not an address: asked of the search engine chosen in the settings
+    // words, not an address: asked of the search engine chosen in the settings; none chosen
+    // (as it starts: the owner, "set default search เป็น nothing"): not asked of anyone
     let (base, key) = match crate::places::setting("search").as_deref() {
         Some("google") => ("https://www.google.com/search", "q"),
         Some("bing") => ("https://www.bing.com/search", "q"),
-        _ => ("https://duckduckgo.com/html/", "q"),
+        Some("duckduckgo") => ("https://duckduckgo.com/html/", "q"),
+        _ => return None,
     };
     let mut u = url::Url::parse(base).ok()?;
     u.query_pairs_mut().append_pair(key, t);
     Some(u)
+}
+
+/// Whether `u` is a Markdown file (`.md`, `.markdown`).
+pub fn is_markdown(u: &url::Url) -> bool {
+    let p = u.path().to_ascii_lowercase();
+    matches!(u.scheme(), "file" | "http" | "https") && (p.ends_with(".md") || p.ends_with(".markdown"))
+}
+
+/// The pages made from Markdown files: each page's address, and the file's (shown in the address
+/// box, kept in the history).
+static MADE: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// The Markdown file a page was made from, if it was.
+pub fn source_of(url: &str) -> Option<String> {
+    MADE.lock().ok()?.iter().find(|(made, _)| made == url).map(|(_, src)| src.clone())
+}
+
+/// Markdown `text` from `source` made into a page to read: its address.
+pub fn markdown_page(text: &str, source: &url::Url) -> Option<url::Url> {
+    let name = source.path_segments().and_then(|mut s| s.next_back()).unwrap_or("README.md").to_string();
+    let html = crate::markdown::page(text, source.as_str(), &readable(&name));
+    // a name of its own for each source, so two files are two pages
+    let mut h: u64 = 1469598103934665603;
+    for b in source.as_str().bytes() {
+        h = (h ^ b as u64).wrapping_mul(1099511628211);
+    }
+    let made = crate::places::write_page(&format!("md-{h:016x}"), &html).ok()?;
+    if let Ok(mut m) = MADE.lock() {
+        m.retain(|(p, _)| p != made.as_str());
+        m.push((made.to_string(), source.to_string()));
+    }
+    Some(made)
+}
+
+/// The page to load for `u`: a Markdown file on this computer made into a page to read; else `u`.
+pub fn to_show(u: url::Url) -> url::Url {
+    if is_markdown(&u) && u.scheme() == "file" {
+        if let Some(text) = u.to_file_path().ok().and_then(|p| std::fs::read(p).ok()) {
+            if let Some(made) = markdown_page(&String::from_utf8_lossy(&text), &u) {
+                return made;
+            }
+        }
+    }
+    u
 }
 
 /// An address as a person reads it: escaped letters beyond ASCII (Thai, %E0%B8%AB...) shown as
@@ -382,6 +441,7 @@ impl Page {
 
     /// A new tab opening `url`, shown.
     pub fn new_tab(&mut self, url: url::Url) {
+        let url = to_show(url);
         let heard = Rc::new(Heard { url: RefCell::new(url.to_string()), loading: Cell::new(true), ..Heard::default() });
         let mut b = WebViewBuilder::new(&self.servo, self.rc.clone()).url(url).delegate(heard.clone()).hidpi_scale_factor(euclid::Scale::new(self.scale));
         if let Some(ucm) = &self.contents {
@@ -536,7 +596,7 @@ impl Page {
     }
 
     pub fn load(&self, url: url::Url) {
-        self.tab().webview.load(url);
+        self.tab().webview.load(to_show(url));
     }
     pub fn back(&self) {
         if self.tab().webview.can_go_back() {
@@ -629,6 +689,11 @@ impl Page {
                 Err(e) => format!("error: {e:?}"),
             })
         });
+    }
+
+    /// Markdown files links went to since last asked.
+    pub fn take_markdown(&self) -> Vec<url::Url> {
+        self.tabs.iter().flat_map(|t| t.heard.markdown.borrow_mut().drain(..).collect::<Vec<_>>()).collect()
     }
 
     /// Sign-ins the pages sent since last asked.

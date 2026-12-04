@@ -94,7 +94,7 @@ pub fn settings_page(en: bool, get: &dyn Fn(&str) -> String, version: &str) -> S
     let theme = choice("theme", &get("theme"), &[("light", "สว่าง", "Light"), ("dark", "มืด", "Dark"), ("phai", "มรกต", "Phai")]);
     let lang = choice("lang", &get("lang"), &[("th", "ไทย", "ไทย"), ("en", "English", "English")]);
     let start = choice("start", &get("start"), &[("blank", "หน้าว่าง", "A blank page"), ("restore", "หน้าที่เปิดค้างไว้", "Where I left off"), ("home", "หน้าที่ตั้งไว้", "A page I choose")]);
-    let search = choice("search", &get("search"), &[("duckduckgo", "DuckDuckGo", "DuckDuckGo"), ("google", "Google", "Google"), ("bing", "Bing", "Bing")]);
+    let search = choice("search", &get("search"), &[("none", "ไม่ใช้", "None"), ("duckduckgo", "DuckDuckGo", "DuckDuckGo"), ("google", "Google", "Google"), ("bing", "Bing", "Bing")]);
     let zoom = choice("zoom", &get("zoom"), &[("0.9", "90%", "90%"), ("1", "100%", "100%"), ("1.1", "110%", "110%"), ("1.25", "125%", "125%")]);
     let picker = choice("picker", &global_setting("picker").unwrap_or_else(|| "1".into()), &[("1", "แสดง", "Show"), ("0", "ไม่แสดง", "Don't show")]);
     let field = |key: &str, now: &str, ok: &str| format!("<form action=\"page-settings.html\" onsubmit=\"location.href=this.getAttribute('action')+'?'+Array.prototype.map.call(this.querySelectorAll('input[name]'),function(i){{return encodeURIComponent(i.name)+'='+encodeURIComponent(i.value)}}).join('&');return false\"><input name=\"{key}\" value=\"{}\"><button>{}</button></form>", escape(now), escape(ok));
