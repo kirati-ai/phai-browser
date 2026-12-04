@@ -72,6 +72,7 @@ pub fn menu_main_for(english: bool) -> Vec<phai_surface::MenuItem> {
         MenuItem::new("", if english { "Theme" } else { "ธีม" }).icon("").parts(&[("theme_light", if english { "Light" } else { "สว่าง" }), ("theme_dark", if english { "Dark" } else { "มืด" }), ("theme_phai", if english { "Phai" } else { "มรกต" })]),
         MenuItem::new("", if english { "Language" } else { "ภาษา" }).icon("lang-th").parts(&[("lang_th", "ไทย"), ("lang_en", "English")]),
         MenuItem::line(),
+        MenuItem::new("devtools", if english { "Developer tools" } else { "เครื่องมือนักพัฒนา" }).icon("edit").keys("F12"),
         MenuItem::new("settings", if english { "Settings" } else { "การตั้งค่า" }).icon("settings").keys(""),
         MenuItem::new("profiles", if english { "Profiles" } else { "โปรไฟล์" }).icon("user").keys(""),
         MenuItem::new("about", if english { "About Phai Browser" } else { "เกี่ยวกับ Phai Browser" }).icon("help").keys(""),

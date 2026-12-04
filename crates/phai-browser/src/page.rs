@@ -40,6 +40,8 @@ struct Heard {
     logins: RefCell<Vec<crate::passwords::Login>>,
     /// The page finished loading (a kept sign-in may be filled in).
     loaded: Cell<bool>,
+    /// What the page wrote to its console (the last 500), for the console tab (F12).
+    logs: RefCell<Vec<String>>,
     /// The tab reached a file: it goes back to the page before.
     step_back: Cell<bool>,
     /// The pointer's shape the page wants (a link: the hand), as CSS's `cursor`.
@@ -79,8 +81,11 @@ impl WebViewDelegate for Heard {
         self.changed.set(true);
     }
     fn request_navigation(&self, _: WebView, request: servo::NavigationRequest) {
+        if std::env::var_os("PHAI_BROWSER_DEBUG").is_some() {
+            eprintln!("phai-browser: navigation to {}", request.url);
+        }
         // a choice on Phai Browser's own settings or profiles page: taken, not loaded
-        let own = request.url.scheme() == "file" && (request.url.path().ends_with("/page-settings.html") || request.url.path().ends_with("/page-profiles.html"));
+        let own = request.url.scheme() == "file" && ["/page-settings.html", "/page-profiles.html", "/page-console.html"].iter().any(|p| request.url.path().ends_with(p));
         if own && request.url.query().is_some_and(|q| !q.is_empty()) {
             self.asks.borrow_mut().extend(request.url.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())));
             self.changed.set(true);
@@ -129,7 +134,14 @@ impl WebViewDelegate for Heard {
         *self.status.borrow_mut() = status;
         self.changed.set(true);
     }
-    fn show_console_message(&self, _: WebView, _level: servo::ConsoleLogLevel, message: String) {
+    fn show_console_message(&self, _: WebView, level: servo::ConsoleLogLevel, message: String) {
+        if !message.starts_with(crate::passwords::MARK) {
+            let mut logs = self.logs.borrow_mut();
+            logs.push(format!("{level:?}\t{message}"));
+            if logs.len() > 500 {
+                logs.remove(0);
+            }
+        }
         if let Some(l) = crate::passwords::from_message(&message) {
             let mut v = self.logins.borrow_mut();
             if !v.contains(&l) {
@@ -346,6 +358,11 @@ impl Page {
             let dir = crate::places::folder().join("profile");
             let _ = std::fs::create_dir_all(&dir);
             opts.config_dir = Some(dir);
+        }
+        // the devtools server, when the settings turn it on (Firefox's DevTools connect to it)
+        if crate::places::setting("devtools").as_deref() == Some("1") {
+            prefs.devtools_server_enabled = true;
+            prefs.devtools_server_listen_address = "127.0.0.1:7000".to_string();
         }
         let servo = ServoBuilder::default().opts(opts).preferences(prefs).event_loop_waker(Box::new(Waker)).build();
         let mut p = Page { servo, rc, tabs: Vec::new(), shown: 0, size: (width, height), picture: None, last_down: Cell::new(None), scale: 1.0, contents: None };
@@ -580,6 +597,38 @@ impl Page {
     /// The choices made on Phai Browser's own pages since last asked.
     pub fn take_asks(&self) -> Vec<(String, String)> {
         self.tabs.iter().flat_map(|t| t.heard.asks.borrow_mut().drain(..).collect::<Vec<_>>()).collect()
+    }
+
+    /// Which tab is shown.
+    pub fn shown(&self) -> usize {
+        self.shown
+    }
+
+    /// What tab `i`'s page wrote to its console (level, tab, words), oldest first.
+    pub fn logs(&self, i: usize) -> Vec<String> {
+        self.tabs.get(i).map(|t| t.heard.logs.borrow().clone()).unwrap_or_default()
+    }
+
+    /// Tab `i`'s address and title.
+    pub fn tab_url_title(&self, i: usize) -> (String, String) {
+        self.tabs.get(i).map(|t| (t.heard.url.borrow().clone(), t.heard.title.borrow().clone())).unwrap_or_default()
+    }
+
+    /// Runs `script` in tab `i`'s page; `done` gets its value as words, or the error.
+    pub fn eval_tab(&self, i: usize, script: &str, done: impl FnOnce(String) + 'static) {
+        let Some(t) = self.tabs.get(i) else { return };
+        t.webview.evaluate_javascript(script, move |r| {
+            // as a console shows it: words in quotes, as they are (Thai and all)
+            done(match r {
+                Ok(servo::JSValue::String(s)) => format!("\"{s}\""),
+                Ok(servo::JSValue::Number(n)) => n.to_string(),
+                Ok(servo::JSValue::Boolean(b)) => b.to_string(),
+                Ok(servo::JSValue::Undefined) => "undefined".to_string(),
+                Ok(servo::JSValue::Null) => "null".to_string(),
+                Ok(v) => format!("{v:?}"),
+                Err(e) => format!("error: {e:?}"),
+            })
+        });
     }
 
     /// Sign-ins the pages sent since last asked.

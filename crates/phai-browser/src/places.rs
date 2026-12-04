@@ -97,7 +97,7 @@ pub fn settings_page(en: bool, get: &dyn Fn(&str) -> String, version: &str) -> S
     let search = choice("search", &get("search"), &[("duckduckgo", "DuckDuckGo", "DuckDuckGo"), ("google", "Google", "Google"), ("bing", "Bing", "Bing")]);
     let zoom = choice("zoom", &get("zoom"), &[("0.9", "90%", "90%"), ("1", "100%", "100%"), ("1.1", "110%", "110%"), ("1.25", "125%", "125%")]);
     let picker = choice("picker", &global_setting("picker").unwrap_or_else(|| "1".into()), &[("1", "แสดง", "Show"), ("0", "ไม่แสดง", "Don't show")]);
-    let field = |key: &str, now: &str, ok: &str| format!("<form action=\"page-settings.html\"><input name=\"{key}\" value=\"{}\"><button>{}</button></form>", escape(now), escape(ok));
+    let field = |key: &str, now: &str, ok: &str| format!("<form action=\"page-settings.html\" onsubmit=\"location.href=this.getAttribute('action')+'?'+Array.prototype.map.call(this.querySelectorAll('input[name]'),function(i){{return encodeURIComponent(i.name)+'='+encodeURIComponent(i.value)}}).join('&');return false\"><input name=\"{key}\" value=\"{}\"><button>{}</button></form>", escape(now), escape(ok));
     let save = w("บันทึก", "Save");
     let body = [
         format!("<h2>{}</h2>", escape(&w("หน้าตา", "Appearance"))),
@@ -119,6 +119,8 @@ pub fn settings_page(en: bool, get: &dyn Fn(&str) -> String, version: &str) -> S
         ),
         row(w("โปรไฟล์นี้", "This profile"), format!("<b>{}</b> <a href=\"page-settings.html?do=profiles\">{}</a>", escape(&profile_name(&profile())), escape(&w("โปรไฟล์ทั้งหมด", "All profiles")))),
         row(w("หน้าเลือกโปรไฟล์ตอนเปิด", "Profile picker on start-up"), picker),
+        format!("<h2>{}</h2>", escape(&w("สำหรับนักพัฒนา", "For developers"))),
+        row(w("เซิร์ฟเวอร์ devtools (127.0.0.1:7000, ใช้กับ DevTools ของ Firefox; มีผลเมื่อเปิดโปรแกรมใหม่)", "Devtools server (127.0.0.1:7000, for Firefox's DevTools; from the next start)"), choice("devtools", &get("devtools"), &[("1", "เปิด", "On"), ("0", "ปิด", "Off")])),
         format!("<h2>{}</h2>", escape(&w("ความเป็นส่วนตัว", "Privacy"))),
         row(w("ประวัติ, cookie และข้อมูลเว็บ", "History, cookies and site data"), format!("<a href=\"page-settings.html?do=clear\">{}</a>", escape(&w("ล้างข้อมูลการท่องเว็บ…", "Delete browsing data…")))),
         format!("<h2>{}</h2>", escape(&w("เกี่ยวกับ Phai Browser", "About Phai Browser"))),
@@ -154,7 +156,7 @@ pub fn profiles_page(en: bool) -> String {
     format!(
         "<!doctype html><html lang=\"th\"><head><meta charset=\"utf-8\"><title>{t}</title><style>{STYLE}{PROFILES_STYLE}</style></head><body>\
 <h1 class=\"big\">{t}</h1><p class=\"sub\">{sub}</p><div class=\"ps\">{cards}\
-<form class=\"p add\" action=\"page-profiles.html\"><span class=\"av\">+</span><input name=\"add\" placeholder=\"{addh}\"><button>{add}</button></form></div>\
+<form class=\"p add\" action=\"page-profiles.html\" onsubmit=\"location.href=this.getAttribute('action')+'?'+Array.prototype.map.call(this.querySelectorAll('input[name]'),function(i){{return encodeURIComponent(i.name)+'='+encodeURIComponent(i.value)}}).join('&');return false\"><span class=\"av\">+</span><input name=\"add\" placeholder=\"{addh}\"><button>{add}</button></form></div>\
 <p class=\"foot\"><a href=\"page-profiles.html?guest=1\">{guest}</a> · <a href=\"page-profiles.html?picker={pk}\">{pkw}</a></p></body></html>\n",
         t = escape(&w("ใครกำลังใช้ Phai Browser", "Who's using Phai Browser?")),
         sub = escape(&w("แต่ละโปรไฟล์มีบุ๊กมาร์ก ประวัติ การล็อกอิน และการตั้งค่าแยกกัน แยกงานกับเรื่องส่วนตัว หรือแบ่งให้คนในบ้าน", "Each profile keeps its own bookmarks, history, sign-ins and settings: for work and home, or for each person.")),

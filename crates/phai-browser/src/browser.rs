@@ -116,6 +116,10 @@ pub struct Browser {
     group_of: Vec<Option<usize>>,
     /// What was typed in the last dialog's line (a group's name).
     typed: String,
+    /// The console tab (F12): the tab it looks at, and what was run there and came back.
+    inspect: Option<usize>,
+    console_out: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    console_news: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
 /// The whole page captured for printing, a screen at a time.
@@ -141,7 +145,7 @@ impl Browser {
 
     /// The window, opening `url`; `private`: a private window (no history kept).
     pub fn open_as(url: &str, private: bool) -> Browser {
-        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, groups: Vec::new(), group_of: Vec::new(), typed: String::new() };
+        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default() };
         b.bar_refresh();
         // the find bar hidden until Ctrl+F
         for id in FIND_BAR {
@@ -568,6 +572,27 @@ impl Browser {
                     }
                 }
             }
+            // the console tab: run a line in the page it looks at, read again, clear
+            "js" => {
+                if let (Some(i), Some(p)) = (self.inspect, &self.page) {
+                    let out = self.console_out.clone();
+                    let news = self.console_news.clone();
+                    out.borrow_mut().push(format!("> {v}"));
+                    p.eval_tab(i, v, move |w| {
+                        out.borrow_mut().push(w);
+                        news.set(true);
+                    });
+                }
+                return self.console_refresh();
+            }
+            "do" if v == "refresh" => return self.console_refresh(),
+            "do" if v == "clear" => {
+                self.console_out.borrow_mut().clear();
+                return self.console_refresh();
+            }
+            "devtools" => {
+                let _ = places::set_setting("devtools", if v == "1" { "1" } else { "0" });
+            }
             "picker" => {
                 let _ = set_global("picker", if v == "0" { "0" } else { "1" });
             }
@@ -654,6 +679,58 @@ impl Browser {
         let Some(p) = &self.page else { return };
         let found = self.found.clone();
         p.eval(&format!("{FIND_JS}({}, {step})", js_string(&q)), move |w| *found.borrow_mut() = Some(w));
+    }
+
+    /// The console page: the looked-at tab's console messages, what was run and its answers, and
+    /// a line to run JavaScript in that page (its form comes back as `?js=`).
+    fn console_html(&self) -> String {
+        let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+        let (i, p) = match (self.inspect, &self.page) {
+            (Some(i), Some(p)) => (i, p),
+            _ => return String::new(),
+        };
+        let (url, title) = p.tab_url_title(i);
+        let mut rows = String::new();
+        for l in p.logs(i) {
+            let (level, words) = l.split_once('\t').unwrap_or(("Log", &l));
+            let class = match level {
+                "Error" => "e",
+                "Warn" => "w",
+                _ => "",
+            };
+            rows.push_str(&format!("<div class=\"m {class}\"><b>{}</b> {}</div>", esc(level), esc(words)));
+        }
+        for o in self.console_out.borrow().iter() {
+            rows.push_str(&format!("<div class=\"m r\">{}</div>", esc(o)));
+        }
+        let devtools_on = places::setting("devtools").as_deref() == Some("1");
+        let server = if devtools_on {
+            self.w("เซิร์ฟเวอร์ devtools เปิดอยู่ที่ 127.0.0.1:7000: ใน Firefox เปิด about:debugging แล้วเชื่อมต่อ localhost:7000 เพื่อตรวจ DOM, CSS และเครือข่าย", "The devtools server is on at 127.0.0.1:7000: in Firefox open about:debugging and connect to localhost:7000 to inspect the DOM, CSS and network")
+        } else {
+            self.w("ตรวจ DOM/CSS แบบเต็ม: เปิดเซิร์ฟเวอร์ devtools ในการตั้งค่า แล้วเปิดโปรแกรมใหม่", "To inspect the DOM and CSS in full: turn on the devtools server in the settings and start again")
+        };
+        format!(
+            "<!doctype html><html><head><meta charset=\"utf-8\"><title>Console: {t}</title><style>body{{font:12px Consolas,monospace;margin:0;background:#fff;color:#1f2924}}\
+.top{{position:sticky;top:0;background:#f1f3f2;padding:8px 12px;border-bottom:1px solid #dde3e0;font:12px sans-serif}}.m{{padding:3px 12px;border-bottom:1px solid #f0f2f1;white-space:pre-wrap;word-break:break-all}}\
+.e{{background:#fdecea;color:#a3221a}}.w{{background:#fff8e1;color:#7a5900}}.r{{color:#056e4d}}form{{display:flex;padding:6px 12px;border-top:1px solid #dde3e0}}\
+input{{flex:1;font:12px Consolas,monospace;border:1px solid #cfd8d3;border-radius:4px;padding:4px}}a{{color:#056e4d}}</style></head><body>\
+<div class=\"top\"><b>Console</b> · {u} · <a href=\"page-console.html?do=refresh\">{rf}</a> · <a href=\"page-console.html?do=clear\">{cl}</a><br><small>{server}</small></div>{rows}\
+<form action=\"page-console.html\" onsubmit=\"location.href=this.getAttribute('action')+'?'+Array.prototype.map.call(this.querySelectorAll('input[name]'),function(i){{return encodeURIComponent(i.name)+'='+encodeURIComponent(i.value)}}).join('&');return false\"><input name=\"js\" placeholder=\"{ph}\" autofocus></form></body></html>\n",
+            t = esc(&title),
+            u = esc(&url),
+            rf = esc(self.w("อ่านใหม่", "Refresh")),
+            cl = esc(self.w("ล้าง", "Clear")),
+            ph = esc(self.w("พิมพ์ JavaScript แล้วกด Enter: รันในหน้านั้น", "Type JavaScript and press Enter: it runs in that page")),
+            server = esc(server),
+        )
+    }
+
+    /// The console page drawn again (in its own tab).
+    fn console_refresh(&mut self) {
+        let html = self.console_html();
+        if !html.is_empty() {
+            self.own_page("console", &html);
+        }
     }
 
     /// Tab `i`'s own menu (the right button on it), under it: a new group, one of the groups,
@@ -831,6 +908,14 @@ impl Browser {
                 self.orders.push(Order::Fullscreen);
             }
             "find_open" => self.find_open(),
+            "devtools" => {
+                // the console of the page shown, in a tab of its own beside it
+                let Some(p) = &self.page else { return };
+                self.inspect = Some(p.shown());
+                if let Ok(u) = places::write_page("console", &self.console_html()) {
+                    self.open_tab(u.as_str());
+                }
+            }
             t if t.starts_with("tab_") => self.tab_menu_choice(t),
             "pw_save" => {
                 if let Some(l) = self.login.take() {
@@ -1031,6 +1116,7 @@ impl Program for Browser {
             Key::Ctrl('s', false) => Some("save_page"),
             Key::Ctrl('s', true) => Some("save_image"),
             Key::Ctrl('p', false) => Some("print"),
+            Key::F(12) | Key::Ctrl('j', true) | Key::Ctrl('i', true) => Some("devtools"),
             Key::Ctrl('=', _) => Some("zoom_in"),
             Key::Ctrl('-', _) => Some("zoom_out"),
             Key::Ctrl('0', _) => Some("zoom_reset"),
@@ -1368,6 +1454,11 @@ impl Program for Browser {
         let asks = self.page.as_ref().map(Page::take_asks).unwrap_or_default();
         for (k, v) in asks {
             self.settle(&k, &v);
+            news = true;
+        }
+        // the console's answer came back: drawn again
+        if self.console_news.replace(false) {
+            self.console_refresh();
             news = true;
         }
         // the page answered the find bar
