@@ -16,4 +16,6 @@ answer in Thai), the standing rules, the garden.
   to Servo.
 - Where it runs: Windows first (to build and try Servo), then Phai Desktop (Alpine, musl, Wayland:
   phai-os's phai-display).
+- Build with `tools/build.ps1` or Phai Studio's Build (Cargo.toml `[workspace.metadata.phai.build]`), always
+  from this folder: never run Cargo inside `servo/` (its own `.cargo/config.toml` rebuilds all of Servo).
 - Commit locally; push only when the owner says. HANDOFF.md, last section: where things stand.

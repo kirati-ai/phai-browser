@@ -8,3 +8,15 @@ exclude = ["servo"]
 
 [profile.release]
 debug = false
+
+# How Phai Studio builds this project (its Build menu; Studio's cargo.rs, BuildSetup): as
+# tools/build.ps1 does, so Servo's own build in servo/target is reused (seconds, not 35 minutes).
+[workspace.metadata.phai.build]
+target_dir = "servo/target"
+path = "C:/Program Files/LLVM/bin; servo/target/dependencies/gstreamer/1.0/msvc_x86_64/bin; C:/Users/${USERNAME}/.local/bin"
+release = true
+hide_folders = false
+
+[workspace.metadata.phai.build.env]
+LIBCLANG_PATH = "C:/Program Files/LLVM/lib"
+PYTHON3 = "python"

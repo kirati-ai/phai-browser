@@ -203,7 +203,11 @@ impl Page {
         let (width, height) = (width.max(1), height.max(1));
         let rc = Rc::new(SoftwareRenderingContext::new(PhysicalSize::new(width, height)).map_err(|e| format!("Servo's software rendering: {e:?}"))?);
         let _ = rc.make_current();
-        let servo = ServoBuilder::default().event_loop_waker(Box::new(Waker)).build();
+        // the language asked of web sites (Accept-Language): Thai first, as the person chose
+        // (Servo sends one language only, against fingerprinting: components/shared/net)
+        let mut prefs = servo::Preferences::default();
+        prefs.intl_locale_override = if crate::places::setting("lang").as_deref() == Some("en") { "en-US" } else { "th-TH" }.to_string();
+        let servo = ServoBuilder::default().preferences(prefs).event_loop_waker(Box::new(Waker)).build();
         let mut p = Page { servo, rc, tabs: Vec::new(), shown: 0, size: (width, height), picture: None };
         p.new_tab(url);
         Ok(p)

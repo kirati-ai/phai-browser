@@ -28,26 +28,38 @@ pub static FORM: Form = Form {
     ],
 };
 
+/// The controls' words in English, by id: `live.english = Some(ENGLISH)` shows the form in English.
+pub static ENGLISH: &[(&str, &str)] = &[
+    ("address", "Search or type a web address"),
+];
+
 /// The menu "main" as designed.
 pub fn menu_main() -> Vec<phai_surface::MenuItem> {
+    menu_main_for(false)
+}
+
+/// The menu "main", its words in English when `english` (each item's label_en; none: its Thai).
+pub fn menu_main_for(english: bool) -> Vec<phai_surface::MenuItem> {
     use phai_surface::MenuItem;
+    let _ = english;
     vec![
-        MenuItem::new("new_tab", "แท็บใหม่").icon("add").keys("Ctrl+T"),
-        MenuItem::new("new_window", "หน้าต่างใหม่").icon("window").keys("Ctrl+N"),
-        MenuItem::new("private_window", "หน้าต่างส่วนตัวใหม่").icon("key").keys("Ctrl+Shift+N"),
+        MenuItem::new("new_tab", if english { "New tab" } else { "แท็บใหม่" }).icon("add").keys("Ctrl+T"),
+        MenuItem::new("new_window", if english { "New window" } else { "หน้าต่างใหม่" }).icon("window").keys("Ctrl+N"),
+        MenuItem::new("private_window", if english { "New private window" } else { "หน้าต่างส่วนตัวใหม่" }).icon("key").keys("Ctrl+Shift+N"),
         MenuItem::line(),
-        MenuItem::new("history", "ประวัติ").icon("clock").keys("Ctrl+H"),
-        MenuItem::new("downloads", "ดาวน์โหลด").icon("disk").keys("Ctrl+J"),
-        MenuItem::new("bookmarks", "ที่คั่นหน้า").icon("bookmark").keys("Ctrl+Shift+O"),
-        MenuItem::new("clear_history", "ล้างประวัติการท่องเว็บ").icon("delete").keys(""),
+        MenuItem::new("history", if english { "History" } else { "ประวัติ" }).icon("clock").keys("Ctrl+H"),
+        MenuItem::new("downloads", if english { "Downloads" } else { "ดาวน์โหลด" }).icon("disk").keys("Ctrl+J"),
+        MenuItem::new("bookmarks", if english { "Bookmarks" } else { "ที่คั่นหน้า" }).icon("bookmark").keys("Ctrl+Shift+O"),
+        MenuItem::new("clear_history", if english { "Clear browsing history" } else { "ล้างประวัติการท่องเว็บ" }).icon("delete").keys(""),
         MenuItem::line(),
-        MenuItem::new("", "ซูม").icon("").parts(&[("zoom_out", "−"), ("", "100%"), ("zoom_in", "+"), ("fullscreen", "@restore")]),
+        MenuItem::new("", if english { "Zoom" } else { "ซูม" }).icon("").parts(&[("zoom_out", "−"), ("", "100%"), ("zoom_in", "+"), ("fullscreen", "@restore")]),
         MenuItem::line(),
-        MenuItem::new("save_page", "บันทึกหน้านี้").icon("backup").keys("Ctrl+S"),
-        MenuItem::new("", "ธีม").icon("").parts(&[("theme_light", "สว่าง"), ("theme_dark", "มืด"), ("theme_phai", "มรกต")]),
+        MenuItem::new("save_page", if english { "Save page" } else { "บันทึกหน้านี้" }).icon("backup").keys("Ctrl+S"),
+        MenuItem::new("", if english { "Theme" } else { "ธีม" }).icon("").parts(&[("theme_light", if english { "Light" } else { "สว่าง" }), ("theme_dark", if english { "Dark" } else { "มืด" }), ("theme_phai", if english { "Phai" } else { "มรกต" })]),
+        MenuItem::new("", if english { "Language" } else { "ภาษา" }).icon("lang-th").parts(&[("lang_th", "ไทย"), ("lang_en", "English")]),
         MenuItem::line(),
-        MenuItem::new("about", "เกี่ยวกับ Phai Browser").icon("help").keys(""),
-        MenuItem::new("quit", "ออก").icon("power").keys(""),
+        MenuItem::new("about", if english { "About Phai Browser" } else { "เกี่ยวกับ Phai Browser" }).icon("help").keys(""),
+        MenuItem::new("quit", if english { "Exit" } else { "ออก" }).icon("power").keys(""),
     ]
 }
 

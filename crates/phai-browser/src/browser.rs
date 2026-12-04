@@ -2,7 +2,7 @@
 //! The form itself is in browser_ui.rs, which Phai Studio writes from browser.phf; the page in
 //! the panel "page" is Servo's pixels (page.rs).
 
-use crate::browser_ui::{clicked, menu_main, BrowserEvents, FORM};
+use crate::browser_ui::{clicked, menu_main_for, BrowserEvents, ENGLISH, FORM};
 use crate::page::{self, Page};
 use crate::places;
 use phai_app::{Key, Order, Pointer, Program};
@@ -26,6 +26,8 @@ pub struct Browser {
     private: bool,
     /// What the window is asked to do next (full screen, close).
     orders: Vec<Order>,
+    /// A short word for the person (a bookmark kept), shown in the corner until then.
+    note: Option<(String, std::time::Instant)>,
 }
 
 impl Browser {
@@ -36,9 +38,13 @@ impl Browser {
 
     /// The window, opening `url`; `private`: a private window (no history kept).
     pub fn open_as(url: &str, private: bool) -> Browser {
-        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new() };
+        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), note: None };
         // the theme chosen last, light when none was (the owner: "default theme เป็นสีสว่าง")
         b.live.theme = places::setting("theme").and_then(|t| Theme::named(&t)).unwrap_or(Theme::LIGHT);
+        // Thai unless English was chosen (the owner: "มีเปลี่ยนภาษาไหม?")
+        if places::setting("lang").as_deref() == Some("en") {
+            b.live.english = Some(ENGLISH);
+        }
         b.live.edits.insert("address".into(), Edit::new(url));
         let r = b.page_rect();
         match page::address(url).ok_or_else(|| format!("ที่อยู่นี้ใช้ไม่ได้: {url}")).and_then(|u| Page::open(u, r.w as u32, r.h as u32)) {
@@ -67,13 +73,22 @@ impl Browser {
             self.kept = p.url();
             let _ = places::add(&places::folder().join("history.txt"), &p.url(), &p.title());
         }
-        // the address as Chrome shows it while it is not typed in: without "https://"
+        // the address as Chrome shows it: without "https://" and "www."
         let url = page::readable(&p.url());
         let url = url.strip_prefix("https://").map(str::to_string).unwrap_or(url);
+        let url = url.strip_prefix("www.").map(str::to_string).unwrap_or(url);
         // the chip over the page's corner, as Chrome's: a link's address under the pointer, else
         // loading, else a download going; nothing at all when there is nothing to say
         let going = self.downloads.iter().rev().find(|d| d.going()).map(|d| d.words());
-        let status = p.status().map(|s| page::readable(&s)).or_else(|| p.loading().then(|| "กำลังเปิด…".to_string())).or(going).unwrap_or_default();
+        let note = self.note.as_ref().filter(|(_, until)| std::time::Instant::now() < *until).map(|(w, _)| w.clone());
+        // the ☆ lit when the page shown is bookmarked
+        let marked = places::read(&places::folder().join("bookmarks.txt")).iter().any(|b| b.url == p.url());
+        if marked {
+            self.live.checked.insert("bookmark".into());
+        } else {
+            self.live.checked.remove("bookmark");
+        }
+        let status = note.or_else(|| p.status()).map(|s| page::readable(&s)).or_else(|| p.loading().then(|| self.w("กำลังเปิด…", "Loading…").to_string())).or(going).unwrap_or_default();
         self.live.set_text("status", status);
         if self.live.focus.as_deref() != Some("address") {
             let typed = self.live.edits.get("address").map(|e| e.text.clone());
@@ -111,11 +126,26 @@ impl Browser {
         self.page.as_ref().map(Page::url).unwrap_or_default()
     }
 
+    /// Words in the window's language: Thai, or English when chosen.
+    fn w(&self, th: &'static str, en: &'static str) -> &'static str {
+        if self.live.english.is_some() {
+            en
+        } else {
+            th
+        }
+    }
+
+    /// A short word in the corner for a few seconds (a bookmark kept, the history cleared).
+    fn say(&mut self, words: &str) {
+        self.note = Some((words.to_string(), std::time::Instant::now() + std::time::Duration::from_millis(2500)));
+        self.show();
+    }
+
     /// A page of Phai Browser's own, opened in the tab shown.
     fn own_page(&mut self, name: &str, html: &str) {
         match (places::write_page(name, html), &self.page) {
             (Ok(u), Some(p)) => p.load(u),
-            (Err(e), _) => self.live.set_text("status", format!("เปิดหน้านี้ไม่ได้: {e}")),
+            (Err(e), _) => self.say(&format!("{}: {e}", self.w("เปิดหน้านี้ไม่ได้", "Cannot open this page"))),
             _ => {}
         }
     }
@@ -140,13 +170,13 @@ impl Browser {
     fn new_window(&mut self, private: bool) {
         let mut c = match std::env::current_exe() {
             Ok(exe) => std::process::Command::new(exe),
-            Err(e) => return self.live.set_text("status", format!("เปิดหน้าต่างใหม่ไม่ได้: {e}")),
+            Err(e) => return self.say(&format!("{}: {e}", self.w("เปิดหน้าต่างใหม่ไม่ได้", "Cannot open a new window"))),
         };
         if private {
             c.arg("--private");
         }
         if let Err(e) = c.spawn() {
-            self.live.set_text("status", format!("เปิดหน้าต่างใหม่ไม่ได้: {e}"));
+            self.say(&format!("{}: {e}", self.w("เปิดหน้าต่างใหม่ไม่ได้", "Cannot open a new window")));
         }
     }
 
@@ -158,24 +188,24 @@ impl Browser {
             "new_window" => self.new_window(false),
             "private_window" => self.new_window(true),
             "history" => {
-                let html = places::page("ประวัติ", &places::read(&dir.join("history.txt")), 500, "ยังไม่มีประวัติ");
+                let html = places::page(self.w("ประวัติ", "History"), &places::read(&dir.join("history.txt")), 500, self.w("ยังไม่มีประวัติ", "No history yet"));
                 self.own_page("history", &html);
             }
             "bookmarks" => {
-                let html = places::page("ที่คั่นหน้า", &places::read(&dir.join("bookmarks.txt")), 500, "ยังไม่มีที่คั่นหน้า: กดปุ่ม ☆ บนหน้าที่อยากเก็บไว้");
+                let html = places::page(self.w("ที่คั่นหน้า", "Bookmarks"), &places::read(&dir.join("bookmarks.txt")), 500, self.w("ยังไม่มีที่คั่นหน้า: กดปุ่ม ☆ บนหน้าที่อยากเก็บไว้", "No bookmarks yet: press ☆ on a page to keep it"));
                 self.own_page("bookmarks", &html);
             }
             "downloads" => {
-                let html = places::page("ดาวน์โหลด", &places::files(&crate::download::folder()), 500, "ยังไม่มีไฟล์ที่ดาวน์โหลด");
+                let html = places::page(self.w("ดาวน์โหลด", "Downloads"), &places::files(&crate::download::folder()), 500, self.w("ยังไม่มีไฟล์ที่ดาวน์โหลด", "No downloads yet"));
                 self.own_page("downloads", &html);
             }
             "clear_history" => {
                 let words = match std::fs::write(dir.join("history.txt"), "") {
-                    Ok(()) => "ล้างประวัติการท่องเว็บแล้ว (ที่คั่นหน้ายังอยู่)".to_string(),
-                    Err(e) => format!("ล้างประวัติไม่ได้: {e}"),
+                    Ok(()) => self.w("ล้างประวัติการท่องเว็บแล้ว (ที่คั่นหน้ายังอยู่)", "Browsing history cleared (bookmarks kept)").to_string(),
+                    Err(e) => format!("{}: {e}", self.w("ล้างประวัติไม่ได้", "Cannot clear the history")),
                 };
                 self.kept.clear();
-                self.live.set_text("status", words);
+                self.say(&words);
             }
             "zoom_in" => self.zoom(Some(true)),
             "zoom_out" => self.zoom(Some(false)),
@@ -191,6 +221,13 @@ impl Browser {
                 self.own_page("about", &html);
             }
             "quit" => self.orders.push(Order::Close),
+            "lang_th" | "lang_en" => {
+                let en = id == "lang_en";
+                self.live.english = en.then_some(ENGLISH);
+                let _ = places::set_setting("lang", if en { "en" } else { "th" });
+                // the language asked of web sites (Accept-Language) is set as Servo starts
+                self.say(self.w("เปลี่ยนภาษาแล้ว: หน้าเว็บจะขอภาษานี้เมื่อเปิดโปรแกรมครั้งหน้า", "Language changed: web sites are asked for it from the next start"));
+            }
             t if t.starts_with("theme_") => {
                 if let Some(th) = Theme::named(&t["theme_".len()..]) {
                     self.live.theme = th;
@@ -234,27 +271,31 @@ impl BrowserEvents for Browser {
     }
 
     fn bookmark(&mut self, _sender: &Control) {
+        // as Chrome's ☆: a click keeps the page, a click again takes it away
         let Some(p) = &self.page else { return };
         let (url, title) = (p.url(), p.title());
         if !places::worth_keeping(&url) {
-            return;
+            return self.say(self.w("หน้านี้คั่นไม่ได้", "This page cannot be bookmarked"));
         }
         let file = places::folder().join("bookmarks.txt");
         let words = if places::read(&file).iter().any(|b| b.url == url) {
-            "หน้านี้คั่นไว้แล้ว".to_string()
+            match places::remove(&file, &url) {
+                Ok(()) => self.w("เอาออกจากที่คั่นหน้าแล้ว", "Bookmark removed").to_string(),
+                Err(e) => format!("{}: {e}", self.w("เอาออกไม่ได้", "Cannot remove it")),
+            }
         } else {
             match places::add(&file, &url, &title) {
-                Ok(()) => "คั่นหน้านี้แล้ว".to_string(),
-                Err(e) => format!("คั่นหน้าไม่ได้: {e}"),
+                Ok(()) => self.w("คั่นหน้านี้แล้ว", "Bookmarked").to_string(),
+                Err(e) => format!("{}: {e}", self.w("คั่นหน้าไม่ได้", "Cannot bookmark it")),
             }
         };
-        self.live.set_text("status", words);
+        self.say(&words);
     }
 
     fn open_menu(&mut self, _sender: &Control) {
         // the ⋮ menu (designed in browser.phf), its top-right corner under the button
         let Some(r) = FORM.rect(self.area, "menu") else { return };
-        let mut m = Menu::new(menu_main(), r.right(), r.bottom() + 2);
+        let mut m = Menu::new(menu_main_for(self.live.english.is_some()), r.right(), r.bottom() + 2);
         set_zoom_words(&mut m, self.page.as_ref().map(Page::zoom).unwrap_or(1.0));
         self.live.menu = Some(m);
     }
@@ -383,7 +424,7 @@ impl Program for Browser {
                 return;
             }
         }
-        let words = if self.page.is_some() { "กำลังเปิด…" } else { self.trouble.as_str() };
+        let words = if self.page.is_some() { self.w("กำลังเปิด…", "Loading…") } else { self.trouble.as_str() };
         p.text(words, 15.0, r.x + 24, r.y + 40, self.live.theme.dim, false);
     }
 
@@ -430,7 +471,7 @@ impl Program for Browser {
     fn title(&self) -> Option<String> {
         // the page's title, and whose window it is
         let t = self.page.as_ref().map(Page::title).unwrap_or_default();
-        let who = if self.private { "Phai Browser (ส่วนตัว)" } else { "Phai Browser" };
+        let who = if self.private { self.w("Phai Browser (ส่วนตัว)", "Phai Browser (private)") } else { "Phai Browser" };
         Some(if t.is_empty() { who.to_string() } else { format!("{t} - {who}") })
     }
 
@@ -456,6 +497,11 @@ impl Program for Browser {
         let mut news = p.tick();
         for u in p.take_downloads() {
             self.downloads.push(crate::download::Download::start(u, crate::download::folder()));
+            news = true;
+        }
+        // a word in the corner goes when its time is up
+        if self.note.as_ref().is_some_and(|(_, until)| std::time::Instant::now() >= *until) {
+            self.note = None;
             news = true;
         }
         // a download's progress shows as it goes (and its end once)

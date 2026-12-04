@@ -56,6 +56,12 @@ pub fn add(file: &Path, url: &str, title: &str) -> std::io::Result<()> {
     f.write_all(line(&Place { when: now(), url: url.to_string(), title: title.to_string() }).as_bytes())
 }
 
+/// Takes every line of `url` out of `file` (a bookmark taken away); the others stay.
+pub fn remove(file: &Path, url: &str) -> std::io::Result<()> {
+    let kept: String = read(file).iter().filter(|p| p.url != url).map(line).collect();
+    std::fs::write(file, kept)
+}
+
 /// Whether an address is worth remembering: web pages and files, not Phai Browser's own pages.
 pub fn worth_keeping(url: &str) -> bool {
     (url.starts_with("http://") || url.starts_with("https://") || url.starts_with("file:")) && !url.contains("/phai-browser/page-")
@@ -188,6 +194,8 @@ mod tests {
         assert_eq!(got.len(), 2);
         assert_eq!(got[1].title, "วิกิพีเดีย สารานุกรมเสรี", "a tab in a title becomes a space");
         assert!(got[0].when > 1_700_000_000);
+        remove(&file, "https://phai-erp.monrak.net/").unwrap();
+        assert_eq!(read(&file).iter().map(|p| p.url.as_str()).collect::<Vec<_>>(), vec!["https://th.wikipedia.org/"], "a bookmark taken away, the other kept");
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(parse("not a place\n12\thttps://a/\t\n"), vec![Place { when: 12, url: "https://a/".into(), title: String::new() }]);
     }

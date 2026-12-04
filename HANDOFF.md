@@ -252,3 +252,22 @@ studio ก็ต้องทำได้เหมือนๆ กัน"):
   again) and does not know build.ps1's environment (LLVM, GStreamer, servo/target). Proposed:
   `[package.metadata.phai.build]` in Cargo.toml for a project's environment and target folder.
 - Asked, not started: Google sign-in (the owner: "น่าจะมี sign ของ google ก็ดีนะ").
+
+## 2026-12-04, 19:20: two languages; ☆ that works; the window's edge; builds through Studio
+
+- Language (the owner: "มีเปลี่ยนภาษาไหม?"): ⋮ > ภาษา ไทย | English, kept in settings.txt (`lang`);
+  the form's English from `text_en` / `label_en` in browser.phf (Studio, phai-studio 8946193); web
+  sites asked for Thai (`Accept-Language: th-TH`, Servo's `intl_locale_override`; English: en-US),
+  from the next start (Servo reads it once).
+- ☆ (the owner: "bookmark ก็คลิกแล้ว ก็ทำงานด้วยนะ"): a click keeps the page, again takes it away
+  (places::remove); lit emerald when the page shown is kept; a word in the corner for 2.5 s.
+- The address box as Chrome's: the words chosen a solid band with white letters; "https://" and
+  "www." hidden. A one-pixel edge round the window; dark words drawn thinner on the light theme
+  (they read bold before): phai-os b5fac39.
+- Built through Studio: Cargo.toml's `[workspace.metadata.phai.build]` (Servo's target, LLVM and
+  GStreamer on the PATH, always Release, RUSTFLAGS left alone). Studio's exact command from the
+  project folder: once 19.5 min (everything again, see below), then 43.8 s. tests: 6 passed.
+- **Never run Cargo from inside `servo/`**: its `.cargo/config.toml` (linker lld-link) differs from
+  the project's, and Servo is built all over again (it cost 20 minutes once today).
+- Not yet: the download words, Thai dates and the places pages' own words in English; the
+  installer made again; tried by hand: the menu, the pointer's shapes, the shortcuts, ☆, language.

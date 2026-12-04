@@ -81,6 +81,7 @@ kind = "edit"
 id = "address"
 class = "address"
 text = "ค้นหาหรือพิมพ์ที่อยู่เว็บ"
+text_en = "Search or type a web address"
 font_size = 11
 bounds = [148, 40, 870, 34]
 anchor = "left right top"
@@ -119,20 +120,21 @@ anchor = "left bottom"
 [[menu]]
 label = "main"
 items = [
-  { id = "new_tab", label = "แท็บใหม่", key = "Ctrl+T", glyph = "add" },
-  { id = "new_window", label = "หน้าต่างใหม่", key = "Ctrl+N", glyph = "window" },
-  { id = "private_window", label = "หน้าต่างส่วนตัวใหม่", key = "Ctrl+Shift+N", glyph = "key" },
+  { id = "new_tab", label = "แท็บใหม่", label_en = "New tab", key = "Ctrl+T", glyph = "add" },
+  { id = "new_window", label = "หน้าต่างใหม่", label_en = "New window", key = "Ctrl+N", glyph = "window" },
+  { id = "private_window", label = "หน้าต่างส่วนตัวใหม่", label_en = "New private window", key = "Ctrl+Shift+N", glyph = "key" },
   { separator = true },
-  { id = "history", label = "ประวัติ", key = "Ctrl+H", glyph = "clock" },
-  { id = "downloads", label = "ดาวน์โหลด", key = "Ctrl+J", glyph = "disk" },
-  { id = "bookmarks", label = "ที่คั่นหน้า", key = "Ctrl+Shift+O", glyph = "bookmark" },
-  { id = "clear_history", label = "ล้างประวัติการท่องเว็บ", glyph = "delete" },
+  { id = "history", label = "ประวัติ", label_en = "History", key = "Ctrl+H", glyph = "clock" },
+  { id = "downloads", label = "ดาวน์โหลด", label_en = "Downloads", key = "Ctrl+J", glyph = "disk" },
+  { id = "bookmarks", label = "ที่คั่นหน้า", label_en = "Bookmarks", key = "Ctrl+Shift+O", glyph = "bookmark" },
+  { id = "clear_history", label = "ล้างประวัติการท่องเว็บ", label_en = "Clear browsing history", glyph = "delete" },
   { separator = true },
-  { label = "ซูม", items = [{ id = "zoom_out", label = "−" }, { id = "zoom_level", label = "100%", disabled = true }, { id = "zoom_in", label = "+" }, { id = "fullscreen", label = "@restore" }] },
+  { label = "ซูม", label_en = "Zoom", items = [{ id = "zoom_out", label = "−" }, { id = "zoom_level", label = "100%", disabled = true }, { id = "zoom_in", label = "+" }, { id = "fullscreen", label = "@restore" }] },
   { separator = true },
-  { id = "save_page", label = "บันทึกหน้านี้", key = "Ctrl+S", glyph = "backup" },
-  { label = "ธีม", items = [{ id = "theme_light", label = "สว่าง" }, { id = "theme_dark", label = "มืด" }, { id = "theme_phai", label = "มรกต" }] },
+  { id = "save_page", label = "บันทึกหน้านี้", label_en = "Save page", key = "Ctrl+S", glyph = "backup" },
+  { label = "ธีม", label_en = "Theme", items = [{ id = "theme_light", label = "สว่าง", label_en = "Light" }, { id = "theme_dark", label = "มืด", label_en = "Dark" }, { id = "theme_phai", label = "มรกต", label_en = "Phai" }] },
+  { label = "ภาษา", label_en = "Language", glyph = "lang-th", items = [{ id = "lang_th", label = "ไทย" }, { id = "lang_en", label = "English" }] },
   { separator = true },
-  { id = "about", label = "เกี่ยวกับ Phai Browser", glyph = "help" },
-  { id = "quit", label = "ออก", glyph = "power" },
+  { id = "about", label = "เกี่ยวกับ Phai Browser", label_en = "About Phai Browser", glyph = "help" },
+  { id = "quit", label = "ออก", label_en = "Exit", glyph = "power" },
 ]

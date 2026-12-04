@@ -4019,6 +4019,10 @@ name = "phai-font"
 version = "0.1.0"
 
 [[package]]
+name = "phai-fs"
+version = "0.1.0"
+
+[[package]]
 name = "phai-icon"
 version = "0.2.21"
 
@@ -4029,6 +4033,9 @@ version = "0.1.0"
 [[package]]
 name = "phai-install"
 version = "0.1.0"
+dependencies = [
+ "phai-fs",
+]
 
 [[package]]
 name = "phai-ipc"
