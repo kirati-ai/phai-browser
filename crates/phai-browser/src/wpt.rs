@@ -75,6 +75,25 @@ fn tests(root: &Path, filter: &str) -> Vec<Test> {
     out
 }
 
+/// The tests, found once and kept in `list` (a line each: `h` or `r`, a tab, the path): the
+/// parts and a run going on later read the list instead of walking thousands of files again.
+fn tests_kept(root: &Path, filter: &str, list: &Path) -> Vec<Test> {
+    if let Ok(text) = std::fs::read_to_string(list) {
+        let kept: Vec<Test> = text
+            .lines()
+            .filter_map(|l| l.split_once('\t'))
+            .map(|(k, p)| Test { path: p.to_string(), kind: if k == "r" { Kind::Reftest } else { Kind::Harness } })
+            .collect();
+        if !kept.is_empty() {
+            return kept;
+        }
+    }
+    let found = tests(root, filter);
+    let text: String = found.iter().map(|t| format!("{}\t{}\n", if t.kind == Kind::Reftest { "r" } else { "h" }, t.path)).collect();
+    let _ = std::fs::write(list, text);
+    found
+}
+
 // ---------------------------------------------------------------- the server
 
 /// Our own report: every subtest's result kept where the runner reads it.
@@ -432,7 +451,7 @@ fn reftest(page: &mut crate::page::Page, root: &Path, test: &Test, url: &str) ->
 
 /// One process's share: every `step`-th test from `first`, appended to `out` (a line each).
 pub fn part(root: &Path, out: &Path, filter: &str, first: usize, step: usize) -> Result<(), String> {
-    let all = tests(root, filter);
+    let all = tests_kept(root, filter, &out.with_extension("tests"));
     let port = serve(root.to_path_buf()).map_err(|e| e.to_string())?;
     let base = format!("http://127.0.0.1:{port}/");
     let blank = url::Url::parse(&format!("{base}resources/blank.html")).map_err(|e| e.to_string())?;
@@ -459,9 +478,14 @@ pub fn part(root: &Path, out: &Path, filter: &str, first: usize, step: usize) ->
         r["kind"] = if test.kind == Kind::Harness { "testharness" } else { "reftest" }.into();
         r["ms"] = (started.elapsed().as_millis() as u64).into();
         let _ = writeln!(lines, "{r}");
-        // a page stuck in a loop does not answer: this process ends, the next takes over
-        if r["status"] == "TIMEOUT" && ask(&mut page, "1", Duration::from_secs(5)).is_none() {
-            std::process::exit(3);
+        // after a test that never settled the engine is not to be trusted (it answers, but no
+        // page settles again): this process ends, a fresh one goes on from the next test (4); a
+        // page stuck in a loop does not answer at all (3)
+        if r["status"] == "TIMEOUT" {
+            if ask(&mut page, "1", Duration::from_secs(5)).is_none() {
+                std::process::exit(3);
+            }
+            std::process::exit(4);
         }
     }
     Ok(())
@@ -470,45 +494,81 @@ pub fn part(root: &Path, out: &Path, filter: &str, first: usize, step: usize) ->
 /// Runs the tests under `root` whose path holds `filter`, in `processes` processes at once,
 /// each in parts so a stuck test ends only its part; a line per test in `out`.
 pub fn run(root: &Path, out: &Path, filter: &str, processes: usize) -> Result<(), String> {
-    let total = tests(root, filter).len();
+    let list = std::path::PathBuf::from(format!("{}.tests", out.display()));
+    let all = tests_kept(root, filter, &list);
+    let total = all.len();
     eprintln!("wpt: {total} tests in {filter}");
     let _ = std::fs::write(out, "");
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let started = Instant::now();
-    // each process takes every n-th test; a process that ends early (a stuck test) is started
-    // again from where its lines stop
+    // each process takes every n-th test. A part's file is kept: a run stopped earlier goes on
+    // from where each part's lines stop. A part that ends before its last test (a stuck test,
+    // a crash) or writes nothing for three minutes (hung) is started again after the test it
+    // was on, which is written down as TIMEOUT.
     let n = processes.max(1);
-    let mut workers: Vec<(usize, std::process::Child)> = Vec::new();
+    let part_of = |i: usize| format!("{}.{i}", out.display());
+    let lines_of = |i: usize| std::fs::read_to_string(part_of(i)).map(|t| t.lines().count()).unwrap_or(0);
+    let wanted = |i: usize| if i < total { (total - i).div_ceil(n) } else { 0 };
+    let spawn = |i: usize, first: usize| std::process::Command::new(&exe).args(["--wpt-part", &root.to_string_lossy(), &part_of(i), filter, &first.to_string(), &n.to_string()]).spawn().ok();
+    // (part, child, lines when last seen, since when)
+    let mut workers: Vec<(usize, std::process::Child, usize, Instant)> = Vec::new();
     for i in 0..n {
-        let child = std::process::Command::new(&exe).args(["--wpt-part", &root.to_string_lossy(), &format!("{}.{i}", out.display()), filter, &i.to_string(), &n.to_string()]).spawn().map_err(|e| e.to_string())?;
-        workers.push((i, child));
+        let done = lines_of(i);
+        if done < wanted(i) {
+            if let Some(c) = spawn(i, i + done * n) {
+                workers.push((i, c, done, Instant::now()));
+            }
+        }
     }
-    let mut first_of: Vec<usize> = (0..n).collect();
+    let mut said = Instant::now();
     while !workers.is_empty() {
         std::thread::sleep(Duration::from_millis(500));
         let mut still = Vec::new();
-        for (i, mut child) in workers {
-            match child.try_wait() {
-                Ok(Some(status)) if !status.success() => {
-                    // its lines so far; the stuck test is skipped
-                    let done = std::fs::read_to_string(format!("{}.{i}", out.display())).map(|t| t.lines().count()).unwrap_or(0);
-                    let next = i + (done + 1) * n;
-                    if next < total && next > first_of[i] {
-                        first_of[i] = next;
-                        let skipped = tests(root, filter).into_iter().nth(i + done * n).map(|t| t.path).unwrap_or_default();
-                        let _ = std::fs::OpenOptions::new().append(true).open(format!("{}.{i}", out.display())).and_then(|mut f| writeln!(f, "{}", serde_json::json!({"path": skipped, "status": "TIMEOUT", "passed": 0, "total": 1, "message": "the page never answered"})));
-                        if let Ok(c) = std::process::Command::new(&exe).args(["--wpt-part", &root.to_string_lossy(), &format!("{}.{i}", out.display()), filter, &next.to_string(), &n.to_string()]).spawn() {
-                            still.push((i, c));
+        for (i, mut child, seen, since) in workers {
+            let done = lines_of(i);
+            let (seen, since) = if done != seen { (done, Instant::now()) } else { (seen, since) };
+            let ended = match child.try_wait() {
+                // its line written: a fresh process from the next test
+                Ok(Some(status)) if status.code() == Some(4) => {
+                    let done = lines_of(i);
+                    if done < wanted(i) {
+                        if let Some(c) = spawn(i, i + done * n) {
+                            still.push((i, c, done, Instant::now()));
                         }
                     }
+                    continue;
                 }
-                Ok(Some(_)) => {}
-                _ => still.push((i, child)),
+                Ok(Some(_)) => true,
+                Ok(None) if since.elapsed() > Duration::from_secs(180) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    true
+                }
+                Ok(None) => false,
+                Err(_) => true,
+            };
+            if !ended {
+                still.push((i, child, seen, since));
+                continue;
+            }
+            let done = lines_of(i);
+            if done >= wanted(i) {
+                continue;
+            }
+            // the test it was on, skipped
+            let skipped = all.get(i + done * n).map(|t| t.path.clone()).unwrap_or_default();
+            let _ = std::fs::OpenOptions::new().append(true).create(true).open(part_of(i)).and_then(|mut f| writeln!(f, "{}", serde_json::json!({"path": skipped, "status": "TIMEOUT", "passed": 0, "total": 1, "message": "the page never answered, or the engine stopped"})));
+            let next = i + (done + 1) * n;
+            if next < total {
+                if let Some(c) = spawn(i, next) {
+                    still.push((i, c, done + 1, Instant::now()));
+                }
             }
         }
         workers = still;
-        let done: usize = (0..n).map(|i| std::fs::read_to_string(format!("{}.{i}", out.display())).map(|t| t.lines().count()).unwrap_or(0)).sum();
-        if started.elapsed().as_secs() % 30 == 0 {
+        if said.elapsed() >= Duration::from_secs(30) {
+            said = Instant::now();
+            let done: usize = (0..n).map(lines_of).sum();
             eprintln!("wpt: {done}/{total} tests, {:.0} s", started.elapsed().as_secs_f64());
         }
     }
@@ -520,6 +580,7 @@ pub fn run(root: &Path, out: &Path, filter: &str, processes: usize) -> Result<()
         let _ = std::fs::remove_file(part);
     }
     std::fs::write(out, all).map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_file(&list);
     eprintln!("wpt: done in {:.0} s", started.elapsed().as_secs_f64());
     Ok(())
 }

@@ -917,6 +917,14 @@ impl Page {
     pub fn named(&self, k: NamedKey) {
         self.key(servo::Key::Named(k));
     }
+
+    /// Shift+Tab: the focus back to the one before.
+    pub fn back_tab(&self) {
+        for state in [KeyState::Down, KeyState::Up] {
+            let ev = KeyboardEvent::new_without_event(state, servo::Key::Named(NamedKey::Tab), servo::Code::Tab, servo::Location::Standard, Modifiers::SHIFT, false, false);
+            self.tab().webview.notify_input_event(InputEvent::Keyboard(ev));
+        }
+    }
 }
 
 /// Opens `url` at `width` x `height` and gives the last frame drawn within `seconds`.

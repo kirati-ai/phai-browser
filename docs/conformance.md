@@ -33,8 +33,50 @@ about 97.9 %. Weakest areas: `built-ins/Atomics` and `SharedArrayBuffer` (0 %, t
 above), `language/module-code` (35.8 %, the runner), `built-ins/Iterator` (82.1 %),
 `language/global-code` (73.3 %), `built-ins/DataView` (91.8 %).
 
-## CSS, HTML and the DOM: Web Platform Tests
+## CSS: Web Platform Tests
 
-Next: the same for CSS (by module, as the CSS Snapshot lists them), HTML and the DOM, with the
-Web Platform Tests in `servo/tests/wpt` (Servo's own list of known failures is in
-`servo/tests/wpt/meta`).
+- Suite: the Web Platform Tests in `servo/tests/wpt/tests` (Servo's copy; Servo's own list of
+  known failures is in `servo/tests/wpt/meta`).
+- Run: `phai-browser --wpt servo/tests/wpt/tests OUT.jsonl css/ 4`
+  (crates/phai-browser/src/wpt.rs), 4 processes, reftests drawn at 800 x 600.
+- A test's score is counted as wpt.fyi counts it: a reftest passes or fails; a testharness test
+  scores the share of its subtests that pass.
+- Measured 2026-12-05. There are 34,185 tests in `css/`. **29,511 were run (86 %)**; the run was
+  stopped at the owner's word ("เอาเท่าที่ได้ มาก่อน ไม่ต้องเทสต่อแล้ว").
+  - The 4,674 not run are the ends of some modules: writing-modes 944, text 467, selectors 400,
+    filter-effects 309, view-transitions 308, ui 272, transforms 227, cssom 214, sizing 209,
+    cssom-view 188 and smaller ones.
+  - 365 timed out, counted as failures.
+  - About 1,100 tests had timed out one after another after a stuck test left the engine unable
+    to finish any page. They were taken out and are not counted (the runner now starts a fresh
+    engine after any test that times out).
+
+By the groups of the CSS Snapshot 2026 (W3C Note, 22 June 2026):
+
+| group | passed | tests run |
+|---|---|---|
+| official (the CSS of 2026) | **74.2 %** | 14,591 |
+| reliable Candidate Recommendations | 45.6 % | 2,814 |
+| fairly stable | 40.8 % | 4,629 |
+| rough interoperability | 61.1 % | 2,184 |
+| all of `css/`, the snapshot's and the rest | 57.8 % | 29,511 |
+
+By module:
+
+- **Strong:** CSS2 (CSS 2.2) 91.7 % of 6,317, css-variables 96 %, css-nesting 94 %, css-ui 88 %,
+  css-tables 86 %, css-color 86 %, css-logical 84 %, css-flexbox 81 %, compositing 78 %,
+  css-align 71 %, css-text 69 %, WOFF2 98 %.
+- **Middle:**
+  - css-sizing 67 %, css-position 68 %, css-fonts 66 %, css-values 62 %, css-cascade 61 %,
+    css-backgrounds 61 %, css-transforms 59 %
+  - css-images 53 %, css-grid 47 % (2,568 tests), css-animations 45 %
+- **Weak:**
+  - writing-modes 35 %, css-contain 35 %, css-masking 35 %, css-overflow 30 %, css-multicol 27 %
+  - css-break (fragmentation, printing) 14 %, css-scroll-snap 14 %, css-shapes 12 %,
+    css-anchor-position 11 %, css-counter-styles 8 %, motion 6 %, css-typed-om 2 %,
+    view-transitions 1 %
+  - Most of these are features Servo has not built yet; they are not faults of the shell.
+
+## HTML and the DOM
+
+Not run yet: the same runner with `html/` and `dom/`.

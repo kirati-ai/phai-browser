@@ -1228,6 +1228,7 @@ impl Program for Browser {
             Key::Delete => p.named(N::Delete),
             Key::Escape => p.named(N::Escape),
             Key::Tab => p.named(N::Tab),
+            Key::BackTab => p.back_tab(),
             Key::Left => p.named(N::ArrowLeft),
             Key::Right => p.named(N::ArrowRight),
             Key::Up => p.named(N::ArrowUp),
