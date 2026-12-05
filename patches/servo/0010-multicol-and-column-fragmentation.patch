@@ -12,10 +12,9 @@ index ea6eb7c6c..79e7495d7 100644
  
 diff --git a/components/layout/flow/multicol.rs b/components/layout/flow/multicol.rs
 new file mode 100644
-index 000000000..a840c2f7d
 --- /dev/null
 +++ b/components/layout/flow/multicol.rs
-@@ -0,0 +1,543 @@
+@@ -0,0 +1,562 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -219,15 +218,19 @@ index 000000000..a840c2f7d
 +    }
 +}
 +
++/// A box that a break may not go through: replaced content, a table, a scroll container
++/// (https://drafts.csswg.org/css-break-3/#monolithic). Block, flex and grid boxes break: their
++/// children are cut at the same line, and lines never are.
 +fn is_monolithic(box_fragment: &BoxFragment, style: &ComputedValues) -> bool {
 +    box_fragment.is_replaced() ||
-+        box_fragment.is_flex_or_grid_item() ||
 +        box_fragment.is_table_wrapper() ||
 +        style.establishes_scroll_container(box_fragment.base.flags) ||
 +        !matches!(
 +            style.get_box().display.inside(),
 +            style::values::specified::box_::DisplayInside::Flow |
-+                style::values::specified::box_::DisplayInside::FlowRoot
++                style::values::specified::box_::DisplayInside::FlowRoot |
++                style::values::specified::box_::DisplayInside::Flex |
++                style::values::specified::box_::DisplayInside::Grid
 +        )
 +}
 +
@@ -473,20 +476,35 @@ index 000000000..a840c2f7d
 +        }
 +    }
 +    let sides = box_fragment.box_sides();
++    // box-decoration-break: clone: each piece has the box's border and padding, inside the
++    // column (https://drafts.csswg.org/css-break-3/#break-decoration)
++    let clone = box_fragment.style().get_border().box_decoration_break ==
++        style::computed_values::box_decoration_break::T::Clone;
 +    let piece_top = if cut_top {
-+        start
++        if clone {
++            start + sides.border.top + sides.padding.top
++        } else {
++            start
++        }
 +    } else {
 +        rect.origin.y
 +    };
-+    let piece_bottom = if cut_bottom { end } else { rect.max_y() };
++    let piece_bottom = if cut_bottom {
++        if clone {
++            end - sides.border.bottom - sides.padding.bottom
++        } else {
++            end
++        }
++    } else {
++        rect.max_y()
++    };
 +    // the children keep their place relative to the content: shifted by how far the piece's
 +    // content box begins below the box's
-+    let shift = piece_top - content_origin;
++    let shift = if cut_top { start - content_origin } else { Au::zero() };
 +    for child in &children {
 +        let child_rect = rect_of(child, original);
 +        child.set_rect(child_rect.translate(PhysicalPoint::new(Au::zero(), -shift).to_vector()));
 +    }
-+    let _ = sides;
 +    let piece_rect = PhysicalRect::new(
 +        PhysicalPoint::new(rect.origin.x, piece_top),
 +        PhysicalSize::new(rect.size.width, (piece_bottom - piece_top).max(Au::zero())),
