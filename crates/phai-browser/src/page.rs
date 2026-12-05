@@ -515,6 +515,12 @@ impl Page {
             prefs.devtools_server_enabled = true;
             prefs.devtools_server_listen_address = "127.0.0.1:7000".to_string();
         }
+        // CSS counters (counter-reset, counter-increment, counter-set): Phai's counters in Servo's
+        // layout (patches/servo/0006) need Stylo to read them; Servo's preferences have no switch
+        // for it. Set before Servo starts, so its own stylesheet is read with them.
+        if !std::env::var("PHAI_PREFS_OFF").unwrap_or_default().split(',').any(|p| p == "counters") {
+            stylo_static_prefs::set_pref!("layout.css.counters.enabled", true);
+        }
         let servo = ServoBuilder::default().opts(opts).preferences(prefs).event_loop_waker(Box::new(Waker)).build();
         // a little under the screen's frame, so a frame due is never held a whole one
         let frame_time = std::time::Duration::from_secs_f64(0.9 / phai_app::refresh_rate().max(1) as f64);

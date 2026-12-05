@@ -4,7 +4,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/phai-browser"]
-exclude = ["servo"]
+exclude = ["servo", "servo-deps"]
 
 [profile.release]
 debug = false
@@ -25,3 +25,15 @@ PYTHON3 = "python"
 # cargo cache in servo-deps/ (not in git), its changes kept in patches/webrender/
 [patch.crates-io]
 webrender = { path = "servo-deps/webrender" }
+
+# Stylo (Servo's style engine, MPL 2.0) with Phai's changes: a copy of the git checkout from the
+# local cargo cache in servo-deps/stylo (not in git), its changes kept in patches/stylo/
+[patch."https://github.com/servo/stylo"]
+selectors = { path = "servo-deps/stylo/selectors" }
+servo_arc = { path = "servo-deps/stylo/servo_arc" }
+stylo = { path = "servo-deps/stylo/style" }
+stylo_atoms = { path = "servo-deps/stylo/stylo_atoms" }
+stylo_dom = { path = "servo-deps/stylo/stylo_dom" }
+stylo_malloc_size_of = { path = "servo-deps/stylo/malloc_size_of" }
+stylo_static_prefs = { path = "servo-deps/stylo/stylo_static_prefs" }
+stylo_traits = { path = "servo-deps/stylo/style_traits" }

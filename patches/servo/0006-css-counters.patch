@@ -1,0 +1,1613 @@
+diff --git a/components/layout/counter_styles.rs b/components/layout/counter_styles.rs
+new file mode 100644
+index 000000000..a50dfb8ff
+--- /dev/null
++++ b/components/layout/counter_styles.rs
+@@ -0,0 +1,779 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! Turning a counter's value into text: CSS Counter Styles Level 3.
++//! <https://drafts.csswg.org/css-counter-styles-3/>
++//!
++//! The counter systems (section 3.1), the predefined counter styles (sections 6 and 7) and
++//! `symbols()` (section 9). Author `@counter-style` rules are not supported yet: an unknown
++//! name is drawn as `decimal`, as the specification says for an unknown style.
++
++use style::counter_style::{CounterStyle, Symbol, SymbolsType};
++
++/// The algorithm a counter style uses (section 3.1).
++enum System {
++    Cyclic(&'static [&'static str]),
++    Fixed(&'static [&'static str]),
++    Symbolic(&'static [&'static str]),
++    Alphabetic(&'static [&'static str]),
++    Numeric(&'static [&'static str]),
++    /// numeric, with the ten digits that follow this one in Unicode
++    Digits(char),
++    Additive(&'static [(u32, &'static str)]),
++    /// section 7.1, the longhand East Asian counter styles
++    EastAsian(&'static EastAsian),
++    /// section 7.2
++    Ethiopic,
++}
++
++/// A predefined counter style: its system and the descriptors that differ from the initial ones.
++struct Style {
++    system: System,
++    suffix: &'static str,
++    negative: &'static str,
++    /// the range outside of which the fallback is used; None is `auto`
++    range: Option<(i64, i64)>,
++    fallback: &'static str,
++    /// the pad descriptor: the minimum length and the symbol
++    pad: (usize, &'static str),
++}
++
++const fn style(system: System) -> Style {
++    Style {
++        system,
++        suffix: ". ",
++        negative: "-",
++        range: None,
++        fallback: "decimal",
++        pad: (0, ""),
++    }
++}
++
++/// The longhand East Asian counter styles (section 7.1).
++struct EastAsian {
++    digits: [&'static str; 10],
++    /// the markers of tens, hundreds and thousands
++    markers: [&'static str; 3],
++    negative: &'static str,
++    kind: EastAsianKind,
++}
++
++#[derive(PartialEq)]
++enum EastAsianKind {
++    ChineseInformal,
++    ChineseFormal,
++    /// Japanese and Korean informal: a 1 before a digit marker is left out
++    Informal,
++    /// Japanese and Korean formal
++    Formal,
++}
++
++impl EastAsianKind {
++    fn chinese(&self) -> bool {
++        matches!(self, Self::ChineseInformal | Self::ChineseFormal)
++    }
++}
++
++const SIMP_INFORMAL: EastAsian = EastAsian {
++    digits: ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"],
++    markers: ["十", "百", "千"],
++    negative: "负",
++    kind: EastAsianKind::ChineseInformal,
++};
++const SIMP_FORMAL: EastAsian = EastAsian {
++    digits: ["零", "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖"],
++    markers: ["拾", "佰", "仟"],
++    negative: "负",
++    kind: EastAsianKind::ChineseFormal,
++};
++const TRAD_INFORMAL: EastAsian = EastAsian {
++    digits: ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"],
++    markers: ["十", "百", "千"],
++    negative: "負",
++    kind: EastAsianKind::ChineseInformal,
++};
++const TRAD_FORMAL: EastAsian = EastAsian {
++    digits: ["零", "壹", "貳", "參", "肆", "伍", "陸", "柒", "捌", "玖"],
++    markers: ["拾", "佰", "仟"],
++    negative: "負",
++    kind: EastAsianKind::ChineseFormal,
++};
++const JAPANESE_INFORMAL: EastAsian = EastAsian {
++    digits: ["〇", "一", "二", "三", "四", "五", "六", "七", "八", "九"],
++    markers: ["十", "百", "千"],
++    negative: "マイナス",
++    kind: EastAsianKind::Informal,
++};
++const JAPANESE_FORMAL: EastAsian = EastAsian {
++    digits: ["零", "壱", "弐", "参", "四", "伍", "六", "七", "八", "九"],
++    markers: ["拾", "百", "阡"],
++    negative: "マイナス",
++    kind: EastAsianKind::Formal,
++};
++const KOREAN_HANGUL_FORMAL: EastAsian = EastAsian {
++    digits: ["영", "일", "이", "삼", "사", "오", "육", "칠", "팔", "구"],
++    markers: ["십", "백", "천"],
++    negative: "마이너스 ",
++    kind: EastAsianKind::Formal,
++};
++const KOREAN_HANJA_INFORMAL: EastAsian = EastAsian {
++    digits: ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"],
++    markers: ["十", "百", "千"],
++    negative: "마이너스 ",
++    kind: EastAsianKind::Informal,
++};
++const KOREAN_HANJA_FORMAL: EastAsian = EastAsian {
++    digits: ["零", "壹", "貳", "參", "四", "五", "六", "七", "八", "九"],
++    markers: ["拾", "百", "仟"],
++    negative: "마이너스 ",
++    kind: EastAsianKind::Formal,
++};
++
++const LOWER_ROMAN: &[(u32, &str)] = &[
++    (1000, "m"),
++    (900, "cm"),
++    (500, "d"),
++    (400, "cd"),
++    (100, "c"),
++    (90, "xc"),
++    (50, "l"),
++    (40, "xl"),
++    (10, "x"),
++    (9, "ix"),
++    (5, "v"),
++    (4, "iv"),
++    (1, "i"),
++];
++const UPPER_ROMAN: &[(u32, &str)] = &[
++    (1000, "M"),
++    (900, "CM"),
++    (500, "D"),
++    (400, "CD"),
++    (100, "C"),
++    (90, "XC"),
++    (50, "L"),
++    (40, "XL"),
++    (10, "X"),
++    (9, "IX"),
++    (5, "V"),
++    (4, "IV"),
++    (1, "I"),
++];
++const UPPER_ARMENIAN: &[(u32, &str)] = &[
++    (9000, "Ք"),
++    (8000, "Փ"),
++    (7000, "Ւ"),
++    (6000, "Ց"),
++    (5000, "Ր"),
++    (4000, "Տ"),
++    (3000, "Վ"),
++    (2000, "Ս"),
++    (1000, "Ռ"),
++    (900, "Ջ"),
++    (800, "Պ"),
++    (700, "Չ"),
++    (600, "Ո"),
++    (500, "Շ"),
++    (400, "Ն"),
++    (300, "Յ"),
++    (200, "Մ"),
++    (100, "Ճ"),
++    (90, "Ղ"),
++    (80, "Ձ"),
++    (70, "Հ"),
++    (60, "Կ"),
++    (50, "Ծ"),
++    (40, "Խ"),
++    (30, "Լ"),
++    (20, "Ի"),
++    (10, "Ժ"),
++    (9, "Թ"),
++    (8, "Ը"),
++    (7, "Է"),
++    (6, "Զ"),
++    (5, "Ե"),
++    (4, "Դ"),
++    (3, "Գ"),
++    (2, "Բ"),
++    (1, "Ա"),
++];
++const LOWER_ARMENIAN: &[(u32, &str)] = &[
++    (9000, "ք"),
++    (8000, "փ"),
++    (7000, "ւ"),
++    (6000, "ց"),
++    (5000, "ր"),
++    (4000, "տ"),
++    (3000, "վ"),
++    (2000, "ս"),
++    (1000, "ռ"),
++    (900, "ջ"),
++    (800, "պ"),
++    (700, "չ"),
++    (600, "ո"),
++    (500, "շ"),
++    (400, "ն"),
++    (300, "յ"),
++    (200, "մ"),
++    (100, "ճ"),
++    (90, "ղ"),
++    (80, "ձ"),
++    (70, "հ"),
++    (60, "կ"),
++    (50, "ծ"),
++    (40, "խ"),
++    (30, "լ"),
++    (20, "ի"),
++    (10, "ժ"),
++    (9, "թ"),
++    (8, "ը"),
++    (7, "է"),
++    (6, "զ"),
++    (5, "ե"),
++    (4, "դ"),
++    (3, "գ"),
++    (2, "բ"),
++    (1, "ա"),
++];
++const GEORGIAN: &[(u32, &str)] = &[
++    (10000, "ჵ"),
++    (9000, "ჰ"),
++    (8000, "ჯ"),
++    (7000, "ჴ"),
++    (6000, "ხ"),
++    (5000, "ჭ"),
++    (4000, "წ"),
++    (3000, "ძ"),
++    (2000, "ც"),
++    (1000, "ჩ"),
++    (900, "შ"),
++    (800, "ყ"),
++    (700, "ღ"),
++    (600, "ქ"),
++    (500, "ფ"),
++    (400, "ჳ"),
++    (300, "ტ"),
++    (200, "ს"),
++    (100, "რ"),
++    (90, "ჟ"),
++    (80, "პ"),
++    (70, "ო"),
++    (60, "ჲ"),
++    (50, "ნ"),
++    (40, "მ"),
++    (30, "ლ"),
++    (20, "კ"),
++    (10, "ი"),
++    (9, "თ"),
++    (8, "ჱ"),
++    (7, "ზ"),
++    (6, "ვ"),
++    (5, "ე"),
++    (4, "დ"),
++    (3, "გ"),
++    (2, "ბ"),
++    (1, "ა"),
++];
++const HEBREW: &[(u32, &str)] = &[
++    (10000, "י׳"),
++    (9000, "ט׳"),
++    (8000, "ח׳"),
++    (7000, "ז׳"),
++    (6000, "ו׳"),
++    (5000, "ה׳"),
++    (4000, "ד׳"),
++    (3000, "ג׳"),
++    (2000, "ב׳"),
++    (1000, "א׳"),
++    (400, "ת"),
++    (300, "ש"),
++    (200, "ר"),
++    (100, "ק"),
++    (90, "צ"),
++    (80, "פ"),
++    (70, "ע"),
++    (60, "ס"),
++    (50, "נ"),
++    (40, "מ"),
++    (30, "ל"),
++    (20, "כ"),
++    (19, "יט"),
++    (18, "יח"),
++    (17, "יז"),
++    (16, "טז"),
++    (15, "טו"),
++    (10, "י"),
++    (9, "ט"),
++    (8, "ח"),
++    (7, "ז"),
++    (6, "ו"),
++    (5, "ה"),
++    (4, "ד"),
++    (3, "ג"),
++    (2, "ב"),
++    (1, "א"),
++];
++
++const LOWER_ALPHA: &[&str] = &[
++    "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s",
++    "t", "u", "v", "w", "x", "y", "z",
++];
++const UPPER_ALPHA: &[&str] = &[
++    "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S",
++    "T", "U", "V", "W", "X", "Y", "Z",
++];
++const LOWER_GREEK: &[&str] = &[
++    "α", "β", "γ", "δ", "ε", "ζ", "η", "θ", "ι", "κ", "λ", "μ", "ν", "ξ", "ο", "π", "ρ", "σ", "τ",
++    "υ", "φ", "χ", "ψ", "ω",
++];
++const HIRAGANA: &[&str] = &[
++    "あ", "い", "う", "え", "お", "か", "き", "く", "け", "こ", "さ", "し", "す", "せ", "そ", "た",
++    "ち", "つ", "て", "と", "な", "に", "ぬ", "ね", "の", "は", "ひ", "ふ", "へ", "ほ", "ま", "み",
++    "む", "め", "も", "や", "ゆ", "よ", "ら", "り", "る", "れ", "ろ", "わ", "ゐ", "ゑ", "を", "ん",
++];
++const HIRAGANA_IROHA: &[&str] = &[
++    "い", "ろ", "は", "に", "ほ", "へ", "と", "ち", "り", "ぬ", "る", "を", "わ", "か", "よ", "た",
++    "れ", "そ", "つ", "ね", "な", "ら", "む", "う", "ゐ", "の", "お", "く", "や", "ま", "け", "ふ",
++    "こ", "え", "て", "あ", "さ", "き", "ゆ", "め", "み", "し", "ゑ", "ひ", "も", "せ", "す",
++];
++const KATAKANA: &[&str] = &[
++    "ア", "イ", "ウ", "エ", "オ", "カ", "キ", "ク", "ケ", "コ", "サ", "シ", "ス", "セ", "ソ", "タ",
++    "チ", "ツ", "テ", "ト", "ナ", "ニ", "ヌ", "ネ", "ノ", "ハ", "ヒ", "フ", "ヘ", "ホ", "マ", "ミ",
++    "ム", "メ", "モ", "ヤ", "ユ", "ヨ", "ラ", "リ", "ル", "レ", "ロ", "ワ", "ヰ", "ヱ", "ヲ", "ン",
++];
++const KATAKANA_IROHA: &[&str] = &[
++    "イ", "ロ", "ハ", "ニ", "ホ", "ヘ", "ト", "チ", "リ", "ヌ", "ル", "ヲ", "ワ", "カ", "ヨ", "タ",
++    "レ", "ソ", "ツ", "ネ", "ナ", "ラ", "ム", "ウ", "ヰ", "ノ", "オ", "ク", "ヤ", "マ", "ケ", "フ",
++    "コ", "エ", "テ", "ア", "サ", "キ", "ユ", "メ", "ミ", "シ", "ヱ", "ヒ", "モ", "セ", "ス",
++];
++const CJK_DECIMAL: &[&str] = &["〇", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
++const CJK_EARTHLY_BRANCH: &[&str] = &[
++    "子", "丑", "寅", "卯", "辰", "巳", "午", "未", "申", "酉", "戌", "亥",
++];
++const CJK_HEAVENLY_STEM: &[&str] = &["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸"];
++
++const IDEOGRAPHIC_COMMA: &str = "、";
++
++/// The predefined counter styles, by name (sections 6 and 7). `rtl`: the direction of the
++/// marker, for `disclosure-closed`.
++fn predefined(name: &str, rtl: bool) -> Option<Style> {
++    let digits = |zero| Some(style(System::Digits(zero)));
++    let east_asian = |table: &'static EastAsian, fallback| {
++        let korean = table.negative.starts_with('마');
++        Some(Style {
++            suffix: if korean { ", " } else { IDEOGRAPHIC_COMMA },
++            negative: table.negative,
++            range: Some((-9999, 9999)),
++            fallback,
++            ..style(System::EastAsian(table))
++        })
++    };
++    let alphabetic_cjk = |symbols| {
++        Some(Style {
++            suffix: IDEOGRAPHIC_COMMA,
++            fallback: "cjk-decimal",
++            ..style(System::Alphabetic(symbols))
++        })
++    };
++    let kana = |symbols| {
++        Some(Style {
++            suffix: IDEOGRAPHIC_COMMA,
++            ..style(System::Alphabetic(symbols))
++        })
++    };
++    let symbol = |s| {
++        Some(Style {
++            suffix: " ",
++            ..style(System::Cyclic(s))
++        })
++    };
++    let additive = |tuples, range| {
++        Some(Style {
++            range: Some(range),
++            ..style(System::Additive(tuples))
++        })
++    };
++    match name {
++        "decimal" => digits('0'),
++        "decimal-leading-zero" => Some(Style {
++            pad: (2, "0"),
++            ..style(System::Digits('0'))
++        }),
++        "arabic-indic" => digits('\u{660}'),
++        "bengali" => digits('\u{9E6}'),
++        "cambodian" | "khmer" => digits('\u{17E0}'),
++        "devanagari" => digits('\u{966}'),
++        "gujarati" => digits('\u{AE6}'),
++        "gurmukhi" => digits('\u{A66}'),
++        "kannada" => digits('\u{CE6}'),
++        "lao" => digits('\u{ED0}'),
++        "malayalam" => digits('\u{D66}'),
++        "mongolian" => digits('\u{1810}'),
++        "myanmar" => digits('\u{1040}'),
++        "oriya" => digits('\u{B66}'),
++        "persian" => digits('\u{6F0}'),
++        "tamil" => digits('\u{BE6}'),
++        "telugu" => digits('\u{C66}'),
++        "thai" => digits('\u{E50}'),
++        "tibetan" => digits('\u{F20}'),
++        "cjk-decimal" => Some(Style {
++            suffix: IDEOGRAPHIC_COMMA,
++            ..style(System::Numeric(CJK_DECIMAL))
++        }),
++        "lower-roman" => additive(LOWER_ROMAN, (1, 3999)),
++        "upper-roman" => additive(UPPER_ROMAN, (1, 3999)),
++        "armenian" | "upper-armenian" => additive(UPPER_ARMENIAN, (1, 9999)),
++        "lower-armenian" => additive(LOWER_ARMENIAN, (1, 9999)),
++        "georgian" => additive(GEORGIAN, (1, 19999)),
++        "hebrew" => additive(HEBREW, (1, 10999)),
++        "lower-alpha" | "lower-latin" => Some(style(System::Alphabetic(LOWER_ALPHA))),
++        "upper-alpha" | "upper-latin" => Some(style(System::Alphabetic(UPPER_ALPHA))),
++        "lower-greek" => Some(style(System::Alphabetic(LOWER_GREEK))),
++        "hiragana" => kana(HIRAGANA),
++        "hiragana-iroha" => kana(HIRAGANA_IROHA),
++        "katakana" => kana(KATAKANA),
++        "katakana-iroha" => kana(KATAKANA_IROHA),
++        "cjk-earthly-branch" => alphabetic_cjk(CJK_EARTHLY_BRANCH),
++        "cjk-heavenly-stem" => alphabetic_cjk(CJK_HEAVENLY_STEM),
++        "disc" => symbol(&["\u{2022}"]),
++        "circle" => symbol(&["\u{25E6}"]),
++        "square" => symbol(&["\u{25AA}"]),
++        "disclosure-open" => symbol(&["\u{25BE}"]),
++        "disclosure-closed" => symbol(if rtl { &["\u{25C2}"] } else { &["\u{25B8}"] }),
++        "simp-chinese-informal" => east_asian(&SIMP_INFORMAL, "cjk-decimal"),
++        "simp-chinese-formal" => east_asian(&SIMP_FORMAL, "cjk-decimal"),
++        "trad-chinese-informal" | "cjk-ideographic" => east_asian(&TRAD_INFORMAL, "cjk-decimal"),
++        "trad-chinese-formal" => east_asian(&TRAD_FORMAL, "cjk-decimal"),
++        "japanese-informal" => east_asian(&JAPANESE_INFORMAL, "cjk-decimal"),
++        "japanese-formal" => east_asian(&JAPANESE_FORMAL, "cjk-decimal"),
++        "korean-hangul-formal" => east_asian(&KOREAN_HANGUL_FORMAL, "decimal"),
++        "korean-hanja-informal" => east_asian(&KOREAN_HANJA_INFORMAL, "decimal"),
++        "korean-hanja-formal" => east_asian(&KOREAN_HANJA_FORMAL, "decimal"),
++        "ethiopic-numeric" => Some(Style {
++            suffix: "/ ",
++            range: Some((1, i64::MAX)),
++            ..style(System::Ethiopic)
++        }),
++        _ => None,
++    }
++}
++
++/// The counter's representation in a style, without its suffix: "generate a counter
++/// representation" (section 2).
++pub(crate) fn representation(counter_style: &CounterStyle, value: i32, rtl: bool) -> String {
++    match counter_style {
++        CounterStyle::None => String::new(),
++        CounterStyle::String(string) => string.to_string(),
++        CounterStyle::Name(name) => named(&name.0, value, rtl, 0),
++        CounterStyle::Symbols { ty, symbols } => {
++            let symbols: Vec<&str> = symbols.0.iter().map(symbol_str).collect();
++            let value = value as i64;
++            let text = match ty {
++                SymbolsType::Cyclic => cyclic(&symbols, value),
++                SymbolsType::Fixed => fixed(&symbols, 1, value),
++                SymbolsType::Symbolic => symbolic(&symbols, value.abs()),
++                SymbolsType::Alphabetic => alphabetic(&symbols, value.abs()),
++                SymbolsType::Numeric => numeric(&symbols, value.abs()),
++            };
++            match text {
++                // symbols() uses the negative sign "-" of the initial descriptor, and decimal as
++                // its fallback
++                Some(text) if value < 0 && !matches!(ty, SymbolsType::Cyclic | SymbolsType::Fixed) => {
++                    format!("-{text}")
++                },
++                Some(text) => text,
++                None => named("decimal", value as i32, rtl, 0),
++            }
++        },
++    }
++}
++
++/// The suffix a `::marker` puts after the counter in this style.
++pub(crate) fn suffix(counter_style: &CounterStyle, rtl: bool) -> String {
++    match counter_style {
++        CounterStyle::None | CounterStyle::String(_) => String::new(),
++        CounterStyle::Name(name) => predefined(&name.0, rtl)
++            .map(|style| style.suffix)
++            .unwrap_or(". ")
++            .to_owned(),
++        CounterStyle::Symbols { .. } => " ".to_owned(),
++    }
++}
++
++fn symbol_str(symbol: &Symbol) -> &str {
++    match symbol {
++        Symbol::String(string) => string,
++        Symbol::Ident(ident) => &ident.0,
++    }
++}
++
++fn named(name: &str, value: i32, rtl: bool, depth: u32) -> String {
++    // an unknown style is drawn as decimal
++    let Some(style) = predefined(name, rtl) else {
++        return named("decimal", value, rtl, depth);
++    };
++    let value = value as i64;
++    let uses_negative = !matches!(style.system, System::Cyclic(_) | System::Fixed(_));
++    let in_range = match style.range {
++        Some((low, high)) => (low..=high).contains(&value),
++        // auto: alphabetic and symbolic count from 1, the others take every value
++        None => match style.system {
++            System::Alphabetic(_) | System::Symbolic(_) => value >= 1,
++            _ => true,
++        },
++    };
++    let text = if in_range {
++        let magnitude = if uses_negative { value.abs() } else { value };
++        match &style.system {
++            System::Cyclic(symbols) => cyclic(symbols, magnitude),
++            System::Fixed(symbols) => fixed(symbols, 1, magnitude),
++            System::Symbolic(symbols) => symbolic(symbols, magnitude),
++            System::Alphabetic(symbols) => alphabetic(symbols, magnitude),
++            System::Numeric(symbols) => numeric(symbols, magnitude),
++            System::Digits(zero) => Some(digits(*zero, magnitude)),
++            System::Additive(tuples) => additive(tuples, magnitude),
++            System::EastAsian(table) => Some(east_asian(table, magnitude)),
++            System::Ethiopic => Some(ethiopic(magnitude)),
++        }
++    } else {
++        None
++    };
++    let Some(mut text) = text else {
++        // out of range, or the system cannot draw the value: the fallback style
++        if depth > 4 || style.fallback == name {
++            return digits('0', value.abs()).to_string();
++        }
++        return named(style.fallback, value as i32, rtl, depth + 1);
++    };
++    let (pad_length, pad) = style.pad;
++    let length = text.chars().count() + if value < 0 && uses_negative { style.negative.chars().count() } else { 0 };
++    if pad_length > length {
++        text = pad.repeat(pad_length - length) + &text;
++    }
++    if value < 0 && uses_negative {
++        text = format!("{}{}", style.negative, text);
++    }
++    text
++}
++
++/// 3.1.1 cyclic
++fn cyclic(symbols: &[&str], value: i64) -> Option<String> {
++    let n = symbols.len() as i64;
++    (n > 0).then(|| symbols[(value - 1).rem_euclid(n) as usize].to_owned())
++}
++
++/// 3.1.2 fixed
++fn fixed(symbols: &[&str], first: i64, value: i64) -> Option<String> {
++    let index = value.checked_sub(first)?;
++    (0..symbols.len() as i64)
++        .contains(&index)
++        .then(|| symbols[index as usize].to_owned())
++}
++
++/// 3.1.3 symbolic
++fn symbolic(symbols: &[&str], value: i64) -> Option<String> {
++    let n = symbols.len() as i64;
++    if n == 0 || value < 1 {
++        return None;
++    }
++    let repeat = (value + n - 1) / n;
++    // a very long representation is not drawn (the specification lets a user agent stop at 60)
++    (repeat <= 60).then(|| symbols[((value - 1) % n) as usize].repeat(repeat as usize))
++}
++
++/// 3.1.4 alphabetic
++fn alphabetic(symbols: &[&str], mut value: i64) -> Option<String> {
++    let n = symbols.len() as i64;
++    if n < 2 || value < 1 {
++        return None;
++    }
++    let mut parts = Vec::new();
++    while value != 0 {
++        value -= 1;
++        parts.push(symbols[(value % n) as usize]);
++        value /= n;
++    }
++    Some(parts.into_iter().rev().collect())
++}
++
++/// 3.1.5 numeric
++fn numeric(symbols: &[&str], mut value: i64) -> Option<String> {
++    let n = symbols.len() as i64;
++    if n < 2 {
++        return None;
++    }
++    if value == 0 {
++        return Some(symbols[0].to_owned());
++    }
++    let mut parts = Vec::new();
++    while value != 0 {
++        parts.push(symbols[(value % n) as usize]);
++        value /= n;
++    }
++    Some(parts.into_iter().rev().collect())
++}
++
++/// numeric, with ten consecutive digits starting at `zero`
++fn digits(zero: char, value: i64) -> String {
++    value
++        .to_string()
++        .chars()
++        .map(|c| char::from_u32(zero as u32 + c.to_digit(10).unwrap_or(0)).unwrap_or(c))
++        .collect()
++}
++
++/// 3.1.6 additive
++fn additive(tuples: &[(u32, &str)], mut value: i64) -> Option<String> {
++    if value == 0 {
++        return tuples
++            .iter()
++            .find(|(weight, _)| *weight == 0)
++            .map(|(_, symbol)| symbol.to_string());
++    }
++    let mut text = String::new();
++    for (weight, symbol) in tuples {
++        let weight = *weight as i64;
++        if weight == 0 || weight > value {
++            continue;
++        }
++        let repeat = value / weight;
++        if repeat > 60 {
++            return None;
++        }
++        text.push_str(&symbol.repeat(repeat as usize));
++        value -= weight * repeat;
++        if value == 0 {
++            return Some(text);
++        }
++    }
++    None
++}
++
++/// 7.1 The longhand East Asian counter styles, for a value from 0 to 9999.
++fn east_asian(table: &EastAsian, value: i64) -> String {
++    if value == 0 {
++        return table.digits[0].to_owned();
++    }
++    // the digits from the thousands down, each with its marker (None for the ones)
++    let all: Vec<(usize, Option<&str>)> = (0..4)
++        .rev()
++        .map(|place| {
++            let digit = (value / 10_i64.pow(place)) % 10;
++            let marker = place.checked_sub(1).map(|i| table.markers[i as usize]);
++            (digit as usize, marker)
++        })
++        .skip_while(|(digit, _)| *digit == 0)
++        .collect();
++    let mut text = String::new();
++    let mut zero_pending = false;
++    for (index, (digit, marker)) in all.iter().enumerate() {
++        if *digit == 0 {
++            // Chinese: a run of zeros between digits is one zero; trailing zeros are dropped.
++            // Japanese and Korean leave zeros out.
++            zero_pending = table.kind.chinese();
++            continue;
++        }
++        if zero_pending {
++            text.push_str(table.digits[0]);
++            zero_pending = false;
++        }
++        let leave_out_one = *digit == 1 &&
++            marker.is_some() &&
++            match table.kind {
++                // 10 to 19: the tens digit is left out
++                EastAsianKind::ChineseInformal => index == 0 && all.len() == 2,
++                EastAsianKind::Informal => true,
++                _ => false,
++            };
++        if !leave_out_one {
++            text.push_str(table.digits[*digit]);
++        }
++        if let Some(marker) = marker {
++            text.push_str(marker);
++        }
++    }
++    text
++}
++
++/// 7.2 Ethiopic numeric, for a value of 1 or more.
++fn ethiopic(value: i64) -> String {
++    const ONES: [&str; 10] = ["", "፩", "፪", "፫", "፬", "፭", "፮", "፯", "፰", "፱"];
++    const TENS: [&str; 10] = ["", "፲", "፳", "፴", "፵", "፶", "፷", "፸", "፹", "፺"];
++    if value == 1 {
++        return "፩".to_owned();
++    }
++    // groups of two digits, the least significant first
++    let mut groups = Vec::new();
++    let mut rest = value;
++    while rest > 0 {
++        groups.push(rest % 100);
++        rest /= 100;
++    }
++    let last = groups.len() - 1;
++    let mut text = String::new();
++    for (index, group) in groups.iter().enumerate().rev() {
++        let odd = index % 2 == 1;
++        let removed = *group == 0 || (*group == 1 && (index == last || odd));
++        if !removed {
++            text.push_str(TENS[(group / 10) as usize]);
++            text.push_str(ONES[(group % 10) as usize]);
++        }
++        if odd && *group != 0 {
++            text.push('፻');
++        }
++        if !odd && index != 0 {
++            text.push('፼');
++        }
++    }
++    text
++}
++
++#[cfg(test)]
++mod tests {
++    use super::named;
++
++    #[test]
++    fn predefined_styles() {
++        // values from the Web Platform Tests (css/css-counter-styles/*)
++        for (name, value, text) in [
++            ("decimal", -5, "-5"),
++            ("decimal-leading-zero", 7, "07"),
++            ("decimal-leading-zero", -7, "-7"),
++            ("thai", 1865, "๑๘๖๕"),
++            ("thai", 0, "๐"),
++            ("lower-roman", 9, "ix"),
++            ("upper-roman", 3999, "MMMCMXCIX"),
++            ("lower-roman", 4000, "4000"),
++            ("lower-armenian", 9999, "քջղթ"),
++            ("lower-armenian", 1865, "ռպկե"),
++            ("georgian", 19999, "ჵჰშჟთ"),
++            ("hebrew", 10999, "י׳תתקצט"),
++            ("lower-alpha", 27, "aa"),
++            ("lower-alpha", 0, "0"),
++            ("cjk-earthly-branch", 13, "一三"),
++            ("cjk-decimal", 1005, "一〇〇五"),
++            ("khmer", 1060, "១០៦០"),
++            ("japanese-formal", 9999, "九阡九百九拾九"),
++            ("japanese-formal", -11, "マイナス壱拾壱"),
++            ("japanese-informal", -11, "マイナス十一"),
++            ("japanese-informal", 10000, "一〇〇〇〇"),
++            ("korean-hangul-formal", -11, "마이너스 일십일"),
++            ("korean-hanja-informal", 9999, "九千九百九十九"),
++            ("korean-hangul-formal", 10000, "10000"),
++            ("simp-chinese-informal", -10, "负十"),
++            ("simp-chinese-informal", 1005, "一千零五"),
++            ("simp-chinese-informal", 110, "一百一十"),
++            ("trad-chinese-formal", 9999, "玖仟玖佰玖拾玖"),
++            ("trad-chinese-formal", -11, "負壹拾壹"),
++            ("ethiopic-numeric", 100, "፻"),
++            ("ethiopic-numeric", 10000, "፼"),
++            ("ethiopic-numeric", 1000001, "፻፼፩"),
++            ("ethiopic-numeric", 78010092, "፸፰፻፩፼፺፪"),
++            ("ethiopic-numeric", 0, "0"),
++            ("unknown-style", 3, "3"),
++        ] {
++            assert_eq!(named(name, value, false, 0), text, "{name} {value}");
++        }
++    }
++}
+diff --git a/components/layout/counters.rs b/components/layout/counters.rs
+new file mode 100644
+index 000000000..de1d2fe37
+--- /dev/null
++++ b/components/layout/counters.rs
+@@ -0,0 +1,422 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! CSS counters: <https://drafts.csswg.org/css-lists-3/#auto-numbering>
++//!
++//! The value of a counter depends on every element before it in tree order, while boxes are
++//! built in parallel. So the first box in a layout that needs a counter walks the whole
++//! document once, in tree order (an element, its `::marker`, its `::before`, its children, its
++//! `::after`), applying `counter-reset`, `counter-increment` and `counter-set` with their
++//! scopes, and keeps the text every `::marker` and every `counter()` / `counters()` will show.
++//! HTML's `<ol start>`, `<ol reversed>` and `<li value>` reach it as `counter-reset` and
++//! `counter-set` (presentational hints, script's element.rs).
++
++use std::collections::HashMap;
++use std::sync::OnceLock;
++
++use layout_api::{LayoutElement, LayoutNode};
++use script::layout_dom::ServoLayoutNode;
++use servo_arc::Arc as ServoArc;
++use style::computed_values::direction::T as Direction;
++use style::counter_style::CounterStyle;
++use style::dom::OpaqueNode;
++use style::properties::ComputedValues;
++use style::selector_parser::PseudoElement;
++use style::values::generics::counters::{Content, ContentItem};
++use stylo_atoms::Atom;
++
++use crate::context::LayoutContext;
++use crate::counter_styles;
++use crate::dom::NodeExt;
++
++/// Which box of an element a text belongs to.
++#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
++pub(crate) enum Part {
++    Marker,
++    Before,
++    After,
++}
++
++impl Part {
++    fn of(pseudo: Option<PseudoElement>) -> Option<Self> {
++        match pseudo? {
++            PseudoElement::Marker => Some(Part::Marker),
++            PseudoElement::Before => Some(Part::Before),
++            PseudoElement::After => Some(Part::After),
++            _ => None,
++        }
++    }
++}
++
++/// The counters' text for one layout: for each pseudo-element, the text of each of its
++/// `counter()` and `counters()` in order, or for a `::marker` of `content: normal` its marker
++/// string.
++#[derive(Clone, Debug, Default, PartialEq)]
++pub(crate) struct CounterTable {
++    texts: HashMap<(OpaqueNode, Part), Vec<String>>,
++}
++
++/// Made at most once per layout, by the first box that asks.
++#[derive(Default)]
++pub(crate) struct Counters {
++    table: OnceLock<CounterTable>,
++}
++
++impl Counters {
++    /// The texts for a pseudo-element (`node` is its node, with its pseudo-element chain).
++    pub(crate) fn texts(&self, context: &LayoutContext, node: ServoLayoutNode<'_>) -> Option<&[String]> {
++        let chain = node.pseudo_element_chain();
++        // a nested pseudo-element (::before::marker) is not counted yet
++        if chain.secondary.is_some() {
++            return None;
++        }
++        let part = Part::of(chain.primary)?;
++        let table = self.table.get_or_init(|| {
++            // the document's root, from any node of it
++            let mut root = node;
++            #[expect(unsafe_code)]
++            while let Some(parent) = unsafe { root.dangerous_flat_tree_parent() } {
++                root = parent;
++            }
++            let mut walk = Walk {
++                context,
++                counters: Vec::new(),
++                document: Vec::new(),
++                levels: Vec::new(),
++                table: CounterTable::default(),
++                list_item: Atom::from("list-item"),
++            };
++            for child in root.flat_tree_children() {
++                walk.element(child);
++            }
++            walk.table
++        });
++        table.texts.get(&(node.opaque(), part)).map(Vec::as_slice)
++    }
++
++    /// The table made in this layout, if a box needed one.
++    pub(crate) fn table(&self) -> Option<&CounterTable> {
++        self.table.get()
++    }
++}
++
++/// A counter: its name, its value, and whether it is `reversed()`.
++struct Counter {
++    name: Atom,
++    value: i32,
++    reversed: bool,
++}
++
++struct Walk<'a, 'b> {
++    context: &'a LayoutContext<'b>,
++    /// The counters in scope, outermost first. A counter made by an element is in scope for
++    /// that element, its descendants, its following siblings and theirs: it stays here until
++    /// its parent's children have all been walked.
++    counters: Vec<Counter>,
++    /// Counters incremented or set with no counter of the name in scope: made at the
++    /// document's root, as Gecko and Blink do (the Web Platform Tests' counter-slot-order and
++    /// counter-order-display-contents expect it), outside every other scope
++    document: Vec<Counter>,
++    /// For each element whose children are being walked, where its children's counters begin
++    levels: Vec<usize>,
++    table: CounterTable,
++    /// the name of the list items' own counter
++    list_item: Atom,
++}
++
++impl Walk<'_, '_> {
++    fn element(&mut self, node: ServoLayoutNode<'_>) {
++        if node.as_element().is_none() {
++            return;
++        }
++        let style = node.style(&self.context.style_context);
++        // an element that is not rendered does not touch counters
++        if style.get_box().display.is_none() {
++            return;
++        }
++        let owner = node.opaque();
++
++        // the counter properties, in their order: reset, increment, set
++        // (https://drafts.csswg.org/css-lists-3/#counter-properties)
++        let counters = style.get_counters();
++        for reset in counters.counter_reset.iter() {
++            self.instantiate(node, reset.name.0.clone(), reset.value, reset.is_reversed, &style);
++        }
++
++        let mut increments_list_item = false;
++        for increment in counters.counter_increment.iter() {
++            increments_list_item |= increment.name.0 == self.list_item;
++            self.increment(node, &increment.name.0, increment.value, &style);
++        }
++        // a list item increments list-item by one (by minus one in a reversed list) unless
++        // counter-increment names it
++        let list_item = style.get_box().display.is_list_item();
++        if list_item && !increments_list_item {
++            let reversed = self
++                .innermost(&self.list_item)
++                .is_some_and(|counter| counter.reversed);
++            self.increment(node, &self.list_item.clone(), if reversed { -1 } else { 1 }, &style);
++        }
++        for set in counters.counter_set.iter() {
++            self.set(node, &set.name.0, set.value, &style);
++        }
++        let scope = self.counters.len();
++        self.levels.push(scope);
++        if list_item {
++            self.pseudo(node, PseudoElement::Marker, owner);
++        }
++        self.pseudo(node, PseudoElement::Before, owner);
++        for child in node.flat_tree_children() {
++            self.element(child);
++        }
++        self.pseudo(node, PseudoElement::After, owner);
++        // the counters this element's children made go out of scope
++        self.levels.pop();
++        self.counters.truncate(scope);
++    }
++
++    /// A `::marker`, `::before` or `::after`: its own counter properties, then the text of its
++    /// counters.
++    fn pseudo(&mut self, node: ServoLayoutNode<'_>, pseudo: PseudoElement, owner: OpaqueNode) {
++        let Some(pseudo_node) = node.with_pseudo(pseudo) else {
++            return;
++        };
++        let Some(element) = pseudo_node.as_element() else {
++            return;
++        };
++        let style = element.style(&self.context.style_context);
++        let generated = match pseudo {
++            PseudoElement::Marker => !matches!(style.get_counters().content, Content::None),
++            _ => !style.ineffective_content_property(),
++        };
++        if !generated || style.get_box().display.is_none() {
++            return;
++        }
++        // a ::before or ::after is a child of its element, so the counters it makes stay in
++        // scope for the element's children; a ::marker's are its own
++        let counters = style.get_counters();
++        let scope = self.counters.len();
++        if pseudo == PseudoElement::Marker {
++            self.levels.push(scope);
++        }
++        for reset in counters.counter_reset.iter() {
++            self.instantiate(pseudo_node, reset.name.0.clone(), reset.value, reset.is_reversed, &style);
++        }
++        for increment in counters.counter_increment.iter() {
++            self.increment(pseudo_node, &increment.name.0, increment.value, &style);
++        }
++        for set in counters.counter_set.iter() {
++            self.set(pseudo_node, &set.name.0, set.value, &style);
++        }
++
++        let rtl = style.get_inherited_box().direction == Direction::Rtl;
++        let texts = match &style.get_counters().content {
++            Content::Items(items) => items
++                .items
++                .iter()
++                .filter_map(|item| match item {
++                    ContentItem::Counter(name, counter_style) => {
++                        let value = self.innermost(&name.0).map_or(0, |counter| counter.value);
++                        Some(counter_styles::representation(counter_style, value, rtl))
++                    },
++                    ContentItem::Counters(name, separator, counter_style) => {
++                        let values: Vec<String> = self
++                            .document
++                            .iter()
++                            .chain(self.counters.iter())
++                            .filter(|counter| counter.name == name.0)
++                            .map(|counter| {
++                                counter_styles::representation(counter_style, counter.value, rtl)
++                            })
++                            .collect();
++                        Some(if values.is_empty() {
++                            counter_styles::representation(counter_style, 0, rtl)
++                        } else {
++                            values.join(separator)
++                        })
++                    },
++                    _ => None,
++                })
++                .collect(),
++            // a marker's own text: https://drafts.csswg.org/css-lists-3/#marker-string
++            Content::Normal if pseudo == PseudoElement::Marker => {
++                let list_style_type = &style.get_list().list_style_type.0;
++                match list_style_type {
++                    CounterStyle::None | CounterStyle::String(_) => Vec::new(),
++                    _ => {
++                        let value = self
++                            .innermost(&self.list_item)
++                            .map_or(0, |counter| counter.value);
++                        vec![
++                            counter_styles::representation(list_style_type, value, rtl) +
++                                &counter_styles::suffix(list_style_type, rtl),
++                        ]
++                    },
++                }
++            },
++            _ => Vec::new(),
++        };
++        if pseudo == PseudoElement::Marker {
++            self.levels.pop();
++            self.counters.truncate(scope);
++        }
++        if !texts.is_empty() {
++            let part = Part::of(Some(pseudo)).expect("a counted pseudo-element");
++            self.table.texts.insert((owner, part), texts);
++        }
++    }
++
++    fn innermost(&self, name: &Atom) -> Option<&Counter> {
++        self.counters
++            .iter()
++            .rev()
++            .find(|counter| counter.name == *name)
++            .or_else(|| self.document.iter().find(|counter| counter.name == *name))
++    }
++
++    /// <https://drafts.csswg.org/css-lists-3/#instantiate-counter>
++    fn instantiate(
++        &mut self,
++        node: ServoLayoutNode<'_>,
++        name: Atom,
++        value: i32,
++        reversed: bool,
++        style: &ServoArc<ComputedValues>,
++    ) {
++        // a counter of the same name made by this element or a previous sibling is replaced:
++        // those are the ones made since this element's parent began its children
++        let level = self.levels.last().copied().unwrap_or(0);
++        if let Some(index) = self.counters.iter().rposition(|counter| counter.name == name) {
++            if index >= level {
++                self.counters.remove(index);
++            }
++        }
++        let value = if reversed && value == i32::MIN {
++            // reversed() with no value: computed when the scope is known, below
++            self.reversed_start(node, &name, style)
++        } else {
++            value
++        };
++        self.counters.push(Counter {
++            name,
++            value,
++            reversed,
++        });
++    }
++
++    fn innermost_mut(&mut self, name: &Atom) -> &mut Counter {
++        if let Some(index) = self.counters.iter().rposition(|counter| counter.name == *name) {
++            return &mut self.counters[index];
++        }
++        if let Some(index) = self.document.iter().position(|counter| counter.name == *name) {
++            return &mut self.document[index];
++        }
++        self.document.push(Counter {
++            name: name.clone(),
++            value: 0,
++            reversed: false,
++        });
++        self.document.last_mut().expect("just pushed")
++    }
++
++    fn increment(&mut self, _node: ServoLayoutNode<'_>, name: &Atom, by: i32, _style: &ServoArc<ComputedValues>) {
++        let counter = self.innermost_mut(name);
++        counter.value = counter.value.saturating_add(by);
++    }
++
++    fn set(&mut self, _node: ServoLayoutNode<'_>, name: &Atom, value: i32, _style: &ServoArc<ComputedValues>) {
++        self.innermost_mut(name).value = value;
++    }
++
++    /// The first value of `reversed(name)` given no value:
++    /// <https://drafts.csswg.org/css-lists-3/#instantiating-counters>. Walking the counter's
++    /// scope in tree order, each element that increments it adds its increment negated, until
++    /// one sets it: that value is added, and the walk ends. Then the last non-zero increment,
++    /// negated, is added once more.
++    fn reversed_start(&self, node: ServoLayoutNode<'_>, name: &Atom, _style: &ServoArc<ComputedValues>) -> i32 {
++        let mut num = 0i32;
++        let mut last = 0i32;
++        self.reversed_scope(node, name, &mut num, &mut last);
++        num.saturating_add(last)
++    }
++
++    /// Returns true when an element set the counter (the walk is over).
++    fn reversed_scope(&self, node: ServoLayoutNode<'_>, name: &Atom, num: &mut i32, last: &mut i32) -> bool {
++        for child in node.flat_tree_children() {
++            if child.as_element().is_none() {
++                continue;
++            }
++            let style = child.style(&self.context.style_context);
++            if style.get_box().display.is_none() {
++                continue;
++            }
++            let counters = style.get_counters();
++            // an element that makes a counter of the same name begins another scope
++            if counters.counter_reset.iter().any(|reset| reset.name.0 == *name) {
++                continue;
++            }
++            let explicit = counters
++                .counter_increment
++                .iter()
++                .find(|increment| increment.name.0 == *name)
++                .map(|increment| increment.value);
++            // in a reversed list, a list item counts down
++            let increment = explicit
++                .or_else(|| {
++                    (*name == self.list_item && style.get_box().display.is_list_item())
++                        .then_some(-1)
++                })
++                .unwrap_or(0);
++            let negated = increment.saturating_neg();
++            if negated != 0 {
++                *last = negated;
++            }
++            if let Some(set) = counters.counter_set.iter().find(|set| set.name.0 == *name) {
++                *num = num.saturating_add(set.value);
++                return true;
++            }
++            *num = num.saturating_add(negated);
++            if self.reversed_scope(child, name, num, last) {
++                return true;
++            }
++        }
++        false
++    }
++}
++
++/// Clears the boxes of every element whose counter text differs between two layouts, and of
++/// its ancestors, so that building the box tree again makes them anew.
++pub(crate) fn invalidate_changed(
++    root: ServoLayoutNode<'_>,
++    previous: Option<&CounterTable>,
++    now: &CounterTable,
++) {
++    fn visit<'dom>(
++        node: ServoLayoutNode<'dom>,
++        path: &mut Vec<ServoLayoutNode<'dom>>,
++        previous: Option<&CounterTable>,
++        now: &CounterTable,
++    ) {
++        for child in node.flat_tree_children() {
++            if child.as_element().is_none() {
++                continue;
++            }
++            let id = child.opaque();
++            let differs = [Part::Marker, Part::Before, Part::After].iter().any(|part| {
++                previous.and_then(|table| table.texts.get(&(id, *part))) != now.texts.get(&(id, *part))
++            });
++            if differs {
++                child.unset_all_boxes();
++                for ancestor in path.iter() {
++                    ancestor.unset_all_boxes();
++                }
++            }
++            path.push(child);
++            visit(child, path, previous, now);
++            path.pop();
++        }
++    }
++    let mut path = vec![root];
++    visit(root, &mut path, previous, now);
++}
+diff --git a/components/layout/dom_traversal.rs b/components/layout/dom_traversal.rs
+index b83cd7ae8..74e2b99db 100644
+--- a/components/layout/dom_traversal.rs
++++ b/components/layout/dom_traversal.rs
+@@ -20,7 +20,6 @@ use style::values::specified::Quotes;
+ use crate::context::LayoutContext;
+ use crate::dom::{BoxSlot, LayoutBox, NodeExt};
+ use crate::flow::inline::SharedInlineStyles;
+-use crate::lists::generate_counter_representation;
+ use crate::quotes::quotes_for_lang;
+ use crate::replaced::ReplacedContents;
+ use crate::style_ext::{
+@@ -382,6 +381,12 @@ pub(crate) fn generate_pseudo_element_content(
+ ) -> Vec<PseudoElementContentItem> {
+     match &pseudo_element_info.style.get_counters().content {
+         Content::Items(items) => {
++            // the text of each counter(), in order (counters.rs)
++            let mut counter_texts = context
++                .counters
++                .texts(context, pseudo_element_info.node)
++                .unwrap_or_default()
++                .iter();
+             items
+                 .items
+                 .iter()
+@@ -419,9 +424,10 @@ pub(crate) fn generate_pseudo_element_content(
+                             maybe_quote.map(PseudoElementContentItem::Text)
+                         },
+                         ContentItem::Counter(_, style) | ContentItem::Counters(_, _, style) => {
+-                            // TODO: Add support for counters, this assumes a value of 0.
+                             Some(PseudoElementContentItem::Text(
+-                                generate_counter_representation(style).to_string(),
++                                counter_texts.next().cloned().unwrap_or_else(|| {
++                                    crate::counter_styles::representation(style, 0, false)
++                                }),
+                             ))
+                         },
+                         ContentItem::NoOpenQuote | ContentItem::NoCloseQuote => None,
+diff --git a/components/layout/layout_impl.rs b/components/layout/layout_impl.rs
+index e49219615..dee4fa57c 100644
+--- a/components/layout/layout_impl.rs
++++ b/components/layout/layout_impl.rs
+@@ -202,6 +202,9 @@ pub struct LayoutThread {
+     /// The box tree.
+     box_tree: RefCell<Option<Arc<BoxTree>>>,
+ 
++    /// The text of the CSS counters in the last layout that needed them (counters.rs)
++    counters: RefCell<Option<crate::counters::CounterTable>>,
++
+     /// The fragment tree.
+     fragment_tree: RefCell<Option<Rc<FragmentTree>>>,
+ 
+@@ -928,6 +931,7 @@ impl LayoutThread {
+             need_new_display_list: Cell::new(false),
+             need_new_stacking_context_tree: Cell::new(false),
+             box_tree: Default::default(),
++            counters: Default::default(),
+             fragment_tree: Default::default(),
+             stacking_context_tree: Default::default(),
+             paint_api: config.paint_api,
+@@ -1382,6 +1386,7 @@ impl LayoutThread {
+             parallelism_job_count_minimum: pref!(layout_parallelism_job_count_minimum) as usize,
+             parallelism_job_size_minimum: pref!(layout_parallelism_job_size_minimum) as usize,
+             device_size: reflow_request.viewport_details.device_size.cast_unit(),
++            counters: Default::default(),
+         };
+ 
+         let restyle = reflow_request
+@@ -1425,8 +1430,9 @@ impl LayoutThread {
+         };
+ 
+         let mut box_tree = self.box_tree.borrow_mut();
++        let box_tree_before = box_tree.is_some();
+         let mut layout_roots = Vec::new();
+-        let damage = {
++        let mut damage = {
+             let box_tree = &mut *box_tree;
+             let mut compute_damage_and_build_box_tree = || {
+                 compute_damage_and_rebuild_box_tree(
+@@ -1446,6 +1452,29 @@ impl LayoutThread {
+             }
+         };
+ 
++        // A counter's value depends on everything before it in the document, but only the
++        // damaged part of the box tree was built again: when the counters changed (a list item
++        // added, a counter-reset changed), the boxes whose numbers changed are built again
++        // (with their ancestors, whose boxes would otherwise be reused whole).
++        if let Some(counters) = layout_context.counters.table() {
++            let previous = self.counters.borrow_mut().take();
++            let first_layout = !box_tree_before;
++            if !first_layout && previous.as_ref() != Some(counters) {
++                crate::counters::invalidate_changed(root_node, previous.as_ref(), counters);
++                let construct = || BoxTree::construct(&layout_context, root_node);
++                *box_tree = Some(Arc::new(if let Some(pool) = rayon_pool {
++                    pool.install(construct)
++                } else {
++                    construct()
++                }));
++                for layout_root in layout_roots.drain(..) {
++                    layout_root.handle_failed_layout_root_layout();
++                }
++                damage.insert(LayoutDamage::Relayout);
++            }
++            *self.counters.borrow_mut() = Some(counters.clone());
++        }
++
+         if damage.contains(LayoutDamage::RebuildStackingContextTree) {
+             self.need_new_stacking_context_tree.set(true);
+         }
+diff --git a/components/layout/lib.rs b/components/layout/lib.rs
+index 22111d166..4f011025c 100644
+--- a/components/layout/lib.rs
++++ b/components/layout/lib.rs
+@@ -11,6 +11,8 @@ mod accessibility;
+ mod cell;
+ mod containing_block;
+ mod context;
++mod counter_styles;
++mod counters;
+ mod display_list;
+ mod dom;
+ mod dom_traversal;
+diff --git a/components/layout/lists.rs b/components/layout/lists.rs
+index 3eaf55e12..a036ea206 100644
+--- a/components/layout/lists.rs
++++ b/components/layout/lists.rs
+@@ -2,13 +2,14 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+-use style::counter_style::{CounterStyle, Symbol, SymbolsType};
++use style::computed_values::direction::T as Direction;
++use style::counter_style::CounterStyle;
+ use style::properties::longhands::list_style_type::computed_value::T as ListStyleType;
+ use style::values::computed::Image;
+ use style::values::generics::counters::Content;
+-use stylo_atoms::atom;
+ 
+ use crate::context::LayoutContext;
++use crate::counter_styles;
+ use crate::dom_traversal::{
+     NodeAndStyleInfo, PseudoElementContentItem, generate_pseudo_element_content,
+ };
+@@ -48,122 +49,30 @@ pub(crate) fn make_marker<'dom>(
+         Content::Items(_) => generate_pseudo_element_content(&marker_info, context),
+         Content::None => return None,
+         Content::Normal => marker_image().or_else(|| {
+-            Some(vec![PseudoElementContentItem::Text(marker_string(
+-                &list_style.list_style_type,
+-            )?)])
++            // the list item's number, from the counters (counters.rs)
++            let counted = context
++                .counters
++                .texts(context, marker_info.node)
++                .and_then(|texts| texts.first().cloned());
++            let rtl = marker_info.style.get_inherited_box().direction == Direction::Rtl;
++            Some(vec![PseudoElementContentItem::Text(
++                counted.or_else(|| marker_string(&list_style.list_style_type, rtl))?,
++            )])
+         })?,
+     };
+ 
+     Some((marker_info, content))
+ }
+ 
+-fn symbol_to_string(symbol: &Symbol) -> &str {
+-    match symbol {
+-        Symbol::String(string) => string,
+-        Symbol::Ident(ident) => &ident.0,
++/// <https://drafts.csswg.org/css-lists/#marker-string>, for a marker the counters did not
++/// count (counters.rs counts every list item's own marker)
++pub(crate) fn marker_string(list_style_type: &ListStyleType, rtl: bool) -> Option<String> {
++    match &list_style_type.0 {
++        CounterStyle::None => None,
++        CounterStyle::String(string) => Some(string.to_string()),
++        counter_style => Some(
++            counter_styles::representation(counter_style, 1, rtl) +
++                &counter_styles::suffix(counter_style, rtl),
++        ),
+     }
+ }
+-
+-/// <https://drafts.csswg.org/css-counter-styles-3/#generate-a-counter>
+-pub(crate) fn generate_counter_representation(counter_style: &CounterStyle) -> &str {
+-    // TODO: Most counter styles produce different results depending on the counter value.
+-    // Since we don't support counter properties yet, assume a value of 0 for now.
+-    match counter_style {
+-        CounterStyle::None | CounterStyle::String(_) => unreachable!("Invalid counter style"),
+-        CounterStyle::Name(name) => match name.0 {
+-            atom!("disc") => "\u{2022}",            /* "•" */
+-            atom!("circle") => "\u{25E6}",          /* "◦" */
+-            atom!("square") => "\u{25AA}",          /* "▪" */
+-            atom!("disclosure-open") => "\u{25BE}", /* "▾" */
+-            // TODO: Use U+25C2 "◂" depending on the direction.
+-            atom!("disclosure-closed") => "\u{25B8}", /* "▸" */
+-            atom!("decimal-leading-zero") => "00",
+-            atom!("arabic-indic") => "\u{660}", /* "٠" */
+-            atom!("bengali") => "\u{9E6}",      /* "০" */
+-            atom!("cambodian") | atom!("khmer") => "\u{17E0}", /* "០" */
+-            atom!("devanagari") => "\u{966}",   /* "०" */
+-            atom!("gujarati") => "\u{AE6}",     /* "૦" */
+-            atom!("gurmukhi") => "\u{A66}",     /* "੦" */
+-            atom!("kannada") => "\u{CE6}",      /* "೦" */
+-            atom!("lao") => "\u{ED0}",          /* "໐" */
+-            atom!("malayalam") => "\u{D66}",    /* "൦" */
+-            atom!("mongolian") => "\u{1810}",   /* "᠐" */
+-            atom!("myanmar") => "\u{1040}",     /* "၀" */
+-            atom!("oriya") => "\u{B66}",        /* "୦" */
+-            atom!("persian") => "\u{6F0}",      /* "۰" */
+-            atom!("tamil") => "\u{BE6}",        /* "௦" */
+-            atom!("telugu") => "\u{C66}",       /* "౦" */
+-            atom!("thai") => "\u{E50}",         /* "๐" */
+-            atom!("tibetan") => "\u{F20}",      /* "༠" */
+-            atom!("cjk-decimal") |
+-            atom!("cjk-earthly-branch") |
+-            atom!("cjk-heavenly-stem") |
+-            atom!("japanese-informal") => "\u{3007}", /* "〇" */
+-            atom!("korean-hangul-formal") => "\u{C601}", /* "영" */
+-            atom!("korean-hanja-informal") |
+-            atom!("korean-hanja-formal") |
+-            atom!("japanese-formal") |
+-            atom!("simp-chinese-informal") |
+-            atom!("simp-chinese-formal") |
+-            atom!("trad-chinese-informal") |
+-            atom!("trad-chinese-formal") |
+-            atom!("cjk-ideographic") => "\u{96F6}", /* "零" */
+-            // Fall back to decimal.
+-            _ => "0",
+-        },
+-        CounterStyle::Symbols { ty, symbols } => match ty {
+-            // For numeric, use the first symbol, which represents the value 0.
+-            SymbolsType::Numeric => {
+-                symbol_to_string(symbols.0.first().expect("symbols() should have symbols"))
+-            },
+-            // For cyclic, the first symbol represents the value 1. However, it loops back,
+-            // so the last symbol represents the value 0.
+-            SymbolsType::Cyclic => {
+-                symbol_to_string(symbols.0.last().expect("symbols() should have symbols"))
+-            },
+-            // For the others, the first symbol represents the value 1, and 0 is out of range.
+-            // Therefore, fall back to `decimal`.
+-            SymbolsType::Alphabetic | SymbolsType::Symbolic | SymbolsType::Fixed => "0",
+-        },
+-    }
+-}
+-
+-/// <https://drafts.csswg.org/css-lists/#marker-string>
+-pub(crate) fn marker_string(list_style_type: &ListStyleType) -> Option<String> {
+-    let suffix = match &list_style_type.0 {
+-        CounterStyle::None => return None,
+-        CounterStyle::String(string) => return Some(string.to_string()),
+-        CounterStyle::Name(name) => match name.0 {
+-            atom!("disc") |
+-            atom!("circle") |
+-            atom!("square") |
+-            atom!("disclosure-open") |
+-            atom!("disclosure-closed") => " ",
+-            atom!("hiragana") |
+-            atom!("hiragana-iroha") |
+-            atom!("katakana") |
+-            atom!("katakana-iroha") |
+-            atom!("cjk-decimal") |
+-            atom!("cjk-earthly-branch") |
+-            atom!("cjk-heavenly-stem") |
+-            atom!("japanese-informal") |
+-            atom!("japanese-formal") |
+-            atom!("simp-chinese-informal") |
+-            atom!("simp-chinese-formal") |
+-            atom!("trad-chinese-informal") |
+-            atom!("trad-chinese-formal") |
+-            atom!("cjk-ideographic") => "\u{3001}", /* "、" */
+-            atom!("korean-hangul-formal") |
+-            atom!("korean-hanja-informal") |
+-            atom!("korean-hanja-formal") => ", ",
+-            atom!("ethiopic-numeric") => "/ ",
+-            _ => ". ",
+-        },
+-        CounterStyle::Symbols { .. } => " ",
+-    };
+-    Some(format!(
+-        "{}{}",
+-        generate_counter_representation(&list_style_type.0),
+-        suffix
+-    ))
+-}
+diff --git a/components/layout/stylesheets/user-agent.css b/components/layout/stylesheets/user-agent.css
+index da113e6ab..61812598c 100644
+--- a/components/layout/stylesheets/user-agent.css
++++ b/components/layout/stylesheets/user-agent.css
+@@ -294,6 +294,9 @@ dir, menu, ol, ul { padding-inline-start: 40px; }
+ 
+ ol { list-style-type: decimal; }
+ 
++/* https://drafts.csswg.org/css-lists-3/#ua-stylesheet */
++dir, menu, ol, ul { counter-reset: list-item; }
++
+ dir, menu, ul { list-style-type: disc; }
+ 
+ :is(dir, menu, ol, ul) :is(dir, menu, ul) {
+diff --git a/components/script/dom/element/element.rs b/components/script/dom/element/element.rs
+index 62f3c7b85..0507f5911 100644
+--- a/components/script/dom/element/element.rs
++++ b/components/script/dom/element/element.rs
+@@ -1611,6 +1611,48 @@ impl<'dom> LayoutDom<'dom, Element> {
+             }
+         }
+ 
++        // The numbers of a list: <ol start>, <ol reversed> and <li value>
++        // (https://html.spec.whatwg.org/multipage/#lists, "the rendering")
++        if *self.namespace() == ns!(html) {
++            let list_item = || style::values::CustomIdent(Atom::from("list-item"));
++            let integer = |name: &LocalName| {
++                self.get_attr_val_for_layout(&ns!(), name)
++                    .and_then(parse_list_integer)
++            };
++            if *self.local_name() == local_name!("ol") {
++                let reversed = self
++                    .get_attr_val_for_layout(&ns!(), &local_name!("reversed"))
++                    .is_some();
++                let start = integer(&local_name!("start"));
++                // reversed(list-item) with no value counts the list's items (layout's counters)
++                let value = match (start, reversed) {
++                    (Some(start), false) => Some(start.saturating_sub(1)),
++                    (Some(start), true) => Some(start.saturating_add(1)),
++                    (None, true) => Some(i32::MIN),
++                    (None, false) => None,
++                };
++                if let Some(value) = value {
++                    push(PropertyDeclaration::CounterReset(specified::CounterReset::new(vec![
++                        style::values::generics::counters::CounterPair {
++                            name: list_item(),
++                            value: specified::Integer::new(value),
++                            is_reversed: reversed,
++                        },
++                    ])));
++                }
++            } else if *self.local_name() == local_name!("li") &&
++                let Some(value) = integer(&local_name!("value"))
++            {
++                push(PropertyDeclaration::CounterSet(specified::CounterSet::new(vec![
++                    style::values::generics::counters::CounterPair {
++                        name: list_item(),
++                        value: specified::Integer::new(value),
++                        is_reversed: false,
++                    },
++                ])));
++            }
++        }
++
+         let property_declaration_block = property_declaration_block?;
+ 
+         let shared_lock = &document.shared_style_locks().author;
+@@ -5236,6 +5278,16 @@ impl VirtualMethods for Element {
+         if attr.local_name() == &local_name!("lang") {
+             return true;
+         }
++        // the numbers of a list (compute_presentational_hints)
++        if *self.namespace() == ns!(html) && attr.namespace() == &ns!() {
++            let name = attr.local_name();
++            if (*self.local_name() == local_name!("ol") &&
++                (*name == local_name!("start") || *name == local_name!("reversed"))) ||
++                (*self.local_name() == local_name!("li") && *name == local_name!("value"))
++            {
++                return true;
++            }
++        }
+ 
+         self.super_type()
+             .unwrap()
+@@ -6295,3 +6347,16 @@ impl script_bindings::callback::OwnerWindow<crate::DomTypeHolder> for Element {
+         Some(NodeTraits::owner_window(self))
+     }
+ }
++
++/// An HTML integer for a list's number: <https://html.spec.whatwg.org/#rules-for-parsing-integers>
++fn parse_list_integer(text: &str) -> Option<i32> {
++    let text = text.trim_start_matches(|c: char| c.is_ascii_whitespace());
++    let (negative, digits) = match text.strip_prefix('-') {
++        Some(rest) => (true, rest),
++        None => (false, text.strip_prefix('+').unwrap_or(text)),
++    };
++    let digits: String = digits.chars().take_while(char::is_ascii_digit).collect();
++    let value: i64 = digits.parse().ok()?;
++    let value = if negative { -value } else { value };
++    Some(value.clamp(i32::MIN as i64 + 1, i32::MAX as i64) as i32)
++}
+diff --git a/components/layout/context.rs b/components/layout/context.rs
+index 4918a59f4..572922a94 100644
+--- a/components/layout/context.rs
++++ b/components/layout/context.rs
+@@ -63,6 +63,9 @@ pub(crate) struct LayoutContext<'a> {
+ 
+     /// The device dimensions on which this layout is running, in device pixels.
+     pub device_size: Size2D<f32, DevicePixel>,
++
++    /// The text of CSS counters, worked out once in a layout by the first box that needs it.
++    pub counters: crate::counters::Counters,
+ }
+ 
+ impl LayoutContext<'_> {

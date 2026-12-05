@@ -542,3 +542,43 @@ phai-browser --wpt-chrome servo\tests\wpt\tests servo-deps\wpt-results\phai-css.
   4. Each fix goes in servo/ as a patch in patches/servo/; re-run that module, ours and Chrome's.
 - Not committed in other repositories and not pushed here: this commit and 95624ae, 8e7e2b1.
   phai-os has 40 unpushed commits, mostly other sessions': left alone.
+
+## 2026-12-05, night: list numbers and CSS counters; flow-start (the owner: "อ่าน handoff แล้วทำต่อเลย")
+
+- **The rest of our CSS failures run in Chrome** (2,481 more): all 13,088 now. Chrome passes
+  7,856 of them; fixing those would take css/ from 57.8 % to about 84.5 % (docs/conformance.md).
+  - `--wpt-chrome` gave Chrome a relative profile path: Chrome then opened the owner's own
+    Chrome ("Opening in existing browser session") and nothing ran. The path is made absolute.
+- **Servo had no list numbers at all**: every `<ol>` item showed "0.", Thai numbering never
+  worked. Now (patches/servo/0006, Servo's layout):
+  - `counters.rs`: CSS counters as css-lists-3 says, walked once per layout in tree order.
+    A counter used with no counter in scope is made at the root, as Gecko and Blink do (the
+    tests expect it; the spec's own text gives 1, 1 where they give 1, 2).
+  - `counter_styles.rs`: CSS Counter Styles 3: the six systems and every predefined style
+    (thai ๑ ๒ ๓, roman, Armenian, Georgian, Hebrew, kana, CJK longhand, Ethiopic), `symbols()`.
+    The tables were checked against the values in the WPT tests.
+  - `<ol start>`, `<ol reversed>`, `<li value>`: presentational hints in script's element.rs.
+  - A page that changes its lists later (script) shows the right numbers: when counters change,
+    the boxes whose numbers changed are built again (box construction reuses undamaged boxes).
+  - Stylo's `layout.css.counters.enabled` is set by page.rs (Servo's prefs have no switch).
+  - Measured: CSS2 lists 62.8 % to 98.1 %, CSS2 generated-content 71.2 % to 90.3 %, css-lists
+    59.1 % to 79.5 %, css-counter-styles 8.4 % to 61.4 %. Nothing else in those modules worse,
+    except the 9 below.
+- **Stylo patched** (patches/stylo, new): `servo-deps/stylo` is a copy of the cargo git checkout,
+  used through `[patch."https://github.com/servo/stylo"]`. First patch: `flow-start` /
+  `flow-end` (css-align 71.3 % to 74.0 %, css-flexbox 81.1 % to 82.1 %).
+  - Changing Stylo rebuilds nearly everything (25 minutes); layout alone takes 2.
+- Test pages: lists of every kind, and one that changes them from script after load: right in
+  both (pictures checked).
+- **Next:**
+  1. `@counter-style` rules (about 75 tests: counter-style-at-rule, cssom, symbols-function's
+     references). The Stylist already keeps them (`iter_extra_data_origins_rev`, the rules'
+     `descriptors()`); counter_styles.rs needs to read them, with `extends`, `prefix`, `range`,
+     `pad`, `fallback`, and author rules overriding predefined names.
+  2. The 9 css-lists tests still worse than before: reversed lists with several `value`s
+     (li-value-reversed-009a/b, foo-counter-reversed-007/009), counter-slot-order-scoping,
+     list-item-definition, list-marker-counter-style-fallback-rtl. They passed before only
+     because test and reference both drew 0.
+  3. CJK beyond 9999 (Chrome passes the "extended-range" tests).
+  4. Then on with the plan: contain (330), transforms (241, mostly SVG), flexbox's rest.
+- Not pushed: this commit and the ones before it since 95624ae.

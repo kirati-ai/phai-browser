@@ -1,0 +1,43 @@
+diff --git a/components/layout/display_list/stacking_context.rs b/components/layout/display_list/stacking_context.rs
+index 62cf69f62..42318e8fa 100644
+--- a/components/layout/display_list/stacking_context.rs
++++ b/components/layout/display_list/stacking_context.rs
+@@ -1410,12 +1410,36 @@ impl BoxFragment {
+ 
+         let relative_border_rect = self.border_rect();
+         let border_rect = relative_border_rect.translate(containing_block_rect.origin.to_vector());
+-        let transform = self.calculate_transform_matrix(&border_rect)?;
++        let mut transform = self.calculate_transform_matrix(&border_rect)?;
++        // A 3D transform that does not tilt the element's plane (`perspective(900px)
++        // rotateX(0deg)`, as pages write for cards that tilt under the pointer) maps that plane
++        // exactly as its 2D part does: with nothing inside it in 3D (transform-style: flat) it is
++        // given to WebRender as 2D, which then draws the text straight to the screen and not into
++        // a picture scaled onto it (text on such cards was soft, as other browsers do not show it).
++        let flat = self.style().used_transform_style(self.base.flags) ==
++            style::computed_values::transform_style::T::Flat;
++        let near = |a: f32, b: f32| (a - b).abs() < 1e-6;
++        if flat && near(transform.m14, 0.0) && near(transform.m24, 0.0) && near(transform.m44, 1.0) {
++            transform = LayoutTransform::new(
++                transform.m11, transform.m12, 0.0, 0.0,
++                transform.m21, transform.m22, 0.0, 0.0,
++                0.0, 0.0, 1.0, 0.0,
++                transform.m41, transform.m42, 0.0, 1.0,
++            );
++        }
++        let is_2d_scale_translation = near(transform.m12, 0.0) &&
++            near(transform.m21, 0.0) &&
++            near(transform.m14, 0.0) &&
++            near(transform.m24, 0.0) &&
++            near(transform.m34, 0.0) &&
++            near(transform.m44, 1.0) &&
++            near(transform.m13, 0.0) &&
++            near(transform.m23, 0.0);
+         Some(ReferenceFrameData {
+             origin: border_rect.origin,
+             transform,
+             kind: wr::ReferenceFrameKind::Transform {
+-                is_2d_scale_translation: false,
++                is_2d_scale_translation,
+                 should_snap: false,
+                 // WebRender ignores this value, so it doesn't matter what it is set to.
+                 paired_with_perspective: false,

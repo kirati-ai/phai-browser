@@ -1,0 +1,425 @@
+diff --git a/components/config/prefs.rs b/components/config/prefs.rs
+index 25f1352dc..254295894 100644
+--- a/components/config/prefs.rs
++++ b/components/config/prefs.rs
+@@ -52,6 +52,10 @@ pub fn set(preferences: Preferences) {
+         "layout.css.anchor-positioning.enabled",
+         preferences.layout_css_anchor_positioning_enabled
+     );
++    stylo_static_prefs::set_pref!(
++        "layout.css.masking.enabled",
++        preferences.layout_css_masking_enabled
++    );
+     stylo_static_prefs::set_pref!(
+         "layout.css.backdrop-filter.enabled",
+         preferences.layout_css_backdrop_filter_enabled
+@@ -348,6 +352,8 @@ pub struct Preferences {
+     /// Enable support for `aspect-ratio` on non-replaced boxes.
+     pub layout_css_aspect_ratio_enabled: bool,
+     pub layout_css_backdrop_filter_enabled: bool,
++    /// `mask` and its longhands (drawn where they are whole boxes: layout's display_list/clip.rs).
++    pub layout_css_masking_enabled: bool,
+     // feature: CSS Multicol | #22397 | Web/CSS/Guides/Multicol_layout
+     pub layout_css_columns_enabled: bool,
+     pub layout_css_container_queries_enabled: bool,
+@@ -612,6 +618,7 @@ impl Preferences {
+             layout_css_anchor_positioning_enabled: false,
+             layout_css_aspect_ratio_enabled: false,
+             layout_css_backdrop_filter_enabled: false,
++            layout_css_masking_enabled: false,
+             layout_css_columns_enabled: false,
+             layout_css_container_queries_enabled: false,
+             layout_css_ellipse_corners_enabled: false,
+diff --git a/components/layout/display_list/clip.rs b/components/layout/display_list/clip.rs
+index ee6219268..e7506bedd 100644
+--- a/components/layout/display_list/clip.rs
++++ b/components/layout/display_list/clip.rs
+@@ -15,7 +15,17 @@ use style::values::generics::position::GenericPositionOrAuto;
+ use webrender_api::BorderRadius;
+ use webrender_api::units::{LayoutPoint, LayoutRect, LayoutSideOffsets, LayoutSize};
+ 
+-use super::{BuilderForBoxFragment, compute_margin_box_radius};
++use style::computed_values::background_clip::single_value::T as MaskClip;
++use style::computed_values::background_origin::single_value::T as MaskOrigin;
++use style::properties::ComputedValues;
++use style::values::computed::image::Image;
++use style::values::generics::image::{GenericGradient, GenericGradientItem};
++use style::values::specified::background::BackgroundRepeatKeyword;
++use style::values::specified::svg::{MaskComposite, MaskMode};
++
++use super::background::get_cyclic;
++use super::conversions::ToWebRender;
++use super::{BuilderForBoxFragment, compute_margin_box_radius, offset_radii};
+ use crate::fragment_tree::BoxFragmentWithStyle;
+ use crate::geom::PhysicalPoint;
+ 
+@@ -45,6 +55,9 @@ pub(crate) struct Clip {
+     pub rect: LayoutRect,
+     pub parent_scroll_node_id: ScrollTreeNodeId,
+     pub parent_clip_id: ClipId,
++    /// Whether what is inside `rect` is clipped away (WebRender's `ClipMode::ClipOut`) instead of
++    /// what is outside it: the hole of a mask that keeps only a box's border and padding.
++    pub clip_out: bool,
+ }
+ 
+ /// A simple vector of [`Clip`] that is built during `StackingContextTree` construction.
+@@ -72,10 +85,69 @@ impl StackingContextTreeClipStore {
+             rect,
+             parent_scroll_node_id,
+             parent_clip_id,
++            clip_out: false,
+         });
+         id
+     }
+ 
++    /// The clips for an element's `mask`, when its layers can be drawn as clips: every layer an
++    /// opaque gradient (or `none`) covering its `mask-clip` box, so each is a whole box and the
++    /// `mask-composite` of nested boxes is a box or a box with a box-shaped hole. This is what
++    /// pages use to keep only an element's border and padding
++    /// (`mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); mask-composite:
++    /// exclude`), for borders drawn with gradients. Other masks (images, gradients that fade)
++    /// are not drawn yet: None, and the element is painted unmasked.
++    /// <https://drafts.fxtf.org/css-masking-1/#the-mask-composite>
++    pub(super) fn add_for_mask(
++        &mut self,
++        style: &ComputedValues,
++        parent_scroll_node_id: ScrollTreeNodeId,
++        parent_clip_chain_id: ClipId,
++        box_fragment: &BoxFragmentWithStyle<'_>,
++        containing_block_origin: PhysicalPoint<Au>,
++    ) -> Option<ClipId> {
++        let shape = mask_shape(style)?;
++        let fragment_builder = BuilderForBoxFragment::new(box_fragment, containing_block_origin);
++        let border = fragment_builder.fragment.border().to_webrender();
++        let padding = fragment_builder.fragment.padding().to_webrender();
++        let edge = |b: MaskBox| -> (LayoutRect, BorderRadius) {
++            match b {
++                MaskBox::Border => (fragment_builder.border_rect, fragment_builder.border_radius()),
++                MaskBox::Padding => (
++                    *fragment_builder.padding_rect(),
++                    offset_radii(fragment_builder.border_radius(), -border),
++                ),
++                MaskBox::Content => (
++                    *fragment_builder.content_rect(),
++                    offset_radii(fragment_builder.border_radius(), -(border + padding)),
++                ),
++            }
++        };
++        match shape {
++            MaskShape::Empty => {
++                let (rect, _) = edge(MaskBox::Border);
++                Some(self.add(
++                    BorderRadius::zero(),
++                    LayoutRect::from_origin_and_size(rect.min, LayoutSize::zero()),
++                    parent_scroll_node_id,
++                    parent_clip_chain_id,
++                ))
++            },
++            MaskShape::Box(b) => {
++                let (rect, radii) = edge(b);
++                Some(self.add(radii, rect, parent_scroll_node_id, parent_clip_chain_id))
++            },
++            MaskShape::Ring(outer, inner) => {
++                let (rect, radii) = edge(outer);
++                let kept = self.add(radii, rect, parent_scroll_node_id, parent_clip_chain_id);
++                let (rect, radii) = edge(inner);
++                let hole = self.add(radii, rect, parent_scroll_node_id, kept);
++                self.0[hole.0].clip_out = true;
++                Some(hole)
++            },
++        }
++    }
++
+     pub(super) fn add_for_clip_path(
+         &mut self,
+         clip_path: &ClipPath,
+@@ -320,3 +392,174 @@ fn compute_shape_radius_for_ellipse(
+     };
+     LayoutSize::new(radius_x, radius_y)
+ }
++
++/// The boxes a mask layer can cover, each inside the one before (css-backgrounds 3 box model).
++#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
++pub(crate) enum MaskBox {
++    Content,
++    Padding,
++    Border,
++}
++
++/// A mask that is whole boxes: nothing, a box, or a box with a smaller box cut out of it.
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub(crate) enum MaskShape {
++    Empty,
++    Box(MaskBox),
++    Ring(MaskBox, MaskBox),
++}
++
++impl MaskShape {
++    /// `self` (the source, the layer above) composited onto `below` (the destination), or None
++    /// when the result is not one of these shapes.
++    /// <https://drafts.fxtf.org/compositing-1/#porterduffcompositingoperators>
++    pub(crate) fn composite(self, op: MaskComposite, below: MaskShape) -> Option<MaskShape> {
++        use MaskShape::*;
++        let ring = |outer: MaskBox, inner: MaskBox| if outer == inner { Empty } else { Ring(outer, inner) };
++        Some(match (op, self, below) {
++            // add: either (source over)
++            (MaskComposite::Add, Empty, x) | (MaskComposite::Add, x, Empty) => x,
++            (MaskComposite::Add, Box(a), Box(b)) => Box(a.max(b)),
++            (MaskComposite::Add, Box(c), Ring(o, i)) | (MaskComposite::Add, Ring(o, i), Box(c)) => {
++                if c >= o {
++                    Box(c)
++                } else if c >= i {
++                    Box(o)
++                } else {
++                    return None;
++                }
++            },
++            // exclude: one or the other, not both (xor)
++            (MaskComposite::Exclude, Empty, x) | (MaskComposite::Exclude, x, Empty) => x,
++            (MaskComposite::Exclude, Box(a), Box(b)) => ring(a.max(b), a.min(b)),
++            (MaskComposite::Exclude, Box(c), Ring(o, i)) | (MaskComposite::Exclude, Ring(o, i), Box(c)) => {
++                if c == i {
++                    Box(o)
++                } else if c == o {
++                    Box(i)
++                } else {
++                    return None;
++                }
++            },
++            // subtract: the source where the destination is not (source out)
++            (MaskComposite::Subtract, Empty, _) => Empty,
++            (MaskComposite::Subtract, x, Empty) => x,
++            (MaskComposite::Subtract, Box(a), Box(b)) => {
++                if b >= a {
++                    Empty
++                } else {
++                    Ring(a, b)
++                }
++            },
++            (MaskComposite::Subtract, Box(a), Ring(_, i)) if a <= i => Box(a),
++            (MaskComposite::Subtract, Ring(o, i), Box(c)) => {
++                if c >= o {
++                    Empty
++                } else {
++                    Ring(o, c.max(i))
++                }
++            },
++            // intersect: the source where the destination is too (source in)
++            (MaskComposite::Intersect, Empty, _) | (MaskComposite::Intersect, _, Empty) => Empty,
++            (MaskComposite::Intersect, Box(a), Box(b)) => Box(a.min(b)),
++            (MaskComposite::Intersect, Box(c), Ring(o, i)) | (MaskComposite::Intersect, Ring(o, i), Box(c)) => {
++                if c <= i {
++                    Empty
++                } else {
++                    Ring(c.min(o), i)
++                }
++            },
++            _ => return None,
++        })
++    }
++}
++
++/// The shape of an element's mask, if it has one that is whole boxes (see
++/// [`StackingContextTreeClipStore::add_for_mask`]).
++pub(crate) fn mask_shape(style: &ComputedValues) -> Option<MaskShape> {
++    let svg = style.get_svg();
++    let images = &svg.mask_image.0;
++    if images.iter().all(|i| matches!(i, Image::None)) {
++        return None;
++    }
++    // the layers' shapes, the first listed on top
++    let mut shapes = Vec::with_capacity(images.len());
++    for (n, image) in images.iter().enumerate() {
++        let shape = match image {
++            Image::None => MaskShape::Empty,
++            Image::Gradient(gradient) => {
++                // the alpha of the image is the mask (`match-source` for an image is `alpha`)
++                if *get_cyclic(&svg.mask_mode.0, n) == MaskMode::Luminance {
++                    return None;
++                }
++                let items = match &**gradient {
++                    GenericGradient::Linear { items, .. } => items.iter().map(|i| stop_alpha(style, i)).collect::<Vec<_>>(),
++                    GenericGradient::Radial { items, .. } => items.iter().map(|i| stop_alpha(style, i)).collect(),
++                    GenericGradient::Conic { items, .. } => items.iter().map(|i| stop_alpha(style, i)).collect(),
++                };
++                if !items.iter().flatten().all(|a| *a >= 1.0) {
++                    return None;
++                }
++                let clip = match get_cyclic(&svg.mask_clip.0, n) {
++                    MaskClip::BorderBox => MaskBox::Border,
++                    MaskClip::PaddingBox => MaskBox::Padding,
++                    MaskClip::ContentBox => MaskBox::Content,
++                    _ => return None,
++                };
++                let origin = match get_cyclic(&svg.mask_origin.0, n) {
++                    MaskOrigin::BorderBox => MaskBox::Border,
++                    MaskOrigin::PaddingBox => MaskBox::Padding,
++                    MaskOrigin::ContentBox => MaskBox::Content,
++                };
++                // a repeated tile with no gaps covers the clip box whatever its size; a single
++                // one of `auto` size (a gradient fills the positioning area) covers the origin
++                let repeat = get_cyclic(&svg.mask_repeat.0, n);
++                let tiles = |k: BackgroundRepeatKeyword| matches!(k, BackgroundRepeatKeyword::Repeat | BackgroundRepeatKeyword::Round);
++                if tiles(repeat.0) && tiles(repeat.1) {
++                    MaskShape::Box(clip)
++                } else if *get_cyclic(&svg.mask_size.0, n) == style::values::computed::background::BackgroundSize::auto() {
++                    MaskShape::Box(clip.min(origin))
++                } else {
++                    return None;
++                }
++            },
++            _ => return None,
++        };
++        shapes.push(shape);
++    }
++    let mut shape = *shapes.last()?;
++    for n in (0..shapes.len() - 1).rev() {
++        shape = shapes[n].composite(*get_cyclic(&svg.mask_composite.0, n), shape)?;
++    }
++    Some(shape)
++}
++
++/// A gradient stop's alpha (None for a hint, which has no colour).
++fn stop_alpha<C: Clone + Into<style::values::computed::Color>, P>(style: &ComputedValues, item: &GenericGradientItem<C, P>) -> Option<f32> {
++    match item {
++        GenericGradientItem::SimpleColorStop(c) | GenericGradientItem::ComplexColorStop { color: c, .. } => {
++            Some(style.resolve_color(&c.clone().into()).alpha)
++        },
++        GenericGradientItem::InterpolationHint(_) => None,
++    }
++}
++
++#[cfg(test)]
++mod mask_tests {
++    use super::MaskBox::*;
++    use super::MaskShape::*;
++    use super::*;
++
++    #[test]
++    fn border_only_masks_are_rings() {
++        // `linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0)` with exclude
++        assert_eq!(Box(Content).composite(MaskComposite::Exclude, Box(Border)), Some(Ring(Border, Content)));
++        // the same with subtract the other way round
++        assert_eq!(Box(Border).composite(MaskComposite::Subtract, Box(Padding)), Some(Ring(Border, Padding)));
++        assert_eq!(Box(Content).composite(MaskComposite::Subtract, Box(Border)), Some(Empty));
++        assert_eq!(Box(Content).composite(MaskComposite::Add, Box(Border)), Some(Box(Border)));
++        assert_eq!(Box(Content).composite(MaskComposite::Intersect, Box(Border)), Some(Box(Content)));
++        assert_eq!(Box(Border).composite(MaskComposite::Exclude, Box(Border)), Some(Empty));
++        assert_eq!(Box(Content).composite(MaskComposite::Add, Ring(Border, Padding)), None, "two pieces");
++    }
++}
+diff --git a/components/layout/display_list/hit_test.rs b/components/layout/display_list/hit_test.rs
+index 8dd504754..9c5c16578 100644
+--- a/components/layout/display_list/hit_test.rs
++++ b/components/layout/display_list/hit_test.rs
+@@ -221,7 +221,7 @@ impl PaintTraversalHandler for HitTest<'_> {
+ 
+ impl Clip {
+     fn contains(&self, point: LayoutPoint) -> bool {
+-        rounded_rect_contains_point(self.rect, &self.radii, point)
++        rounded_rect_contains_point(self.rect, &self.radii, point) != self.clip_out
+     }
+ }
+ 
+diff --git a/components/layout/display_list/mod.rs b/components/layout/display_list/mod.rs
+index 5f864810f..e70705d5b 100644
+--- a/components/layout/display_list/mod.rs
++++ b/components/layout/display_list/mod.rs
+@@ -386,7 +386,16 @@ impl DisplayListBuilder<'_> {
+         );
+ 
+         let spatial_id = self.spatial_id(clip.parent_scroll_node_id);
+-        let new_clip_id = if clip.radii.is_zero() {
++        let new_clip_id = if clip.clip_out {
++            self.wr().define_clip_rounded_rect(
++                spatial_id,
++                ComplexClipRegion {
++                    rect: clip.rect,
++                    radii: clip.radii,
++                    mode: ClipMode::ClipOut,
++                },
++            )
++        } else if clip.radii.is_zero() {
+             self.wr().define_clip_rect(spatial_id, clip.rect)
+         } else {
+             self.wr().define_clip_rounded_rect(
+@@ -434,6 +443,7 @@ impl DisplayListBuilder<'_> {
+             rect,
+             parent_scroll_node_id: state.spatial_id,
+             parent_clip_id: state.clip_id,
++            clip_out: false,
+         }))
+     }
+ 
+diff --git a/components/layout/display_list/stacking_context.rs b/components/layout/display_list/stacking_context.rs
+index 3bb69925e..d21e39ebd 100644
+--- a/components/layout/display_list/stacking_context.rs
++++ b/components/layout/display_list/stacking_context.rs
+@@ -858,6 +858,18 @@ impl BoxFragment {
+             )
+             .or(clip_id);
+ 
++        // the mask, where it can be drawn as clips (a gradient border: clip.rs)
++        let clip_id = stacking_context_tree
++            .clip_store
++            .add_for_mask(
++                style,
++                spatial_id.unwrap_or(containing_block.scroll_node_id),
++                clip_id.unwrap_or(containing_block.clip_id),
++                with_style,
++                containing_block.rect.origin,
++            )
++            .or(clip_id);
++
+         let containing_block = if clip_id.is_some() || spatial_id.is_some() {
+             if let Some(clip_id) = clip_id {
+                 self.set_generated_clip_id(clip_id);
+diff --git a/components/layout/style_ext.rs b/components/layout/style_ext.rs
+index f2168e718..347452dc4 100644
+--- a/components/layout/style_ext.rs
++++ b/components/layout/style_ext.rs
+@@ -358,6 +358,8 @@ pub(crate) trait ComputedValuesExt {
+     fn z_index_applies(&self, fragment_flags: FragmentFlags) -> bool;
+     fn effective_z_index(&self, fragment_flags: FragmentFlags) -> i32;
+     fn effective_overflow(&self, fragment_flags: FragmentFlags) -> AxesOverflow;
++    /// Whether a `mask-image` layer is other than `none`.
++    fn has_mask(&self) -> bool;
+     fn used_transform_style(&self, fragment_flags: FragmentFlags) -> ComputedTransformStyle;
+     fn establishes_block_formatting_context(&self, fragment_flags: FragmentFlags) -> bool;
+     fn establishes_stacking_context(&self, fragment_flags: FragmentFlags) -> bool;
+@@ -405,6 +407,14 @@ pub(crate) trait ComputedValuesExt {
+ }
+ 
+ impl ComputedValuesExt for ComputedValues {
++    fn has_mask(&self) -> bool {
++        self.get_svg()
++            .mask_image
++            .0
++            .iter()
++            .any(|i| !matches!(i, style::values::computed::image::Image::None))
++    }
++
+     fn physical_box_offsets(&self) -> PhysicalSides<LengthPercentageOrAuto<'_>> {
+         fn convert(inset: &Inset) -> LengthPercentageOrAuto<'_> {
+             match inset {
+@@ -749,6 +759,7 @@ impl ComputedValuesExt for ComputedValues {
+             !effects.filter.0.is_empty() ||
+             !effects.clip.is_auto() ||
+             self.get_svg().clip_path != ClipPath::None ||
++            self.has_mask() ||
+             self.get_box().isolation == ComputedIsolation::Isolate ||
+             effects.mix_blend_mode != ComputedMixBlendMode::Normal
+         {
+@@ -904,6 +915,12 @@ impl ComputedValuesExt for ComputedValues {
+             return true;
+         }
+ 
++        // From <https://drafts.fxtf.org/css-masking-1/#the-mask-image>
++        // > A computed value of other than `none` results in the creation of a stacking context.
++        if self.has_mask() {
++            return true;
++        }
++
+         // From <https://www.w3.org/TR/compositing-1/#isolation>
+         // > For CSS, setting `isolation` to `isolate` will turn the element into a stacking context.
+         // Note `will-change: isolation` is handled above by `STACKING_CONTEXT_UNCONDITIONAL`.

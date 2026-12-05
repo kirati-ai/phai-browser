@@ -1,0 +1,220 @@
+diff --git a/components/config/prefs.rs b/components/config/prefs.rs
+index 254295894..0208dc534 100644
+--- a/components/config/prefs.rs
++++ b/components/config/prefs.rs
+@@ -52,6 +52,10 @@ pub fn set(preferences: Preferences) {
+         "layout.css.anchor-positioning.enabled",
+         preferences.layout_css_anchor_positioning_enabled
+     );
++    stylo_static_prefs::set_pref!(
++        "layout.css.scroll-behavior.enabled",
++        preferences.layout_css_scroll_behavior_enabled
++    );
+     stylo_static_prefs::set_pref!(
+         "layout.css.masking.enabled",
+         preferences.layout_css_masking_enabled
+@@ -354,6 +358,8 @@ pub struct Preferences {
+     pub layout_css_backdrop_filter_enabled: bool,
+     /// `mask` and its longhands (drawn where they are whole boxes: layout's display_list/clip.rs).
+     pub layout_css_masking_enabled: bool,
++    /// `scroll-behavior` (a smooth scroll to an anchor or a position: script's window.rs).
++    pub layout_css_scroll_behavior_enabled: bool,
+     // feature: CSS Multicol | #22397 | Web/CSS/Guides/Multicol_layout
+     pub layout_css_columns_enabled: bool,
+     pub layout_css_container_queries_enabled: bool,
+@@ -619,6 +625,7 @@ impl Preferences {
+             layout_css_aspect_ratio_enabled: false,
+             layout_css_backdrop_filter_enabled: false,
+             layout_css_masking_enabled: false,
++            layout_css_scroll_behavior_enabled: false,
+             layout_css_columns_enabled: false,
+             layout_css_container_queries_enabled: false,
+             layout_css_ellipse_corners_enabled: false,
+diff --git a/components/script/dom/document/document.rs b/components/script/dom/document/document.rs
+index 4f14f1242..83965fdfd 100644
+--- a/components/script/dom/document/document.rs
++++ b/components/script/dom/document/document.rs
+@@ -7686,6 +7686,14 @@ pub(crate) enum AnimationFrameCallback {
+     FrameRequestCallback {
+         callback: TracedCallback<FrameRequestCallback>,
+     },
++    /// A frame of a smooth scroll of the viewport (window.rs `start_smooth_scroll`).
++    SmoothScroll {
++        from: (f32, f32),
++        to: (f32, f32),
++        start: Option<f64>,
++        duration: f64,
++        generation: u32,
++    },
+ }
+ 
+ impl js::gc::Rootable for AnimationFrameCallback {}
+@@ -7704,6 +7712,11 @@ impl AnimationFrameCallback {
+                 // https://github.com/servo/servo/issues/6928
+                 let _ = callback.Call__(cx, Finite::wrap(now), ExceptionHandling::Report);
+             },
++            AnimationFrameCallback::SmoothScroll { from, to, start, duration, generation } => {
++                document
++                    .window()
++                    .smooth_scroll_frame(cx, now, from, to, start, duration, generation);
++            },
+         }
+     }
+ }
+diff --git a/components/script/dom/document/document_event_handler.rs b/components/script/dom/document/document_event_handler.rs
+index b24db08e4..152539acf 100644
+--- a/components/script/dom/document/document_event_handler.rs
++++ b/components/script/dom/document/document_event_handler.rs
+@@ -2064,6 +2064,8 @@ impl DocumentEventHandler {
+         event: EmbedderWheelEvent,
+         input_event: &ConstellationInputEvent,
+     ) -> InputEventResult {
++        // the person turns the wheel: a smooth scroll of the viewport in progress stops
++        crate::dom::window::abort_smooth_scroll(self.window.pipeline_id());
+         // Ignore all incoming events without a hit test.
+         let flags = HitTestFlags::empty();
+         let Some(hit_test_result) = self
+diff --git a/components/script/dom/window/window.rs b/components/script/dom/window/window.rs
+index 9b898d087..a7f56d2d5 100644
+--- a/components/script/dom/window/window.rs
++++ b/components/script/dom/window/window.rs
+@@ -2704,6 +2704,82 @@ impl Window {
+         );
+     }
+ 
++    /// Whether a scroll of the viewport is smooth (perform a scroll, step 5): `behavior` says so,
++    /// or it is `auto` and the associated element (the root element for the viewport) has
++    /// `scroll-behavior: smooth`.
++    fn scrolls_smoothly(&self, behavior: ScrollBehavior, element: Option<&Element>) -> bool {
++        match behavior {
++            ScrollBehavior::Smooth => true,
++            ScrollBehavior::Auto => {
++                let root = self.Document().GetDocumentElement();
++                let element = element.or(root.as_deref());
++                element.and_then(|e| e.style_without_reflow()).is_some_and(|style| {
++                    style.get_box().scroll_behavior ==
++                        style::computed_values::scroll_behavior::T::Smooth
++                })
++            },
++            _ => false,
++        }
++    }
++
++    /// A smooth scroll of the viewport from `from` to `to`: each animation frame an instant
++    /// scroll to where an ease-in-out curve puts it, over a time that grows with the distance
++    /// (200 to 700 ms, about what other browsers take). A newer scroll of the viewport, or the
++    /// wheel, stops it.
++    pub(crate) fn start_smooth_scroll(&self, from: Vector2D<f32, LayoutPixel>, to: Vector2D<f32, LayoutPixel>) {
++        let generation = next_smooth_scroll(self.pipeline_id());
++        let distance = (to - from).length();
++        let duration = (distance.sqrt() * 18.0).clamp(200.0, 700.0) as f64;
++        self.Document().request_animation_frame(AnimationFrameCallback::SmoothScroll {
++            from: (from.x, from.y),
++            to: (to.x, to.y),
++            start: None,
++            duration,
++            generation,
++        });
++    }
++
++    /// One frame of a smooth scroll of the viewport (see [`Self::start_smooth_scroll`]).
++    pub(crate) fn smooth_scroll_frame(
++        &self,
++        cx: &mut JSContext,
++        now: f64,
++        from: (f32, f32),
++        to: (f32, f32),
++        start: Option<f64>,
++        duration: f64,
++        generation: u32,
++    ) {
++        if current_smooth_scroll(self.pipeline_id()) != generation {
++            return;
++        }
++        let start = start.unwrap_or(now);
++        let t = ((now - start) / duration).clamp(0.0, 1.0);
++        // ease in and out (cubic)
++        let k = if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0 } as f32;
++        let (x, y) = (from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k);
++        let (reflow_phases_run, _) = self.reflow(
++            cx,
++            ReflowGoal::UpdateScrollNode(self.pipeline_id().root_scroll_id(), Vector2D::new(x, y)),
++        );
++        if reflow_phases_run.needs_frame() {
++            self.paint_api()
++                .generate_frame(vec![self.webview_id().into()]);
++        }
++        if reflow_phases_run.contains(ReflowPhasesRun::UpdatedScrollNodeOffset) {
++            self.Document().handle_viewport_scroll_event();
++        }
++        if t < 1.0 {
++            self.Document().request_animation_frame(AnimationFrameCallback::SmoothScroll {
++                from,
++                to,
++                start: Some(start),
++                duration,
++                generation,
++            });
++        }
++    }
++
+     /// <https://drafts.csswg.org/cssom-view/#perform-a-scroll>
+     pub(crate) fn perform_a_scroll(
+         &self,
+@@ -2711,7 +2787,7 @@ impl Window {
+         x: f32,
+         y: f32,
+         scroll_id: ExternalScrollId,
+-        _behavior: ScrollBehavior,
++        behavior: ScrollBehavior,
+         element: Option<&Element>,
+     ) {
+         // Step 1. Abort any ongoing smooth scroll for box.
+@@ -2735,8 +2811,16 @@ impl Window {
+         // then perform a smooth scroll of box to position; otherwise, perform an instant
+         // scroll of box to position.
+         //
+-        // TODO(mrobinson, #18709): Add smooth scrolling support to WebRender so that we
+-        // can properly process ScrollBehavior here.
++        // The viewport's smooth scroll is done here, frame by frame (an animation frame callback
++        // giving an instant scroll each frame); a box's other than the viewport's stays instant.
++        if scroll_id.is_root() && self.scrolls_smoothly(behavior, element) {
++            let from = self.scroll_offset(cx);
++            return self.start_smooth_scroll(from, Vector2D::new(x, y));
++        }
++        // Step 1, for an instant scroll: an ongoing smooth scroll of the viewport stops.
++        if scroll_id.is_root() {
++            abort_smooth_scroll(self.pipeline_id());
++        }
+         let (reflow_phases_run, _) = self.reflow(
+             cx,
+             ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
+@@ -4628,3 +4712,28 @@ impl HasOrigin for Window {
+         Window::origin(self)
+     }
+ }
++
++thread_local! {
++    /// Each viewport's smooth scroll in progress, by pipeline: a number that a newer scroll (or
++    /// the wheel) moves on, so the older one's frames stop.
++    static SMOOTH_SCROLLS: std::cell::RefCell<std::collections::HashMap<PipelineId, u32>> = Default::default();
++}
++
++/// A new smooth scroll of the viewport of `pipeline`: its number.
++fn next_smooth_scroll(pipeline: PipelineId) -> u32 {
++    SMOOTH_SCROLLS.with(|s| {
++        let mut s = s.borrow_mut();
++        let n = s.entry(pipeline).or_insert(0);
++        *n = n.wrapping_add(1);
++        *n
++    })
++}
++
++fn current_smooth_scroll(pipeline: PipelineId) -> u32 {
++    SMOOTH_SCROLLS.with(|s| s.borrow().get(&pipeline).copied().unwrap_or(0))
++}
++
++/// Any smooth scroll of the viewport of `pipeline` stops (an instant scroll, the wheel).
++pub(crate) fn abort_smooth_scroll(pipeline: PipelineId) {
++    let _ = next_smooth_scroll(pipeline);
++}

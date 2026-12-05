@@ -1,0 +1,222 @@
+diff --git a/style/values/computed/align.rs b/style/values/computed/align.rs
+index fa45197c4..95102fe51 100644
+--- a/style/values/computed/align.rs
++++ b/style/values/computed/align.rs
+@@ -67,7 +67,8 @@ impl ToComputedValue for specified::JustifyItems {
+         use crate::values::specified::align;
+         let specified = *self;
+         let computed = if (self.0).0 != align::AlignFlags::LEGACY {
+-            *self
++            // 'flex-start' computes to 'flow-start'
++            specified::JustifyItems(specified::ItemPlacement((self.0).0.computed()))
+         } else {
+             // If the inherited value of `justify-items` includes the
+             // `legacy` keyword, `legacy` computes to the inherited value, but
+diff --git a/style/values/specified/align.rs b/style/values/specified/align.rs
+index 1d727ce73..048fa8c54 100644
+--- a/style/values/specified/align.rs
++++ b/style/values/specified/align.rs
+@@ -22,7 +22,6 @@ use style_traits::{CssWriter, KeywordsCollectFn, ParseError, SpecifiedValueInfo,
+     MallocSizeOf,
+     PartialEq,
+     Serialize,
+-    ToComputedValue,
+     ToResolvedValue,
+     ToShmem,
+ )]
+@@ -39,9 +38,10 @@ bitflags! {
+         const START = 2;
+         /// 'end'
+         const END = 3;
+-        /// 'flex-start'
++        /// 'flow-start', and what 'flex-start' computes to
++        /// <https://drafts.csswg.org/css-align-3/#valdef-justify-content-flow-start>
+         const FLEX_START = 4;
+-        /// 'flex-end'
++        /// 'flow-end', and what 'flex-end' computes to
+         const FLEX_END = 5;
+         /// 'center'
+         const CENTER = 6;
+@@ -67,6 +67,11 @@ bitflags! {
+         const SPACE_EVENLY = 16;
+         /// `anchor-center`
+         const ANCHOR_CENTER = 17;
++        /// 'flex-start' as written: a specified value only, it computes to FLEX_START
++        /// ('flow-start'), so layout never sees it
++        const FLEX_START_KEYWORD = 18;
++        /// 'flex-end' as written: computes to FLEX_END ('flow-end')
++        const FLEX_END_KEYWORD = 19;
+ 
+         // Additional flags stored in the upper bits:
+         /// 'legacy' (mutually exclusive w. SAFE & UNSAFE)
+@@ -100,6 +105,31 @@ impl AlignFlags {
+     pub fn flags(&self) -> Self {
+         *self & AlignFlags::FLAG_BITS
+     }
++
++    /// The computed value: 'flex-start' and 'flex-end' compute to 'flow-start' and 'flow-end'.
++    /// <https://drafts.csswg.org/css-align-3/#valdef-justify-content-flex-start>
++    #[inline]
++    pub fn computed(self) -> Self {
++        match self.value() {
++            AlignFlags::FLEX_START_KEYWORD => self.with_value(AlignFlags::FLEX_START),
++            AlignFlags::FLEX_END_KEYWORD => self.with_value(AlignFlags::FLEX_END),
++            _ => self,
++        }
++    }
++}
++
++impl crate::values::computed::ToComputedValue for AlignFlags {
++    type ComputedValue = AlignFlags;
++
++    #[inline]
++    fn to_computed_value(&self, _: &crate::values::computed::Context) -> AlignFlags {
++        self.computed()
++    }
++
++    #[inline]
++    fn from_computed_value(computed: &AlignFlags) -> Self {
++        *computed
++    }
+ }
+ 
+ impl ToCss for AlignFlags {
+@@ -129,8 +159,10 @@ impl ToCss for AlignFlags {
+             AlignFlags::NORMAL => "normal",
+             AlignFlags::START => "start",
+             AlignFlags::END => "end",
+-            AlignFlags::FLEX_START => "flex-start",
+-            AlignFlags::FLEX_END => "flex-end",
++            AlignFlags::FLEX_START => "flow-start",
++            AlignFlags::FLEX_END => "flow-end",
++            AlignFlags::FLEX_START_KEYWORD => "flex-start",
++            AlignFlags::FLEX_END_KEYWORD => "flex-end",
+             AlignFlags::CENTER => "center",
+             AlignFlags::LEFT => "left",
+             AlignFlags::RIGHT => "right",
+@@ -171,7 +203,6 @@ pub enum AxisDirection {
+     MallocSizeOf,
+     PartialEq,
+     Serialize,
+-    ToComputedValue,
+     ToCss,
+     ToResolvedValue,
+     ToShmem,
+@@ -260,8 +291,10 @@ impl ContentDistribution {
+         let content_position = try_match_ident_ignore_ascii_case! { input,
+             "start" => AlignFlags::START,
+             "end" => AlignFlags::END,
+-            "flex-start" => AlignFlags::FLEX_START,
+-            "flex-end" => AlignFlags::FLEX_END,
++            "flex-start" => AlignFlags::FLEX_START_KEYWORD,
++            "flow-start" => AlignFlags::FLEX_START,
++            "flex-end" => AlignFlags::FLEX_END_KEYWORD,
++            "flow-end" => AlignFlags::FLEX_END,
+             "center" => AlignFlags::CENTER,
+             "left" if axis == AxisDirection::Inline => AlignFlags::LEFT,
+             "right" if axis == AxisDirection::Inline => AlignFlags::RIGHT,
+@@ -279,7 +312,7 @@ impl SpecifiedValueInfo for ContentDistribution {
+         list_baseline_keywords(f); // block-axis only
+         list_content_distribution_keywords(f);
+         list_overflow_position_keywords(f);
+-        f(&["start", "end", "flex-start", "flex-end", "center"]);
++        f(&["start", "end", "flex-start", "flex-end", "flow-start", "flow-end", "center"]);
+         f(&["left", "right"]); // inline-axis only
+     }
+ }
+@@ -298,7 +331,6 @@ impl SpecifiedValueInfo for ContentDistribution {
+     MallocSizeOf,
+     PartialEq,
+     Serialize,
+-    ToComputedValue,
+     ToCss,
+     ToResolvedValue,
+     ToShmem,
+@@ -376,6 +408,8 @@ impl SelfAlignment {
+             AlignFlags::END => AlignFlags::START,
+             AlignFlags::FLEX_START => AlignFlags::FLEX_END,
+             AlignFlags::FLEX_END => AlignFlags::FLEX_START,
++            AlignFlags::FLEX_START_KEYWORD => AlignFlags::FLEX_END_KEYWORD,
++            AlignFlags::FLEX_END_KEYWORD => AlignFlags::FLEX_START_KEYWORD,
+             AlignFlags::LEFT => AlignFlags::RIGHT,
+             AlignFlags::RIGHT => AlignFlags::LEFT,
+             AlignFlags::SELF_START => AlignFlags::SELF_END,
+@@ -428,7 +462,6 @@ impl SpecifiedValueInfo for SelfAlignment {
+     MallocSizeOf,
+     PartialEq,
+     Serialize,
+-    ToComputedValue,
+     ToCss,
+     ToResolvedValue,
+     ToShmem,
+@@ -640,8 +673,10 @@ fn parse_self_position(
+     Ok(try_match_ident_ignore_ascii_case! { input,
+         "start" => AlignFlags::START,
+         "end" => AlignFlags::END,
+-        "flex-start" => AlignFlags::FLEX_START,
+-        "flex-end" => AlignFlags::FLEX_END,
++        "flex-start" => AlignFlags::FLEX_START_KEYWORD,
++        "flow-start" => AlignFlags::FLEX_START,
++        "flex-end" => AlignFlags::FLEX_END_KEYWORD,
++        "flow-end" => AlignFlags::FLEX_END,
+         "center" => AlignFlags::CENTER,
+         "self-start" => AlignFlags::SELF_START,
+         "self-end" => AlignFlags::SELF_END,
+@@ -662,6 +697,8 @@ fn list_self_position_keywords(f: KeywordsCollectFn, axis: AxisDirection) {
+         "end",
+         "flex-start",
+         "flex-end",
++        "flow-start",
++        "flow-end",
+         "center",
+         "self-start",
+         "self-end",
+@@ -709,3 +746,48 @@ fn parse_legacy(input: &mut Parser) -> Result<AlignFlags, ParseError> {
+ fn list_legacy_keywords(f: KeywordsCollectFn) {
+     f(&["legacy", "left", "right", "center"]);
+ }
++
++/// 'flex-start' and 'flex-end' compute to 'flow-start' and 'flow-end' (AlignFlags::computed)
++impl crate::values::computed::ToComputedValue for ContentDistribution {
++    type ComputedValue = Self;
++
++    #[inline]
++    fn to_computed_value(&self, _: &crate::values::computed::Context) -> Self {
++        ContentDistribution { primary: self.primary.computed() }
++    }
++
++    #[inline]
++    fn from_computed_value(computed: &Self) -> Self {
++        *computed
++    }
++}
++
++/// 'flex-start' and 'flex-end' compute to 'flow-start' and 'flow-end' (AlignFlags::computed)
++impl crate::values::computed::ToComputedValue for SelfAlignment {
++    type ComputedValue = Self;
++
++    #[inline]
++    fn to_computed_value(&self, _: &crate::values::computed::Context) -> Self {
++        SelfAlignment(self.0.computed())
++    }
++
++    #[inline]
++    fn from_computed_value(computed: &Self) -> Self {
++        *computed
++    }
++}
++
++/// 'flex-start' and 'flex-end' compute to 'flow-start' and 'flow-end' (AlignFlags::computed)
++impl crate::values::computed::ToComputedValue for ItemPlacement {
++    type ComputedValue = Self;
++
++    #[inline]
++    fn to_computed_value(&self, _: &crate::values::computed::Context) -> Self {
++        ItemPlacement(self.0.computed())
++    }
++
++    #[inline]
++    fn from_computed_value(computed: &Self) -> Self {
++        *computed
++    }
++}

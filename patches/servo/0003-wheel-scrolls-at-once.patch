@@ -1,0 +1,184 @@
+diff --git a/components/paint/paint.rs b/components/paint/paint.rs
+index d8c298c7c..8605c127b 100644
+--- a/components/paint/paint.rs
++++ b/components/paint/paint.rs
+@@ -448,6 +448,11 @@ impl Paint {
+                     painter.set_throttled(webview_id, pipeline_id, throttled);
+                 }
+             },
++            PaintMessage::SetBlockingWheelListeners(webview_id, pipeline_id) => {
++                if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
++                    painter.set_blocking_wheel_listeners(webview_id, pipeline_id);
++                }
++            },
+             PaintMessage::PipelineExited(webview_id, pipeline_id, pipeline_exit_source) => {
+                 if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
+                     painter.notify_pipeline_exited(webview_id, pipeline_id, pipeline_exit_source);
+diff --git a/components/paint/painter.rs b/components/paint/painter.rs
+index 622e6dd53..5715c14a6 100644
+--- a/components/paint/painter.rs
++++ b/components/paint/painter.rs
+@@ -906,6 +906,16 @@ impl Painter {
+         }
+     }
+ 
++    pub(crate) fn set_blocking_wheel_listeners(
++        &mut self,
++        webview_id: WebViewId,
++        pipeline_id: PipelineId,
++    ) {
++        if let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) {
++            webview_renderer.blocking_wheel_pipelines.insert(pipeline_id);
++        }
++    }
++
+     pub(crate) fn notify_pipeline_exited(
+         &mut self,
+         webview_id: WebViewId,
+diff --git a/components/paint/tracing.rs b/components/paint/tracing.rs
+index b8e9515dd..8df6100be 100644
+--- a/components/paint/tracing.rs
++++ b/components/paint/tracing.rs
+@@ -33,6 +33,7 @@ mod from_constellation {
+                 Self::ChangeRunningAnimationsState(..) => target!("ChangeRunningAnimationsState"),
+                 Self::SetFrameTreeForWebView(..) => target!("SetFrameTreeForWebView"),
+                 Self::SetThrottled(..) => target!("SetThrottled"),
++                Self::SetBlockingWheelListeners(..) => target!("SetBlockingWheelListeners"),
+                 Self::NewWebRenderFrameReady(..) => target!("NewWebRenderFrameReady"),
+                 Self::PipelineExited(..) => target!("PipelineExited"),
+                 Self::SendInitialTransaction(..) => target!("SendInitialTransaction"),
+diff --git a/components/paint/webview_renderer.rs b/components/paint/webview_renderer.rs
+index dec67be85..a7b7aa926 100644
+--- a/components/paint/webview_renderer.rs
++++ b/components/paint/webview_renderer.rs
+@@ -20,7 +20,7 @@ use paint_api::viewport_description::{
+     DEFAULT_PAGE_ZOOM, MAX_PAGE_ZOOM, MIN_PAGE_ZOOM, ViewportDescription,
+ };
+ use paint_api::{PipelineExitSource, SendableFrameTree, WebViewTrait};
+-use rustc_hash::FxHashMap;
++use rustc_hash::{FxHashMap, FxHashSet};
+ use servo_base::id::{PipelineId, WebViewId};
+ use servo_constellation_traits::{
+     EmbedderToConstellationMessage, ScrollStateUpdate, WindowSizeType,
+@@ -104,6 +104,10 @@ pub(crate) struct WebViewRenderer {
+     /// but are waiting for processing. When they are handled by script, they may trigger
+     /// scroll events depending on whether `preventDefault()` was called on the event.
+     pending_wheel_events: FxHashMap<InputEventId, WheelEvent>,
++    /// The pipelines with a `wheel` listener that may cancel scrolling. While there are none,
++    /// a wheel scrolls at once (script still hears it, as an event it cannot cancel), as other
++    /// browsers scroll without waiting for script.
++    pub(crate) blocking_wheel_pipelines: FxHashSet<PipelineId>,
+     /// Touch input state machine
+     touch_handler: TouchHandler,
+     /// "Desktop-style" zoom that resizes the viewport to fit the window.
+@@ -160,6 +164,7 @@ impl WebViewRenderer {
+             touch_handler: TouchHandler::new(webview_id),
+             pending_scroll_zoom_events: Default::default(),
+             pending_wheel_events: Default::default(),
++            blocking_wheel_pipelines: Default::default(),
+             page_zoom: DEFAULT_PAGE_ZOOM,
+             pinch_zoom: PinchZoom::new(rect),
+             hidpi_scale_factor: Scale::new(hidpi_scale_factor.0),
+@@ -231,6 +236,7 @@ impl WebViewRenderer {
+         pipeline_id: PipelineId,
+         source: PipelineExitSource,
+     ) -> bool {
++        self.blocking_wheel_pipelines.remove(&pipeline_id);
+         let pipeline = self.pipelines.entry(pipeline_id);
+         let Entry::Occupied(mut pipeline) = pipeline else {
+             return false;
+@@ -488,8 +494,15 @@ impl WebViewRenderer {
+         }
+ 
+         if let InputEvent::Wheel(wheel_event) = event_and_id.event {
+-            self.pending_wheel_events
+-                .insert(event_and_id.id, wheel_event);
++            if self.blocking_wheel_pipelines.is_empty() {
++                // nothing may cancel it: scrolled now, not after script has run
++                let scroll_delta =
++                    DeviceVector2D::new(-wheel_event.delta.x as f32, -wheel_event.delta.y as f32);
++                self.notify_scroll_event(Scroll::Delta(scroll_delta.into()), wheel_event.point);
++            } else {
++                self.pending_wheel_events
++                    .insert(event_and_id.id, wheel_event);
++            }
+         }
+ 
+         self.dispatch_input_event_with_hit_testing(render_api, event_and_id)
+diff --git a/components/script/dom/event/eventtarget.rs b/components/script/dom/event/eventtarget.rs
+index c892d1941..2faf6aa74 100644
+--- a/components/script/dom/event/eventtarget.rs
++++ b/components/script/dom/event/eventtarget.rs
+@@ -475,6 +475,20 @@ impl EventTarget {
+         None
+     }
+ 
++    /// A `wheel` (or `mousewheel`) listener that may cancel scrolling: `Paint` told, so it waits
++    /// for script before scrolling by the wheel (without one it scrolls at once).
++    fn note_blocking_wheel_listener(&self, ty: &Atom) {
++        let event_type = ty.trim_matches(HTML_SPACE_CHARACTERS);
++        if !(event_type.eq_ignore_ascii_case("wheel") || event_type.eq_ignore_ascii_case("mousewheel")) {
++            return;
++        }
++        if let Some(window) = self.global().downcast::<Window>() {
++            window
++                .paint_api()
++                .set_blocking_wheel_listeners(window.webview_id(), window.pipeline_id());
++        }
++    }
++
+     /// Notify the global about a listener being added for a given event type.
+     fn notify_listener_added(&self, ty: &Atom) {
+         if let Some(interest) = self.interest_for_event_type(ty) {
+@@ -597,6 +611,9 @@ impl EventTarget {
+                         passive: self.default_passive_value(&ty),
+                         removed: false,
+                     })));
++                    if !self.default_passive_value(&ty) {
++                        self.note_blocking_wheel_listener(&ty);
++                    }
+                     self.notify_listener_added(&ty)
+                 }
+             },
+@@ -983,6 +1000,9 @@ impl EventTarget {
+                 passive,
+                 removed: false,
+             })));
++            if !passive {
++                self.note_blocking_wheel_listener(&ty);
++            }
+             self.notify_listener_added(&ty);
+         }
+     }
+diff --git a/components/shared/paint/lib.rs b/components/shared/paint/lib.rs
+index 7f63ee4bf..99edae3a3 100644
+--- a/components/shared/paint/lib.rs
++++ b/components/shared/paint/lib.rs
+@@ -91,6 +91,10 @@ pub enum PaintMessage {
+     SetFrameTreeForWebView(WebViewId, SendableFrameTree),
+     /// Set whether to use less resources by stopping animations.
+     SetThrottled(WebViewId, PipelineId, bool),
++    /// The given pipeline has a `wheel` listener that may cancel scrolling (not passive):
++    /// `Paint` then waits for script before scrolling by the wheel, as it must. Without one it
++    /// scrolls at once, as other browsers do.
++    SetBlockingWheelListeners(WebViewId, PipelineId),
+     /// WebRender has produced a new frame. This message informs `Paint` that
+     /// the frame is ready. It contains a bool to indicate if it needs to composite, the
+     /// `DocumentId` of the new frame and the `PainterId` of the associated painter.
+@@ -259,6 +263,16 @@ impl CrossProcessPaintApi {
+         }
+     }
+ 
++    /// Tell `Paint` that the given pipeline has a `wheel` listener that may cancel scrolling.
++    pub fn set_blocking_wheel_listeners(&self, webview_id: WebViewId, pipeline_id: PipelineId) {
++        if let Err(error) = self
++            .0
++            .send(PaintMessage::SetBlockingWheelListeners(webview_id, pipeline_id))
++        {
++            warn!("Error telling Paint of a wheel listener: {error}");
++        }
++    }
++
+     /// Scroll the given node ([`ExternalScrollId`]) by the provided delta. This
+     /// will only adjust the node's scroll position and will *not* do panning in
+     /// the pinch zoom viewport.

@@ -36,6 +36,8 @@ tokio = { version = "1", features = ["rt"] }
 tungstenite = "0.30"
 base64 = "0.22"
 png = "0.18"
+# Stylo's own switches that Servo's preferences do not reach (page.rs): CSS counters
+stylo_static_prefs = { git = "https://github.com/servo/stylo", rev = "9ff55800b10ca9ba9174b81b175a53bf7cf50369" }
 
 [dev-dependencies]
 # the icon (examples/make_icon.rs) and the Windows installer (examples/make_installer.rs)
