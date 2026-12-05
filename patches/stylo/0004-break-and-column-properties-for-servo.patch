@@ -1,0 +1,177 @@
+diff --git a/style/properties/longhands.toml b/style/properties/longhands.toml
+index f9e0f20c5..099e2297c 100644
+--- a/style/properties/longhands.toml
++++ b/style/properties/longhands.toml
+@@ -473,7 +473,7 @@ affects = "overflow"
+ type = "BreakBetween"
+ initial = "computed::BreakBetween::Auto"
+ struct = "box"
+-engine = "gecko"
++servo_pref = "layout.css.columns.enabled"
+ spec = "https://drafts.csswg.org/css-break/#propdef-break-after"
+ animation_type = "discrete"
+ affects = "layout"
+@@ -482,7 +482,7 @@ affects = "layout"
+ type = "BreakBetween"
+ initial = "computed::BreakBetween::Auto"
+ struct = "box"
+-engine = "gecko"
++servo_pref = "layout.css.columns.enabled"
+ spec = "https://drafts.csswg.org/css-break/#propdef-break-before"
+ animation_type = "discrete"
+ affects = "layout"
+@@ -491,7 +491,7 @@ affects = "layout"
+ type = "BreakWithin"
+ initial = "computed::BreakWithin::Auto"
+ struct = "box"
+-engine = "gecko"
++servo_pref = "layout.css.columns.enabled"
+ spec = "https://drafts.csswg.org/css-break/#propdef-break-inside"
+ animation_type = "discrete"
+ affects = "layout"
+@@ -591,7 +591,7 @@ affects = "layout"
+ type = "Color"
+ initial = "computed_value::T::currentcolor()"
+ struct = "column"
+-engine = "gecko"
++servo_pref = "layout.css.columns.enabled"
+ ignored_when_colors_disabled = true
+ spec = "https://drafts.csswg.org/css-multicol/#propdef-column-rule-color"
+ affects = "paint"
+@@ -600,7 +600,7 @@ affects = "paint"
+ type = "BorderStyle"
+ initial = "computed::BorderStyle::None"
+ struct = "column"
+-engine = "gecko"
++servo_pref = "layout.css.columns.enabled"
+ animation_type = "discrete"
+ spec = "https://drafts.csswg.org/css-multicol/#propdef-column-rule-style"
+ affects = "paint"
+@@ -609,7 +609,7 @@ affects = "paint"
+ type = "BorderSideWidth"
+ initial = "computed::BorderSideWidth::medium()"
+ struct = "column"
+-engine = "gecko"
++servo_pref = "layout.css.columns.enabled"
+ initial_specified_value = "specified::BorderSideWidth::medium()"
+ spec = "https://drafts.csswg.org/css-multicol/#propdef-column-rule-width"
+ affects = "layout"
+@@ -3773,7 +3773,7 @@ initial = "computed::Orient::Inline"
+ 
+ [column-fill]
+ struct = "column"
+-engine = "gecko"
++servo_pref = "layout.css.columns.enabled"
+ spec = "https://drafts.csswg.org/css-multicol/#propdef-column-fill"
+ animation_type = "discrete"
+ affects = "layout"
+diff --git a/style/properties/shorthands.rs b/style/properties/shorthands.rs
+index 34d3c1df0..624543695 100644
+--- a/style/properties/shorthands.rs
++++ b/style/properties/shorthands.rs
+@@ -786,7 +786,6 @@ pub mod columns {
+     }
+ }
+ 
+-#[cfg(feature = "gecko")]
+ pub mod column_rule {
+     pub use crate::properties::generated::shorthands::column_rule::*;
+ 
+diff --git a/style/properties/shorthands.toml b/style/properties/shorthands.toml
+index 3ebd97b64..c366afff9 100644
+--- a/style/properties/shorthands.toml
++++ b/style/properties/shorthands.toml
+@@ -218,19 +218,19 @@ sub_properties = ["alignment-baseline", "baseline-shift", "baseline-source"]
+ spec = "https://drafts.csswg.org/css-inline-3/#transverse-alignment"
+ 
+ [page-break-before]
+-engine = "gecko"
++servo_pref = "layout.css.columns.enabled"
+ flags = "IS_LEGACY_SHORTHAND"
+ sub_properties = ["break-before"]
+ spec = "https://drafts.csswg.org/css-break-3/#page-break-properties"
+ 
+ [page-break-after]
+-engine = "gecko"
++servo_pref = "layout.css.columns.enabled"
+ flags = "IS_LEGACY_SHORTHAND"
+ sub_properties = ["break-after"]
+ spec = "https://drafts.csswg.org/css-break-3/#page-break-properties"
+ 
+ [page-break-inside]
+-engine = "gecko"
++servo_pref = "layout.css.columns.enabled"
+ flags = "IS_LEGACY_SHORTHAND"
+ sub_properties = ["break-inside"]
+ spec = "https://drafts.csswg.org/css-break-3/#page-break-properties"
+@@ -476,7 +476,7 @@ spec = "https://drafts.csswg.org/css-multicol/#propdef-columns"
+ servo_pref = "layout.css.columns.enabled"
+ 
+ [column-rule]
+-engine = "gecko"
++servo_pref = "layout.css.columns.enabled"
+ sub_properties = ["column-rule-width", "column-rule-style", "column-rule-color"]
+ spec = "https://drafts.csswg.org/css-multicol/#propdef-column-rule"
+ derive_serialize = true
+diff --git a/style/values/specified/box.rs b/style/values/specified/box.rs
+index 49e6e77ba..95e64413f 100644
+--- a/style/values/specified/box.rs
++++ b/style/values/specified/box.rs
+@@ -2005,6 +2005,29 @@ pub enum BreakBetween {
+     Avoid,
+     Left,
+     Right,
++    /// https://drafts.csswg.org/css-break-3/#valdef-break-before-column
++    Column,
++    AvoidPage,
++    AvoidColumn,
++    Recto,
++    Verso,
++}
++
++impl BreakBetween {
++    /// Whether this value forces a break in a multi-column container
++    /// (https://drafts.csswg.org/css-break-3/#forced-break)
++    pub fn forces_column_break(&self) -> bool {
++        matches!(
++            *self,
++            BreakBetween::Always |
++                BreakBetween::Column |
++                BreakBetween::Page |
++                BreakBetween::Left |
++                BreakBetween::Right |
++                BreakBetween::Recto |
++                BreakBetween::Verso
++        )
++    }
+ }
+ 
+ impl BreakBetween {
+@@ -2020,7 +2043,12 @@ impl BreakBetween {
+             BreakBetween::Auto | BreakBetween::Avoid | BreakBetween::Left | BreakBetween::Right => {
+                 Ok(break_value)
+             },
+-            BreakBetween::Page => Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
++            BreakBetween::Page |
++            BreakBetween::Column |
++            BreakBetween::AvoidPage |
++            BreakBetween::AvoidColumn |
++            BreakBetween::Recto |
++            BreakBetween::Verso => Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
+         }
+     }
+ 
+@@ -2037,7 +2065,12 @@ impl BreakBetween {
+                 self.to_css(dest)
+             },
+             BreakBetween::Page => dest.write_str("always"),
+-            BreakBetween::Always => Ok(()),
++            BreakBetween::Always |
++            BreakBetween::Column |
++            BreakBetween::AvoidPage |
++            BreakBetween::AvoidColumn |
++            BreakBetween::Recto |
++            BreakBetween::Verso => Ok(()),
+         }
+     }
+ }

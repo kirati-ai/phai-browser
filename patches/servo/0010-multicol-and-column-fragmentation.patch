@@ -1,0 +1,673 @@
+diff --git a/components/layout/flow/mod.rs b/components/layout/flow/mod.rs
+index ea6eb7c6c..79e7495d7 100644
+--- a/components/layout/flow/mod.rs
++++ b/components/layout/flow/mod.rs
+@@ -57,6 +57,7 @@ use crate::style_ext::{
+ mod construct;
+ pub mod float;
+ pub mod inline;
++pub(crate) mod multicol;
+ mod root;
+ mod same_formatting_context_block;
+ 
+diff --git a/components/layout/flow/multicol.rs b/components/layout/flow/multicol.rs
+new file mode 100644
+index 000000000..a840c2f7d
+--- /dev/null
++++ b/components/layout/flow/multicol.rs
+@@ -0,0 +1,543 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! Multi-column layout and block fragmentation in columns.
++//! <https://drafts.csswg.org/css-multicol-1/>, <https://drafts.csswg.org/css-break-3/>
++//!
++//! The contents are laid out once, as a single column of the column width. Then the column
++//! breaks are chosen: never inside a line or another unbreakable box, at a forced break
++//! (`break-before`/`break-after: column`), and the column height is the balanced one when the
++//! height is not given. Block boxes that cross a break are cut into pieces (the border,
++//! padding and margin at the cut left out, `box-decoration-break: slice`), and each column's
++//! pieces are moved beside the previous column's.
++//!
++//! Not yet: `column-span`, writing modes other than horizontal ones, fragmentation of flex,
++//! grid and table boxes (they move to the next column whole), out-of-flow boxes inside.
++
++use std::collections::HashMap;
++
++use app_units::Au;
++use std::sync::Arc;
++use style::Zero;
++use style::computed_values::column_fill::T as ColumnFill;
++use style::properties::ComputedValues;
++use style::values::computed::BreakWithin;
++use style::values::generics::column::GenericColumnCount;
++use style::values::generics::length::GenericLengthPercentageOrNormal;
++
++use super::BlockFormattingContext;
++use crate::containing_block::{ContainingBlock, ContainingBlockSize};
++use crate::context::LayoutContext;
++use crate::formatting_contexts::Baselines;
++use crate::fragment_tree::{BoxFragment, Fragment, FragmentAndLogicalRect, FragmentChildren};
++use crate::geom::{LogicalRect, LogicalVec2, PhysicalPoint, PhysicalRect, PhysicalSize};
++use crate::layout_box_base::{IndependentFormattingContextLayoutResult, LayoutBoxBase};
++use crate::positioned::PositioningContext;
++use crate::sizing::{LazySize, SizeConstraint};
++use crate::style_ext::ComputedValuesExt;
++
++/// Whether a block container lays its contents out in columns: `column-count` or
++/// `column-width` not auto, in a horizontal writing mode.
++pub(crate) fn applies(style: &ComputedValues) -> bool {
++    style.get_column().is_multicol() && style.writing_mode.is_horizontal()
++}
++
++/// Whether a child spans the columns (`column-span: all`): not done yet, so such a container
++/// keeps its single column.
++fn has_spanner(fragments: &[Fragment]) -> bool {
++    fragments.iter().any(|fragment| match fragment {
++        Fragment::Box(box_fragment) => {
++            box_fragment.style().get_column().column_span ==
++                style::computed_values::column_span::T::All
++        },
++        _ => false,
++    })
++}
++
++/// The used column count and width (<https://drafts.csswg.org/css-multicol-1/#pseudo-algorithm>)
++fn columns(style: &ComputedValues, available: Au, gap: Au) -> (u32, Au) {
++    let column = style.get_column();
++    let count = match column.column_count {
++        GenericColumnCount::Integer(count) => Some(count.0.max(1) as u32),
++        GenericColumnCount::Auto => None,
++    };
++    let width = match &column.column_width {
++        style::values::generics::length::GenericLengthPercentageOrAuto::LengthPercentage(width) => {
++            Some(Au::from(width.0).max(Au::zero()))
++        },
++        style::values::generics::length::GenericLengthPercentageOrAuto::Auto => None,
++    };
++    let fit = |width: Au| -> u32 {
++        let per = width + gap;
++        if per <= Au::zero() {
++            1
++        } else {
++            ((available + gap).0 / per.0).max(1) as u32
++        }
++    };
++    let count = match (count, width) {
++        (Some(count), None) => count,
++        (None, Some(width)) => fit(width),
++        (Some(count), Some(width)) => count.min(fit(width)),
++        (None, None) => 1,
++    };
++    let width = ((available - gap * (count as i32 - 1)) / count as i32).max(Au::zero());
++    (count, width)
++}
++
++/// What the contents allow and ask of breaks, in the single column's coordinates.
++#[derive(Default)]
++struct Breaks {
++    /// Lines and boxes that a break may not go through
++    unbreakable: Vec<(Au, Au)>,
++    /// Forced breaks
++    forced: Vec<Au>,
++}
++
++impl Breaks {
++    fn collect(&mut self, fragment: &Fragment, origin: Au) {
++        match fragment {
++            Fragment::Box(box_fragment) | Fragment::Float(box_fragment) => {
++                let border = box_fragment.border_rect();
++                let margin = box_fragment.margin_rect();
++                let top = origin + border.origin.y;
++                let bottom = origin + border.max_y();
++                let style = box_fragment.style();
++                let box_style = style.get_box();
++                if box_style.break_before.forces_column_break() {
++                    self.forced.push(origin + margin.origin.y);
++                }
++                if box_style.break_after.forces_column_break() {
++                    self.forced.push(origin + margin.max_y());
++                }
++                let floated = matches!(fragment, Fragment::Float(_));
++                if floated || is_monolithic(box_fragment, &style) {
++                    self.unbreakable.push((top, bottom));
++                    return;
++                }
++                if matches!(
++                    box_style.break_inside,
++                    BreakWithin::Avoid | BreakWithin::AvoidColumn
++                ) {
++                    self.unbreakable.push((top, bottom));
++                }
++                // no break inside a border or padding: only between children, or in the content
++                // (https://drafts.csswg.org/css-break-3/#possible-breaks)
++                let content = box_fragment.content_rect();
++                let content_top = origin + content.origin.y;
++                let content_bottom = origin + content.max_y();
++                if content_top > top {
++                    self.unbreakable.push((top, content_top));
++                }
++                if bottom > content_bottom {
++                    self.unbreakable.push((content_bottom, bottom));
++                }
++                drop(style);
++                let content_origin = origin + box_fragment.content_rect().origin.y;
++                for child in &box_fragment.children {
++                    self.collect(child, content_origin);
++                }
++            },
++            Fragment::Positioning(positioning) => {
++                let rect = positioning.base.rect();
++                if positioning.is_line_box() {
++                    self.unbreakable
++                        .push((origin + rect.origin.y, origin + rect.max_y()));
++                    return;
++                }
++                for child in &positioning.children {
++                    self.collect(child, origin + rect.origin.y);
++                }
++            },
++            Fragment::Text(_) | Fragment::Image(_) | Fragment::IFrame(_) => {
++                if let Some(base) = fragment.base() {
++                    let rect = base.rect();
++                    self.unbreakable
++                        .push((origin + rect.origin.y, origin + rect.max_y()));
++                }
++            },
++            Fragment::AbsoluteOrFixedPositionedPlaceholder(_) | Fragment::LayoutRoot(_) => {},
++        }
++    }
++
++    /// The columns, as (start, end) in the single column, for a column height.
++    fn columns(&self, height: Au, content_height: Au) -> Vec<(Au, Au)> {
++        let mut columns = Vec::new();
++        let mut start = Au::zero();
++        let step = height.max(Au::from_px(1));
++        while columns.is_empty() || start < content_height {
++            let mut end = start + step;
++            if let Some(forced) = self
++                .forced
++                .iter()
++                .filter(|forced| **forced > start && **forced < end)
++                .min()
++            {
++                end = *forced;
++            }
++            // not through a line or an unbreakable box: before it, or after it when it is taller
++            // than a column and begins the column (it overflows)
++            for _ in 0..1000 {
++                let Some(&(top, bottom)) = self
++                    .unbreakable
++                    .iter()
++                    .find(|(top, bottom)| *top < end && end < *bottom)
++                else {
++                    break;
++                };
++                end = if top > start { top } else { bottom };
++            }
++            if end <= start {
++                end = start + step;
++            }
++            columns.push((start, end));
++            start = end;
++            if columns.len() > 10_000 {
++                break;
++            }
++        }
++        columns
++    }
++}
++
++fn is_monolithic(box_fragment: &BoxFragment, style: &ComputedValues) -> bool {
++    box_fragment.is_replaced() ||
++        box_fragment.is_flex_or_grid_item() ||
++        box_fragment.is_table_wrapper() ||
++        style.establishes_scroll_container(box_fragment.base.flags) ||
++        !matches!(
++            style.get_box().display.inside(),
++            style::values::specified::box_::DisplayInside::Flow |
++                style::values::specified::box_::DisplayInside::FlowRoot
++        )
++}
++
++/// Lays a block formatting context out in columns.
++pub(crate) fn layout(
++    bfc: &BlockFormattingContext,
++    layout_context: &LayoutContext,
++    positioning_context: &mut PositioningContext,
++    containing_block_for_children: &ContainingBlock,
++    base: Option<&LayoutBoxBase>,
++) -> IndependentFormattingContextLayoutResult {
++    let style = containing_block_for_children.style;
++    let available = containing_block_for_children.size.inline_size;
++    let font_size = Au::from(style.get_font().font_size.computed_size());
++    let gap = match &style.get_position().column_gap {
++        GenericLengthPercentageOrNormal::Normal => font_size,
++        GenericLengthPercentageOrNormal::LengthPercentage(gap) => gap.0.to_used_value(available),
++    };
++    let (count, width) = columns(style, available, gap);
++
++    // the contents as a single column
++    let column_containing_block = ContainingBlock {
++        size: ContainingBlockSize::new(width, SizeConstraint::default()),
++        style,
++    };
++    let mut column_positioning_context = PositioningContext::default();
++    let mut result = bfc.layout(
++        layout_context,
++        &mut column_positioning_context,
++        &column_containing_block,
++        &LazySize::intrinsic(),
++        base,
++    );
++    let content_height = result.content_block_size;
++    let writing_mode = style.writing_mode;
++    let single = LogicalVec2 {
++        inline: width,
++        block: content_height,
++    };
++    let fragments: Vec<Fragment> = std::mem::take(&mut result.fragments.0)
++        .into_iter()
++        .map(|item| {
++            item.fragment
++                .set_rect(item.logical_rect.to_physical(writing_mode, single));
++            item.fragment
++        })
++        .collect();
++
++    if has_spanner(&fragments) {
++        // laid out again at the full width, as before columns were done
++        return bfc.layout(
++            layout_context,
++            positioning_context,
++            containing_block_for_children,
++            &LazySize::intrinsic(),
++            base,
++        );
++    }
++
++    positioning_context.append(column_positioning_context);
++
++    let mut breaks = Breaks::default();
++    for fragment in &fragments {
++        breaks.collect(fragment, Au::zero());
++    }
++
++    // the column height: the given height for `column-fill: auto`, else the lowest that fits
++    // the contents in the columns (balancing), no more than the given height
++    let given = containing_block_for_children.size.block_size();
++    let fill_auto = style.get_column().column_fill == ColumnFill::Auto;
++    let height = match given {
++        Some(given) if fill_auto => given,
++        _ => {
++            let fits = |height: Au| breaks.columns(height, content_height).len() <= count as usize;
++            let mut high = given.unwrap_or(content_height).max(Au::zero());
++            if given.is_some() && !fits(high) {
++                high
++            } else {
++                let mut low = content_height / count as i32;
++                if fits(low) {
++                    high = low;
++                }
++                while high - low > Au::from_px(1) / 2 {
++                    let middle = (low + high) / 2;
++                    if fits(middle) {
++                        high = middle;
++                    } else {
++                        low = middle;
++                    }
++                }
++                high
++            }
++        },
++    };
++    let column_ranges = breaks.columns(height, content_height);
++
++    // the rectangles as laid out, before any is moved
++    let mut original = HashMap::new();
++    for fragment in &fragments {
++        remember(fragment, &mut original);
++    }
++    let rtl = !writing_mode.is_bidi_ltr();
++    let mut children = Vec::new();
++    for (index, (start, end)) in column_ranges.iter().enumerate() {
++        let offset = (width + gap) * index as i32;
++        let x = if rtl { available - width - offset } else { offset };
++        let last = index + 1 == column_ranges.len();
++        for fragment in &fragments {
++            if let Some(piece) = slice(fragment, *start, *end, last, &original) {
++                let rect = rect_of(&piece, &original);
++                let rect = rect.translate(PhysicalPoint::new(x, -*start).to_vector());
++                piece.set_rect(rect);
++                children.push(piece);
++            }
++        }
++    }
++
++    // the rules between columns that both have content
++    // (https://drafts.csswg.org/css-multicol-1/#cr)
++    if column_ranges.len() > 1 {
++        children.extend(column_rules(
++            layout_context,
++            style,
++            column_ranges.len(),
++            width,
++            gap,
++            available,
++            height,
++            rtl,
++        ));
++    }
++
++    let used_height = given.unwrap_or(height);
++    let container = LogicalVec2 {
++        inline: available,
++        block: used_height,
++    };
++    result.fragments = FragmentChildren(
++        children
++            .into_iter()
++            .map(|fragment| {
++                let rect = fragment.base().map(|base| base.rect()).unwrap_or_default();
++                FragmentAndLogicalRect::new(
++                    fragment,
++                    LogicalRect::from_physical(rect, writing_mode, container),
++                )
++            })
++            .collect(),
++    );
++    result.content_block_size = height;
++    result.baselines = Baselines::default();
++    result
++}
++
++fn key(fragment: &Fragment) -> Option<usize> {
++    Some(match fragment {
++        Fragment::Box(box_fragment) | Fragment::Float(box_fragment) => {
++            Arc::as_ptr(box_fragment) as usize
++        },
++        Fragment::Positioning(positioning) => Arc::as_ptr(positioning) as usize,
++        Fragment::Text(text) => Arc::as_ptr(text) as usize,
++        Fragment::Image(image) => Arc::as_ptr(image) as usize,
++        Fragment::IFrame(iframe) => Arc::as_ptr(iframe) as usize,
++        _ => return None,
++    })
++}
++
++fn remember(fragment: &Fragment, original: &mut HashMap<usize, PhysicalRect<Au>>) {
++    if let (Some(key), Some(base)) = (key(fragment), fragment.base()) {
++        original.insert(key, base.rect());
++    }
++    if let Some(children) = fragment.children() {
++        for child in children.iter() {
++            remember(child, original);
++        }
++    }
++}
++
++fn rect_of(fragment: &Fragment, original: &HashMap<usize, PhysicalRect<Au>>) -> PhysicalRect<Au> {
++    key(fragment)
++        .and_then(|key| original.get(&key).copied())
++        .or_else(|| fragment.base().map(|base| base.rect()))
++        .unwrap_or_default()
++}
++
++/// The part of `fragment` in [start, end) of its parent's content coordinates: the fragment
++/// itself when it begins there (an unbreakable one stays whole), a piece of a block box that
++/// crosses a break, or nothing. A rect given back is still in the parent's coordinates.
++fn slice(
++    fragment: &Fragment,
++    start: Au,
++    end: Au,
++    last: bool,
++    original: &HashMap<usize, PhysicalRect<Au>>,
++) -> Option<Fragment> {
++    let rect = rect_of(fragment, original);
++    let (top, bottom) = match fragment {
++        Fragment::Box(box_fragment) | Fragment::Float(box_fragment) => {
++            let sides = box_fragment.box_sides();
++            (
++                rect.origin.y - sides.padding.top - sides.border.top,
++                rect.max_y() + sides.padding.bottom + sides.border.bottom,
++            )
++        },
++        _ => (rect.origin.y, rect.max_y()),
++    };
++    let begins_here = top >= start && (top < end || (last && top >= end));
++    let breakable_box = match fragment {
++        Fragment::Box(box_fragment) => {
++            let style = box_fragment.style();
++            !is_monolithic(box_fragment, &style)
++        },
++        _ => false,
++    };
++    let crosses = top < start && bottom > start;
++    let reaches_past = bottom > end && !last;
++    if !breakable_box || (!crosses && !reaches_past) {
++        if begins_here || (crosses && !breakable_box && false) {
++            return Some(fragment.clone());
++        }
++        return None;
++    }
++    if !(begins_here || crosses) {
++        return None;
++    }
++    // a block box cut by a break: its children in this range, in a piece
++    let Fragment::Box(box_fragment) = fragment else {
++        return None;
++    };
++    let cut_top = crosses;
++    let cut_bottom = reaches_past;
++    let content_origin = rect.origin.y;
++    let mut children = Vec::new();
++    for child in &box_fragment.children {
++        if let Some(piece) = slice(
++            child,
++            start - content_origin,
++            end - content_origin,
++            last && !cut_bottom,
++            original,
++        ) {
++            children.push(piece);
++        }
++    }
++    let sides = box_fragment.box_sides();
++    let piece_top = if cut_top {
++        start
++    } else {
++        rect.origin.y
++    };
++    let piece_bottom = if cut_bottom { end } else { rect.max_y() };
++    // the children keep their place relative to the content: shifted by how far the piece's
++    // content box begins below the box's
++    let shift = piece_top - content_origin;
++    for child in &children {
++        let child_rect = rect_of(child, original);
++        child.set_rect(child_rect.translate(PhysicalPoint::new(Au::zero(), -shift).to_vector()));
++    }
++    let _ = sides;
++    let piece_rect = PhysicalRect::new(
++        PhysicalPoint::new(rect.origin.x, piece_top),
++        PhysicalSize::new(rect.size.width, (piece_bottom - piece_top).max(Au::zero())),
++    );
++    let piece = box_fragment.fragment_piece(children, piece_rect, cut_top, cut_bottom);
++    Some(Fragment::Box(Arc::new(piece)))
++}
++
++/// A column rule as a box of no width with a left border: one between each two columns.
++#[allow(clippy::too_many_arguments)]
++fn column_rules(
++    layout_context: &LayoutContext,
++    style: &ComputedValues,
++    columns: usize,
++    width: Au,
++    gap: Au,
++    available: Au,
++    height: Au,
++    rtl: bool,
++) -> Vec<Fragment> {
++    use style::computed_values::border_left_style::T as BorderStyle;
++    let column = style.get_column();
++    let rule_width = column.column_rule_width.0;
++
++    if matches!(column.column_rule_style, BorderStyle::None | BorderStyle::Hidden) ||
++        rule_width <= Au::zero()
++    {
++        return Vec::new();
++    }
++    let anonymous = layout_context
++        .style_context
++        .stylist
++        .style_for_anonymous::<script::layout_dom::ServoDangerousStyleElement>(
++            &layout_context.style_context.guards,
++            &style::selector_parser::PseudoElement::ServoAnonymousBox,
++            style,
++        );
++    let mut rule_style = (*anonymous).clone();
++    {
++        let border = rule_style.mutate_border();
++        border.set_border_left_style(column.column_rule_style);
++        border.set_border_left_width(column.column_rule_width.clone());
++        border.set_border_left_color(column.column_rule_color.clone());
++    }
++    // painted as a block-level box (an inline box is painted with its line)
++    rule_style
++        .mutate_box()
++        .set_display(style::values::specified::box_::Display::Block);
++    let rule_style = servo_arc::Arc::new(rule_style);
++    (1..columns)
++        .map(|index| {
++            // the middle of the gap before column `index`
++            let offset = (width + gap) * index as i32 - gap / 2;
++            let middle = if rtl { available - offset } else { offset };
++            let mut sides = crate::fragment_tree::PhysicalBoxSides::zero();
++            sides.border.left = rule_width;
++            let fragment = BoxFragment::new(
++                crate::fragment_tree::BaseFragmentInfo::anonymous(),
++                rule_style.clone(),
++                FragmentChildren::default(),
++                PhysicalSize::new(Au::zero(), height),
++                sides,
++                None,
++            );
++            fragment.base.set_rect(PhysicalRect::new(
++                PhysicalPoint::new(middle - rule_width / 2 + rule_width, Au::zero()),
++                PhysicalSize::new(Au::zero(), height),
++            ));
++            Fragment::Box(Arc::new(fragment))
++        })
++        .collect()
++}
+diff --git a/components/layout/formatting_contexts.rs b/components/layout/formatting_contexts.rs
+index 448cb5ee9..b20183c92 100644
+--- a/components/layout/formatting_contexts.rs
++++ b/components/layout/formatting_contexts.rs
+@@ -583,6 +583,17 @@ impl IndependentFormattingContext {
+                 }
+                 replaced_layout
+             },
++            IndependentFormattingContextContents::Flow(bfc)
++                if crate::flow::multicol::applies(&self.base.style) =>
++            {
++                crate::flow::multicol::layout(
++                    bfc,
++                    layout_context,
++                    positioning_context,
++                    containing_block_for_children,
++                    Some(&self.base),
++                )
++            },
+             IndependentFormattingContextContents::Flow(bfc) => bfc.layout(
+                 layout_context,
+                 positioning_context,
+diff --git a/components/layout/fragment_tree/base_fragment.rs b/components/layout/fragment_tree/base_fragment.rs
+index 893bb2a44..e9bf90e6f 100644
+--- a/components/layout/fragment_tree/base_fragment.rs
++++ b/components/layout/fragment_tree/base_fragment.rs
+@@ -93,6 +93,16 @@ impl BaseFragment {
+         }
+     }
+ 
++    /// A copy of this base for another piece of the same box (fragmentation), at `rect`.
++    pub(crate) fn copy_with_rect(&self, rect: PhysicalRect<Au>) -> Self {
++        Self {
++            tag: self.tag,
++            flags: self.flags,
++            rect: SyncPhysicalRectAu::new(rect),
++            status: AtomicU8::new(FragmentStatus::New as u8),
++        }
++    }
++
+     #[inline]
+     pub(crate) fn rect(&self) -> PhysicalRect<Au> {
+         self.rect.get()
+diff --git a/components/layout/fragment_tree/box_fragment.rs b/components/layout/fragment_tree/box_fragment.rs
+index db86d5dc2..77f614246 100644
+--- a/components/layout/fragment_tree/box_fragment.rs
++++ b/components/layout/fragment_tree/box_fragment.rs
+@@ -268,6 +268,51 @@ impl BoxFragment {
+         }
+     }
+ 
++    /// One piece of this box cut by fragmentation breaks
++    /// (<https://drafts.csswg.org/css-break-3/#break-decoration>): `content_rect` is the piece's
++    /// content box and `children` what falls in it. With `box-decoration-break: slice` the
++    /// border, padding and margin at a cut side are left out.
++    pub(crate) fn fragment_piece(
++        &self,
++        children: Vec<Fragment>,
++        content_rect: PhysicalRect<Au>,
++        cut_top: bool,
++        cut_bottom: bool,
++    ) -> BoxFragment {
++        let mut sides = self.sides;
++        let slice = self.style().get_border().box_decoration_break ==
++            style::computed_values::box_decoration_break::T::Slice;
++        if slice && cut_top {
++            sides.border.top = Au::zero();
++            sides.padding.top = Au::zero();
++            sides.margin.top = Au::zero();
++        }
++        if slice && cut_bottom {
++            sides.border.bottom = Au::zero();
++            sides.padding.bottom = Au::zero();
++            sides.margin.bottom = Au::zero();
++        }
++        BoxFragment {
++            base: self.base.copy_with_rect(content_rect),
++            style: crate::ArcRefCell::new(self.style().clone()),
++            children,
++            cumulative_parent_content_rect: Default::default(),
++            sides,
++            baselines: self.baselines,
++            scrollable_overflow: Default::default(),
++            scrollable_overflow_is_up_to_date: AtomicBool::new(false),
++            background_mode: self.background_mode.clone(),
++            rare_data: Default::default(),
++            block_level_layout_info: self.block_level_layout_info.clone(),
++            spatial_tree_node: Default::default(),
++        }
++    }
++
++    /// The border, padding and margin of this box.
++    pub(crate) fn box_sides(&self) -> PhysicalBoxSides {
++        self.sides
++    }
++
+     pub(crate) fn with_baselines(mut self, baselines: Baselines) -> Self {
+         self.baselines = baselines;
+         self
+diff --git a/components/layout/fragment_tree/fragment.rs b/components/layout/fragment_tree/fragment.rs
+index 21154fcdc..b8038c2ca 100644
+--- a/components/layout/fragment_tree/fragment.rs
++++ b/components/layout/fragment_tree/fragment.rs
+@@ -265,7 +265,7 @@ impl Fragment {
+         }
+     }
+ 
+-    fn set_rect(&self, rect: PhysicalRect<Au>) {
++    pub(crate) fn set_rect(&self, rect: PhysicalRect<Au>) {
+         if let Some(base) = self.base() {
+             base.set_rect(rect);
+         }
