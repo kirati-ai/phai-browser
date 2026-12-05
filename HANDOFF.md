@@ -603,3 +603,33 @@ phai-browser --wpt-chrome servo\tests\wpt\tests servo-deps\wpt-results\phai-css.
      the document's rules are read.
   5. Then on with the plan: css-contain (330 Chrome passes), transforms (241, mostly SVG).
 - Not pushed.
+
+## 2026-12-06: CSS Containment (the owner: "ไป css-contain ต่อ")
+
+- Servo had no containment at all; Stylo read `contain` only behind a switch and
+  `content-visibility` / `contain-intrinsic-size` only in Gecko's build. Now (patches/servo/0008,
+  patches/stylo/0003, page.rs turns on `layout.css.contain.enabled`; `PHAI_CONTAIN_OFF=1` off):
+  - layout and paint containment: independent formatting context, stacking context, containing
+    block for absolute and fixed descendants; paint clips as `overflow: clip`; layout gives no
+    baseline out;
+  - size containment: content sizes of an empty box, or `contain-intrinsic-size`;
+  - style containment: counters inside cannot change counters outside;
+  - containment on `<html>`/`<body>` stops background, overflow and writing mode propagating;
+  - `content-visibility: hidden`: laid out, not painted or hit; `auto` acts as always visible.
+- A test page of every kind drawn as the spec says (picture checked).
+- Measured: css-contain 35.0 % to **66.5 %**, css-sizing 66.5 % to 69.4 %, css-display 59.3 % to
+  61.2 %; position, overflow, lists, flexbox: nothing worse (one flexbox abspos test failed once in
+  a run and passes on its own: flaky).
+- The patches are now checked to apply in order to a clean Servo and Stylo (a temporary git
+  index, nothing written): all 8 Servo patches and 3 Stylo patches apply, and every file they
+  touch comes out the same as the working copy. Patch 0006 as committed in c1b5821 had Windows
+  line endings in its context.rs part and did not apply: fixed here.
+- Still open in css-contain (Chrome passes them):
+  1. `content-visibility: auto` skipping what is off screen, and its `contentvisibilityautostatechange`
+     event and `checkVisibility()`;
+  2. `contain-intrinsic-size: auto` (the last remembered size);
+  3. size containment on replaced elements, grids and widgets;
+  4. quotes under style containment (Servo does not count quote depth at all yet);
+  5. the top layer (dialogs, popovers) inside `content-visibility`.
+- Next in the plan: css-transforms (241 Chrome passes, mostly SVG), then css-break (904).
+- Not pushed.

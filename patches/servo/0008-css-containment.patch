@@ -1,0 +1,568 @@
+diff --git a/components/layout/style_ext.rs b/components/layout/style_ext.rs
+index f2168e718..e9b6152bc 100644
+--- a/components/layout/style_ext.rs
++++ b/components/layout/style_ext.rs
+@@ -33,6 +33,7 @@ use style::values::computed::{
+ use style::values::generics::box_::Perspective;
+ use style::values::generics::position::{GenericAspectRatio, PreferredRatio};
+ use style::values::generics::transform::{GenericRotate, GenericScale, GenericTranslate};
++use style::values::computed::{Contain, ContainerType, ContentVisibility};
+ use style::values::specified::align::AlignFlags;
+ use style::values::specified::{Overflow, WillChangeBits, box_ as stylo};
+ use unicode_bidi::Level;
+@@ -358,9 +359,11 @@ pub(crate) trait ComputedValuesExt {
+     fn z_index_applies(&self, fragment_flags: FragmentFlags) -> bool;
+     fn effective_z_index(&self, fragment_flags: FragmentFlags) -> i32;
+     fn effective_overflow(&self, fragment_flags: FragmentFlags) -> AxesOverflow;
+     /// Whether a `mask-image` layer is other than `none`.
+     fn has_mask(&self) -> bool;
+     fn used_transform_style(&self, fragment_flags: FragmentFlags) -> ComputedTransformStyle;
++    fn effective_containment(&self, fragment_flags: FragmentFlags) -> Contain;
++    fn has_containment(&self) -> bool;
+     fn establishes_block_formatting_context(&self, fragment_flags: FragmentFlags) -> bool;
+     fn establishes_stacking_context(&self, fragment_flags: FragmentFlags) -> bool;
+     fn establishes_scroll_container(&self, fragment_flags: FragmentFlags) -> bool;
+@@ -712,6 +725,18 @@ impl ComputedValuesExt for ComputedValues {
+             return AxesOverflow::default();
+         }
+ 
++        // Paint containment clips the contents to the padding box, as `overflow: clip` does
++        // (<https://drafts.csswg.org/css-contain-2/#containment-paint>); a scroll container
++        // already clips.
++        if self.effective_containment(fragment_flags).contains(Contain::PAINT) {
++            if overflow.x == Overflow::Visible {
++                overflow.x = Overflow::Clip;
++            }
++            if overflow.y == Overflow::Visible {
++                overflow.y = Overflow::Clip;
++            }
++        }
++
+         overflow
+     }
+ 
+@@ -749,9 +774,10 @@ impl ComputedValuesExt for ComputedValues {
+             !effects.filter.0.is_empty() ||
+             !effects.clip.is_auto() ||
+             self.get_svg().clip_path != ClipPath::None ||
+             self.has_mask() ||
+             self.get_box().isolation == ComputedIsolation::Isolate ||
+-            effects.mix_blend_mode != ComputedMixBlendMode::Normal
++            effects.mix_blend_mode != ComputedMixBlendMode::Normal ||
++            self.effective_containment(fragment_flags).contains(Contain::PAINT)
+         {
+             return ComputedTransformStyle::Flat;
+         }
+@@ -759,6 +786,60 @@ impl ComputedValuesExt for ComputedValues {
+         box_style.transform_style
+     }
+ 
++    /// The containment that applies to this box: `contain`, with what `content-visibility` and
++    /// `container-type` add, less what does not apply to a box of its kind
++    /// (<https://drafts.csswg.org/css-contain-2/#containment-types>): size containment not to
++    /// tables, internal table boxes, or inline boxes; layout and paint containment not to
++    /// internal table boxes other than cells, or inline boxes; none of them to an element
++    /// without a box, but style containment.
++    fn effective_containment(&self, fragment_flags: FragmentFlags) -> Contain {
++        let box_style = self.get_box();
++        let mut contain = box_style.contain;
++        match box_style.content_visibility {
++            ContentVisibility::Visible => {},
++            ContentVisibility::Auto => contain.insert(Contain::LAYOUT | Contain::PAINT | Contain::STYLE),
++            ContentVisibility::Hidden => contain
++                .insert(Contain::LAYOUT | Contain::PAINT | Contain::SIZE | Contain::STYLE),
++        }
++        if box_style.container_type.intersects(ContainerType::INLINE_SIZE) {
++            contain.insert(Contain::STYLE | Contain::INLINE_SIZE);
++        } else if box_style.container_type.intersects(ContainerType::SIZE) {
++            contain.insert(Contain::STYLE | Contain::SIZE);
++        }
++        if contain.is_empty() {
++            return contain;
++        }
++        let display = box_style.display;
++        let size = Contain::SIZE | Contain::INLINE_SIZE | Contain::BLOCK_SIZE;
++        let layout_and_paint = Contain::LAYOUT | Contain::PAINT;
++        if display.is_none() || display.is_contents() || self.is_inline_box(fragment_flags) {
++            contain.remove(size | layout_and_paint);
++            return contain;
++        }
++        match display.inside() {
++            stylo::DisplayInside::Table => contain.remove(size),
++            stylo::DisplayInside::TableCell => contain.remove(size),
++            stylo::DisplayInside::TableColumn |
++            stylo::DisplayInside::TableColumnGroup |
++            stylo::DisplayInside::TableRow |
++            stylo::DisplayInside::TableRowGroup |
++            stylo::DisplayInside::TableHeaderGroup |
++            stylo::DisplayInside::TableFooterGroup => contain.remove(size | layout_and_paint),
++            _ => {},
++        }
++        contain
++    }
++
++    /// Whether `contain`, `content-visibility` or `container-type` asks for any containment at
++    /// all: an `<html>` or `<body>` that does gives nothing to the viewport (its background,
++    /// overflow, writing mode).
++    fn has_containment(&self) -> bool {
++        let box_style = self.get_box();
++        !box_style.contain.is_empty() ||
++            box_style.content_visibility != ContentVisibility::Visible ||
++            box_style.container_type.is_size_container_type()
++    }
++
+     /// Return true if this style is a normal block and establishes
+     /// a new block formatting context.
+     ///
+@@ -787,8 +868,12 @@ impl ComputedValuesExt for ComputedValues {
+             return true;
+         }
+ 
+-        // TODO: We need to handle CSS Contain here.
+-        false
++        // Layout and paint containment make an independent formatting context
++        // (<https://drafts.csswg.org/css-contain-2/#containment-layout>); a size-contained box is
++        // laid out as an independent formatting context too, so its size can be its own.
++        self.effective_containment(fragment_flags).intersects(
++            Contain::LAYOUT | Contain::PAINT | Contain::SIZE | Contain::INLINE_SIZE,
++        )
+     }
+ 
+     /// Whether or not the `overflow` value of this style establishes a scroll container.
+@@ -925,7 +1016,14 @@ impl ComputedValuesExt for ComputedValues {
+             return true;
+         }
+ 
+-        // TODO: We need to handle CSS Contain here.
++        // Layout and paint containment make a stacking context
++        if self
++            .effective_containment(fragment_flags)
++            .intersects(Contain::LAYOUT | Contain::PAINT)
++        {
++            return true;
++        }
++
+         false
+     }
+ 
+@@ -1022,7 +1120,15 @@ impl ComputedValuesExt for ComputedValues {
+             return true;
+         }
+ 
+-        // TODO: We need to handle CSS Contain here.
++        // Layout and paint containment make a containing block for absolutely and fixed
++        // positioned descendants
++        if self
++            .effective_containment(fragment_flags)
++            .intersects(Contain::LAYOUT | Contain::PAINT)
++        {
++            return true;
++        }
++
+         false
+     }
+ 
+diff --git a/components/layout/formatting_contexts.rs b/components/layout/formatting_contexts.rs
+index db771a085..448cb5ee9 100644
+--- a/components/layout/formatting_contexts.rs
++++ b/components/layout/formatting_contexts.rs
+@@ -10,6 +10,8 @@ use script::layout_dom::{ServoDangerousStyleElement, ServoLayoutNode};
+ use servo_arc::Arc;
+ use style::context::SharedStyleContext;
+ use style::logical_geometry::LogicalAxis;
++use style::values::computed::{Contain, ContainIntrinsicSize};
++use style::Zero;
+ use style::properties::ComputedValues;
+ use style::selector_parser::PseudoElement;
+ 
+@@ -305,11 +307,55 @@ impl IndependentFormattingContext {
+         self.base.base_fragment_info
+     }
+ 
++    /// Size containment (<https://drafts.csswg.org/css-contain-2/#containment-size>): the
++    /// inline and block content sizes the box has as if it were empty, `contain-intrinsic-size`
++    /// or zero, for each contained axis. Replaced boxes, grids and widgets are not done yet.
++    fn size_containment(&self) -> (Option<Au>, Option<Au>) {
++        // a grid's own tracks still give it a size, and a widget's size is its own: not yet
++        if self.is_replaced() ||
++            self.is_grid() ||
++            self.base
++                .base_fragment_info
++                .flags
++                .contains(FragmentFlags::IS_WIDGET)
++        {
++            return (None, None);
++        }
++        let style = self.style();
++        let contain = style.effective_containment(self.base.base_fragment_info.flags);
++        if !contain.intersects(Contain::INLINE_SIZE | Contain::BLOCK_SIZE) {
++            return (None, None);
++        }
++        let position = style.get_position();
++        let (inline, block) = if style.writing_mode.is_horizontal() {
++            (&position.contain_intrinsic_width, &position.contain_intrinsic_height)
++        } else {
++            (&position.contain_intrinsic_height, &position.contain_intrinsic_width)
++        };
++        // `auto` would remember the last size the box had: not yet, its length is used
++        let size = |value: &ContainIntrinsicSize| match value {
++            ContainIntrinsicSize::Length(length) | ContainIntrinsicSize::AutoLength(length) => {
++                Au::from_f32_px(length.0.px())
++            },
++            ContainIntrinsicSize::None | ContainIntrinsicSize::AutoNone => Au::zero(),
++        };
++        (
++            contain.contains(Contain::INLINE_SIZE).then(|| size(inline)),
++            contain.contains(Contain::BLOCK_SIZE).then(|| size(block)),
++        )
++    }
++
+     pub(crate) fn inline_content_sizes(
+         &self,
+         layout_context: &LayoutContext,
+         constraint_space: &ConstraintSpace,
+     ) -> InlineContentSizesResult {
++        if let (Some(inline_size), _) = self.size_containment() {
++            return InlineContentSizesResult {
++                sizes: inline_size.into(),
++                depends_on_block_constraints: false,
++            };
++        }
+         self.base
+             .inline_content_sizes(layout_context, constraint_space, &self.contents)
+     }
+@@ -465,6 +511,41 @@ impl IndependentFormattingContext {
+         containing_block: &ContainingBlock,
+         preferred_aspect_ratio: Option<AspectRatio>,
+         lazy_block_size: &LazySize,
++    ) -> IndependentFormattingContextLayoutResult {
++        let mut result = self.layout_contents_without_caching(
++            layout_context,
++            positioning_context,
++            containing_block_for_children,
++            containing_block,
++            preferred_aspect_ratio,
++            lazy_block_size,
++        );
++        if self.is_replaced() {
++            return result;
++        }
++        // size containment: the box's own size is that of an empty box
++        if let (_, Some(block_size)) = self.size_containment() {
++            result.content_block_size = block_size;
++        }
++        let style = self.style();
++        // layout containment: no baseline goes out of the box (one is synthesized)
++        if style
++            .effective_containment(self.base.base_fragment_info.flags)
++            .contains(Contain::LAYOUT)
++        {
++            result.baselines = Baselines::default();
++        }
++        result
++    }
++
++    fn layout_contents_without_caching(
++        &self,
++        layout_context: &LayoutContext,
++        positioning_context: &mut PositioningContext,
++        containing_block_for_children: &ContainingBlock,
++        containing_block: &ContainingBlock,
++        preferred_aspect_ratio: Option<AspectRatio>,
++        lazy_block_size: &LazySize,
+     ) -> IndependentFormattingContextLayoutResult {
+         match &self.contents {
+             IndependentFormattingContextContents::Replaced(replaced, widget) => {
+diff --git a/components/layout/flow/root.rs b/components/layout/flow/root.rs
+index ecd556d1a..4f42c178a 100644
+--- a/components/layout/flow/root.rs
++++ b/components/layout/flow/root.rs
+@@ -16,6 +16,7 @@ use style::properties::ComputedValues;
+ use style::values::computed::{Display as StyleDisplay, Overflow};
+ use style_traits::CSSPixel;
+ 
++use crate::style_ext::ComputedValuesExt;
+ use crate::PropagatedBoxTreeData;
+ use crate::cell::ArcRefCell;
+ use crate::containing_block::DefiniteContainingBlock;
+@@ -129,6 +130,11 @@ impl BoxTree {
+         if *body_display == StyleDisplay::Contents || *body_display == StyleDisplay::None {
+             return root_element.style(context);
+         }
++        // Containment on <html> or <body> stops what <body> gives the viewport
++        // (<https://drafts.csswg.org/css-contain-2/#contain-property>)
++        if root_element_style.has_containment() || body_style.has_containment() {
++            return root_element_style;
++        }
+         body_style.clone()
+     }
+ 
+@@ -193,6 +199,10 @@ impl BoxTree {
+             // See https://github.com/w3c/csswg-drafts/issues/12643
+             let body_layout_data = body.inner_layout_data()?;
+             let mut body_box = body_layout_data.self_box.borrow_mut();
++            // Containment on <body> stops it giving its overflow to the viewport
++            if body_box.as_mut()?.with_base_mut(|base| base.style.has_containment())? {
++                return None;
++            }
+             body_box.as_mut()?.with_base_mut(|base| {
+                 base.base_fragment_info
+                     .flags
+@@ -205,6 +215,7 @@ impl BoxTree {
+             let root_overflow = AxesOverflow::from(&*base.style);
+             if root_overflow.x == Overflow::Visible &&
+                 root_overflow.y == Overflow::Visible &&
++                !base.style.has_containment() &&
+                 let Some(body_overflow) = propagate_from_body()
+             {
+                 return body_overflow;
+diff --git a/components/layout/display_list/mod.rs b/components/layout/display_list/mod.rs
+index 5f864810f..8f284b5bc 100644
+--- a/components/layout/display_list/mod.rs
++++ b/components/layout/display_list/mod.rs
+@@ -1066,8 +1125,13 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
+             // > values of the background properties from that element’s first HTML BODY or XHTML body
+             // > child element.
+             let root_fragment_style = fragment.style();
++            // Containment on <html> or <body> stops <body> giving its background
++            // (<https://drafts.csswg.org/css-contain-2/#contain-property>)
++            let body_fragment = self
++                .fragment_tree
++                .body_fragment()
++                .filter(|body| !root_fragment_style.has_containment() && !body.style().has_containment());
+             if root_fragment_style.background_is_transparent() {
+-                let body_fragment = self.fragment_tree.body_fragment();
+                 self.paint_body_background = body_fragment.is_none();
+                 body_fragment
+                     .map(|body_fragment| body_fragment.style().clone())
+diff --git a/components/layout/display_list/stacking_context.rs b/components/layout/display_list/stacking_context.rs
+index 3bb69925e..250f11755 100644
+--- a/components/layout/display_list/stacking_context.rs
++++ b/components/layout/display_list/stacking_context.rs
+@@ -991,6 +1004,12 @@ impl BoxFragmentWithStyle<'_> {
+                 .new_for_non_absolute_descendants(&containing_block_for_descendants)
+         };
+ 
++        // content-visibility: hidden: the contents are laid out (their geometry can be asked
++        // for) but not drawn nor hit (<https://drafts.csswg.org/css-contain-2/#content-visibility>)
++        if self.skips_contents() {
++            return;
++        }
++
+         let parent_info_for_children = parent_info.for_children(self, new_perspective_node);
+         for child in &self.children {
+             child.build_stacking_context_tree(
+diff --git a/components/layout/display_list/paint_traversal.rs b/components/layout/display_list/paint_traversal.rs
+index f5d750fe8..0aed6d0fe 100644
+--- a/components/layout/display_list/paint_traversal.rs
++++ b/components/layout/display_list/paint_traversal.rs
+@@ -262,6 +262,10 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
+                     return true;
+                 }
+ 
++                if box_fragment.skips_contents() {
++                    return saw_inline_level_or_replaced;
++                }
++
+                 let state_for_children = state.push_box_fragment(box_fragment);
+                 for child in box_fragment.children.iter() {
+                     saw_inline_level_or_replaced |= self
+@@ -327,6 +331,10 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
+             return;
+         }
+ 
++        if fragment.skips_contents() {
++            return;
++        }
++
+         let inner_state = state.push_box_fragment(fragment);
+         for child in fragment.children.iter() {
+             self.traverse_line_boxes_and_replaced(
+diff --git a/components/layout/display_list/hit_test.rs b/components/layout/display_list/hit_test.rs
+index 8dd504754..5db42f403 100644
+--- a/components/layout/display_list/hit_test.rs
++++ b/components/layout/display_list/hit_test.rs
+@@ -503,6 +503,12 @@ impl ClosestFragmentSearch {
+         point_in_fragment: Point2D<Au, CSSPixel>,
+     ) {
+         self.maybe_update(fragment, point_in_fragment);
++        // content-visibility: hidden: nothing inside is hit
++        if let Fragment::Box(box_fragment) = fragment &&
++            box_fragment.with_style().skips_contents()
++        {
++            return;
++        }
+         if let Some(children) = fragment.children() {
+             for child in children.iter() {
+                 let offset = child
+diff --git a/components/layout/fragment_tree/box_fragment.rs b/components/layout/fragment_tree/box_fragment.rs
+index 505bf4446..db86d5dc2 100644
+--- a/components/layout/fragment_tree/box_fragment.rs
++++ b/components/layout/fragment_tree/box_fragment.rs
+@@ -614,6 +614,14 @@ impl<'a> BoxFragmentWithStyle<'a> {
+         &self.style
+     }
+ 
++    /// `content-visibility: hidden`: the box's contents are laid out but neither painted nor
++    /// hit (<https://drafts.csswg.org/css-contain-2/#content-visibility>)
++    pub(crate) fn skips_contents(&self) -> bool {
++        self.style.get_box().content_visibility ==
++            style::values::computed::ContentVisibility::Hidden &&
++            !self.is_replaced()
++    }
++
+     /// Return the clipped scrollable overflow based on its scroll origin, determined by
+     /// overflow direction. Return [`None`] if the scrollable overflow from child is wholly
+     /// unreachable. For an element, the clip rect is the padding rect and for viewport,
+diff --git a/components/layout/counters.rs b/components/layout/counters.rs
+--- a/components/layout/counters.rs
++++ b/components/layout/counters.rs
+@@ -29,6 +29,9 @@ use stylo_atoms::Atom;
+ use crate::context::LayoutContext;
+ use crate::counter_styles;
+ use crate::dom::NodeExt;
++use crate::fragment_tree::FragmentFlags;
++use crate::style_ext::ComputedValuesExt;
++use style::values::computed::Contain;
+ 
+ /// Which box of an element a text belongs to.
+ #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+@@ -91,6 +94,7 @@ impl Counters {
+                 context,
+                 counters: Vec::new(),
+                 document: Vec::new(),
++                walls: Vec::new(),
+                 levels: Vec::new(),
+                 table: CounterTable::default(),
+                 list_item: Atom::from("list-item"),
+@@ -125,6 +129,10 @@ struct Walk<'a, 'b> {
+     /// document's root, as Gecko and Blink do (the Web Platform Tests' counter-slot-order and
+     /// counter-order-display-contents expect it), outside every other scope
+     document: Vec<Counter>,
++    /// For each style-contained element being walked, where its descendants' counters begin:
++    /// those may not change a counter from before that point
++    /// (<https://drafts.csswg.org/css-contain-2/#containment-style>)
++    walls: Vec<usize>,
+     /// For each element whose children are being walked, where its children's counters begin
+     levels: Vec<usize>,
+     table: CounterTable,
+@@ -160,9 +168,22 @@ impl Walk<'_, '_> {
+         // counter-increment names it
+         let list_item = style.get_box().display.is_list_item();
+         if list_item && !increments_list_item {
++            // (inside style containment, a counter from outside is not the one counted)
++            let wall = self.walls.last().copied();
+             let reversed = self
+-                .innermost(&self.list_item)
+-                .is_some_and(|counter| counter.reversed);
++                .counters
++                .iter()
++                .rposition(|counter| counter.name == self.list_item)
++                .filter(|index| wall.is_none_or(|wall| *index >= wall))
++                .map(|index| self.counters[index].reversed)
++                .or_else(|| {
++                    wall.is_none().then(|| {
++                        self.document
++                            .iter()
++                            .any(|counter| counter.name == self.list_item && counter.reversed)
++                    })
++                })
++                .unwrap_or(false);
+             self.increment(node, &self.list_item.clone(), if reversed { -1 } else { 1 }, &style);
+         }
+         for set in counters.counter_set.iter() {
+@@ -170,6 +191,12 @@ impl Walk<'_, '_> {
+         }
+         let scope = self.counters.len();
+         self.levels.push(scope);
++        let style_contained = style
++            .effective_containment(FragmentFlags::empty())
++            .contains(Contain::STYLE);
++        if style_contained {
++            self.walls.push(scope);
++        }
+         if list_item {
+             self.pseudo(node, PseudoElement::Marker, owner);
+         }
+@@ -178,6 +205,9 @@ impl Walk<'_, '_> {
+             self.element(child);
+         }
+         self.pseudo(node, PseudoElement::After, owner);
++        if style_contained {
++            self.walls.pop();
++        }
+         // the counters this element's children made go out of scope
+         self.levels.pop();
+         self.counters.truncate(scope);
+@@ -312,8 +342,31 @@ impl Walk<'_, '_> {
+         });
+     }
+ 
+-    fn innermost_mut(&mut self, name: &Atom) -> &mut Counter {
+-        if let Some(index) = self.counters.iter().rposition(|counter| counter.name == *name) {
++    /// The counter that `counter-increment` or `counter-set` on `node` changes: the innermost
++    /// of the name, made at the root if there is none; inside style containment, a new one on
++    /// `node` when the innermost was made outside.
++    fn innermost_mut(&mut self, node: ServoLayoutNode<'_>, name: &Atom) -> &mut Counter {
++        let index = self.counters.iter().rposition(|counter| counter.name == *name);
++        if let Some(wall) = self.walls.last().copied() {
++            match index {
++                Some(index) if index >= wall => return &mut self.counters[index],
++                _ => {
++                    let level = self.levels.last().copied().unwrap_or(0);
++                    // a counter of this element or a previous sibling is replaced
++                    if let Some(index) = index.filter(|index| *index >= level.max(wall)) {
++                        self.counters.remove(index);
++                    }
++                    let _ = node;
++                    self.counters.push(Counter {
++                        name: name.clone(),
++                        value: 0,
++                        reversed: false,
++                    });
++                    return self.counters.last_mut().expect("just pushed");
++                },
++            }
++        }
++        if let Some(index) = index {
+             return &mut self.counters[index];
+         }
+         if let Some(index) = self.document.iter().position(|counter| counter.name == *name) {
+@@ -327,13 +380,13 @@ impl Walk<'_, '_> {
+         self.document.last_mut().expect("just pushed")
+     }
+ 
+-    fn increment(&mut self, _node: ServoLayoutNode<'_>, name: &Atom, by: i32, _style: &ServoArc<ComputedValues>) {
+-        let counter = self.innermost_mut(name);
++    fn increment(&mut self, node: ServoLayoutNode<'_>, name: &Atom, by: i32, _style: &ServoArc<ComputedValues>) {
++        let counter = self.innermost_mut(node, name);
+         counter.value = counter.value.saturating_add(by);
+     }
+ 
+-    fn set(&mut self, _node: ServoLayoutNode<'_>, name: &Atom, value: i32, _style: &ServoArc<ComputedValues>) {
+-        self.innermost_mut(name).value = value;
++    fn set(&mut self, node: ServoLayoutNode<'_>, name: &Atom, value: i32, _style: &ServoArc<ComputedValues>) {
++        self.innermost_mut(node, name).value = value;
+     }
+ 
+     /// The first value of `reversed(name)` given no value:
+@@ -363,6 +416,10 @@ impl Walk<'_, '_> {
+             if counters.counter_reset.iter().any(|reset| reset.name.0 == *name) {
+                 continue;
+             }
++            // a style-contained element's descendants count their own counters
++            let style_contained = style
++                .effective_containment(FragmentFlags::empty())
++                .contains(Contain::STYLE);
+             let explicit = counters
+                 .counter_increment
+                 .iter()
+@@ -384,7 +441,7 @@ impl Walk<'_, '_> {
+                 return true;
+             }
+             *num = num.saturating_add(negated);
+-            if self.reversed_scope(child, name, num, last) {
++            if !style_contained && self.reversed_scope(child, name, num, last) {
+                 return true;
+             }
+         }

@@ -1,0 +1,105 @@
+diff --git a/style/properties/longhands.toml b/style/properties/longhands.toml
+index 1a8b5a579..f9e0f20c5 100644
+--- a/style/properties/longhands.toml
++++ b/style/properties/longhands.toml
+@@ -630,13 +630,14 @@ struct = "box"
+ servo_pref = "layout.css.contain.enabled"
+ animation_type = "none"
+ spec = "https://drafts.csswg.org/css-contain/#contain-property"
++servo_restyle_damage = "rebuild_box"
+ affects = "layout"
+ 
+ [contain-intrinsic-block-size]
+ type = "ContainIntrinsicSize"
+ initial = "computed::ContainIntrinsicSize::None"
+ struct = "position"
+-engine = "gecko"
++servo_pref = "layout.css.contain.enabled"
+ logical_group = "contain-intrinsic-size"
+ logical = true
+ spec = "https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override"
+@@ -646,7 +647,7 @@ affects = "layout"
+ type = "ContainIntrinsicSize"
+ initial = "computed::ContainIntrinsicSize::None"
+ struct = "position"
+-engine = "gecko"
++servo_pref = "layout.css.contain.enabled"
+ logical_group = "contain-intrinsic-size"
+ spec = "https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override"
+ affects = "layout"
+@@ -655,7 +656,7 @@ affects = "layout"
+ type = "ContainIntrinsicSize"
+ initial = "computed::ContainIntrinsicSize::None"
+ struct = "position"
+-engine = "gecko"
++servo_pref = "layout.css.contain.enabled"
+ logical_group = "contain-intrinsic-size"
+ logical = true
+ spec = "https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override"
+@@ -665,7 +666,7 @@ affects = "layout"
+ type = "ContainIntrinsicSize"
+ initial = "computed::ContainIntrinsicSize::None"
+ struct = "position"
+-engine = "gecko"
++servo_pref = "layout.css.contain.enabled"
+ logical_group = "contain-intrinsic-size"
+ spec = "https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override"
+ affects = "layout"
+@@ -701,8 +702,10 @@ affects = "layout"
+ type = "ContentVisibility"
+ initial = "computed::ContentVisibility::Visible"
+ struct = "box"
+-engine = "gecko"
++animation_type = "discrete"
++servo_pref = "layout.css.contain.enabled"
+ spec = "https://drafts.csswg.org/css-contain/#content-visibility"
++servo_restyle_damage = "rebuild_box"
+ affects = "layout"
+ 
+ [counter-increment]
+diff --git a/style/properties/shorthands.toml b/style/properties/shorthands.toml
+index 580db5582..3ebd97b64 100644
+--- a/style/properties/shorthands.toml
++++ b/style/properties/shorthands.toml
+@@ -285,7 +285,7 @@ rule_types_allowed = ["style", "keyframe", "position-try"]
+ kind = "two_properties"
+ 
+ [contain-intrinsic-size]
+-engine = "gecko"
++servo_pref = "layout.css.contain.enabled"
+ sub_properties = ["contain-intrinsic-width", "contain-intrinsic-height"]
+ spec = "https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override"
+ kind = "two_properties"
+diff --git a/style/style_adjuster.rs b/style/style_adjuster.rs
+index 9aa2eee2d..46fc1040e 100644
+--- a/style/style_adjuster.rs
++++ b/style/style_adjuster.rs
+@@ -18,6 +18,8 @@ use crate::properties::longhands::{
+     contain::computed_value::T as Contain, container_type::computed_value::T as ContainerType,
+     content_visibility::computed_value::T as ContentVisibility,
+ };
++#[cfg(not(feature = "gecko"))]
++use crate::properties::longhands::content_visibility::computed_value::T as ContentVisibility;
+ use crate::properties::{ComputedValues, LonghandIdSet, StyleBuilder};
+ use crate::values::computed::position::{
+     PositionTryFallbacksTryTactic, PositionTryFallbacksTryTacticKeyword, TryTacticAdjustment,
+@@ -479,7 +481,6 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
+     /// an auto value
+     ///
+     /// <https://github.com/w3c/csswg-drafts/issues/8407>
+-    #[cfg(feature = "gecko")]
+     fn adjust_for_contain_intrinsic_size(&mut self) {
+         let content_visibility = *self.style.get_box().get_content_visibility();
+         if content_visibility != ContentVisibility::Auto {
+@@ -1078,8 +1079,9 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
+         self.adjust_for_position();
+         self.adjust_for_overflow();
+         #[cfg(feature = "gecko")]
+-        {
+-            self.adjust_for_contain();
++        self.adjust_for_contain();
++        // Servo: content-visibility: auto gives contain-intrinsic-size its `auto`
++        if crate::pref!("layout.css.contain.enabled", gecko = true) {
+             self.adjust_for_contain_intrinsic_size();
+         }
+         self.adjust_for_justify_items();
