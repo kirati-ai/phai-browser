@@ -11,6 +11,8 @@ answer in Thai), the standing rules, the garden.
   ("อนุญาติ โหลดเลย และจัดการต่อให้จบ").
 - Changes to Servo itself are made in `servo/` and kept as patches in `patches/servo/` (with a line
   in its README), since `servo/` is not in git; they are to be offered back to Servo.
+- WebRender (from crates.io) is changed in a copy, `servo-deps/webrender` (not in git), used through
+  `[patch.crates-io]` in Cargo.toml; its changes are kept in `patches/webrender/` (README there).
 - บ1 done when: a Phai shell on Servo (window, tabs, address bar, bookmarks, downloads, all Thai,
   compact and clean as Chrome is, light by default, themes to choose); it opens Phai ERP and the guide; at least half of the
   list of Thai sites (`docs/sites.md`) open.

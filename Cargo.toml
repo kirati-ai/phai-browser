@@ -20,3 +20,8 @@ hide_folders = false
 [workspace.metadata.phai.build.env]
 LIBCLANG_PATH = "C:/Program Files/LLVM/lib"
 PYTHON3 = "python"
+
+# WebRender (Servo's renderer, MPL 2.0) with Phai's changes: a copy of the crate from the local
+# cargo cache in servo-deps/ (not in git), its changes kept in patches/webrender/
+[patch.crates-io]
+webrender = { path = "servo-deps/webrender" }

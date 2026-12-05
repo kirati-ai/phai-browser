@@ -406,3 +406,16 @@ busy with other programs, so numbers move by about ten:
   (a crates.io dependency: a [patch.crates-io] copy would be needed) - a larger piece of work,
   to be planned with numbers before it starts. Second for monrak.net: Servo rebuilds and sends the
   display list when only a transform changes (Chrome animates transforms in its compositor).
+
+## 2026-12-05: step 3, glass cards share passes (patches/webrender/0001)
+
+- WebRender is now a local copy (servo-deps/webrender, [patch.crates-io]; patches/webrender/README).
+- Each backdrop-filter used to split its parent surface, so N cards were a chain of N x 16 passes.
+  Now a backdrop whose area nothing was drawn on since the last split reads the same tasks, and
+  side-by-side cards share passes. Pixels read are the same; overlapping ones still split
+  (tried: scratchpad blur2.html, two cards overlapping the row above show it in their blur).
+- Measured (PHAI_AUTOSCROLL, PHAI_WR_PROFILER): 300 glass cards: passes 325 -> 59, renderer 17 ->
+  3.4 ms, 47 -> 62 frames a second. monrak.net: 22 -> 33-38 with blur (34-51 without); the page
+  is not the same length each run (it loads parts later), so runs scroll different parts.
+- What is left on monrak.net: its script moves cards every frame (display list rebuilt and sent:
+  about 7 + 2 ms), and Servo rebuilding the display list for a transform alone.

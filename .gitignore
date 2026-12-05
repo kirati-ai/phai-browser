@@ -11,3 +11,4 @@ uv-install.log
 shots/*.ppm
 build-browser.log
 dist/
+servo-deps/

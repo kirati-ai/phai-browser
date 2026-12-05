@@ -1,0 +1,166 @@
+diff --git a/src/command_buffer.rs b/src/command_buffer.rs
+index 9808f5d..e3673f7 100644
+--- a/src/command_buffer.rs
++++ b/src/command_buffer.rs
+@@ -435,6 +435,14 @@ pub struct CommandBufferBuilder {
+ 
+     /// List of render tasks that depend on the task that will be created for this builder.
+     pub extra_dependencies: Vec<RenderTaskId>,
++
++    /// The surface's task(s) as they were before its last split for a backdrop sub-graph (the
++    /// tile, for a tiled surface), and the area drawn on it since (picture space). A backdrop
++    /// whose resolve area has not been drawn on since reads the same tasks instead of splitting
++    /// the surface again: backdrops side by side then resolve and filter in the same passes,
++    /// not one after another (each split costs a chain of passes).
++    pub split_sources: Vec<RenderTaskId>,
++    pub drawn_since_split: Vec<PictureRect>,
+ }
+ 
+ impl CommandBufferBuilder {
+@@ -444,6 +452,8 @@ impl CommandBufferBuilder {
+             establishes_sub_graph: false,
+             resolve_source: None,
+             extra_dependencies: Vec::new(),
++            split_sources: Vec::new(),
++            drawn_since_split: Vec::new(),
+         }
+     }
+ 
+@@ -458,6 +468,8 @@ impl CommandBufferBuilder {
+             establishes_sub_graph: false,
+             resolve_source: None,
+             extra_dependencies: Vec::new(),
++            split_sources: Vec::new(),
++            drawn_since_split: Vec::new(),
+         }
+     }
+ 
+@@ -477,6 +489,8 @@ impl CommandBufferBuilder {
+             establishes_sub_graph,
+             resolve_source: None,
+             extra_dependencies: Vec::new(),
++            split_sources: Vec::new(),
++            drawn_since_split: Vec::new(),
+         }
+     }
+ }
+diff --git a/src/surface.rs b/src/surface.rs
+index eea2c78..202c5fd 100644
+--- a/src/surface.rs
++++ b/src/surface.rs
+@@ -571,6 +571,25 @@ impl SurfaceBuilder {
+             .push(child_task_id);
+     }
+ 
++    /// A primitive drawn on the current surface over `rect` (its picture space): what has been
++    /// drawn since the surface's last backdrop split (see pop_surface).
++    /// Kept as rects, not one box around them all: backdrops in a grid each lie between rects
++    /// drawn before them. Past 64, one box (fewer passes saved, never a wrong pixel).
++    pub fn note_drawn(&mut self, rect: PictureRect) {
++        if let Some(builder) = self.builder_stack.last_mut() {
++            let drawn = &mut builder.drawn_since_split;
++            if drawn.iter().any(|d| d.contains_box(&rect)) {
++                return;
++            }
++            drawn.push(rect);
++            if drawn.len() > 64 {
++                let all = drawn.iter().fold(rect, |a, d| a.union(d));
++                drawn.clear();
++                drawn.push(all);
++            }
++        }
++    }
++
+     // Get a list of command buffer indices that primitives should be pushed
+     // to for a given current visbility / dirty state
+     pub fn get_cmd_buffer_targets_for_prim(
+@@ -632,6 +651,27 @@ impl SurfaceBuilder {
+                         );
+                         debug_assert!(_old.is_none());
+ 
++                        // The area this backdrop resolves from the parent surface, in its picture
++                        // space (as handle_resolve works it out). When nothing has been drawn
++                        // there since the parent's last split, the tasks from before that split
++                        // hold the same pixels: they are read instead, and the parent is not split
++                        // again, so backdrops side by side share passes.
++                        let wanted_rect = match rg_builder.get_task(resolve_task_id).kind {
++                            RenderTaskKind::Picture(ref info) => {
++                                let wanted = DeviceRect::from_origin_and_size(
++                                    info.content_origin,
++                                    info.content_size.to_f32(),
++                                ).cast_unit() * info.device_pixel_scale.inverse();
++                                Some(PictureRect::from_untyped(&wanted.to_untyped()))
++                            }
++                            _ => None,
++                        };
++                        let parent = self.builder_stack.last_mut().unwrap();
++                        let untouched = !parent.split_sources.is_empty() && match wanted_rect {
++                            Some(wanted) => !parent.drawn_since_split.iter().any(|d| d.intersects(&wanted)),
++                            None => false,
++                        };
++
+                         // Set up dependencies for the sub-graph. The basic concepts below are the same, but for
+                         // tiled surfaces are a little more complex as there are multiple tasks to set up.
+                         //  (a) Set up new task(s) on parent surface that write to the same location
+@@ -639,7 +679,18 @@ impl SurfaceBuilder {
+                         //  (c) Make the old parent surface tasks input dependencies of the resolve target
+                         //  (d) Make the sub-graph output an input dependency of the new task(s).
+ 
+-                        match self.builder_stack.last_mut().unwrap().kind {
++                        let parent = self.builder_stack.last_mut().unwrap();
++                        if untouched {
++                            for task_id in &parent.split_sources {
++                                src_task_ids.push(*task_id);
++                                rg_builder.add_dependency(resolve_task_id, *task_id);
++                            }
++                        } else {
++                            parent.split_sources.clear();
++                            parent.drawn_since_split.clear();
++                        }
++                        match parent.kind {
++                            _ if untouched => {}
+                             CommandBufferBuilderKind::Tiled { ref mut tiles } => {
+                                 let keys: Vec<TileKey> = tiles.keys().cloned().collect();
+ 
+@@ -675,6 +726,7 @@ impl SurfaceBuilder {
+                                                 resolve_task_id,
+                                                 parent_task_id,
+                                             );
++                                            parent.split_sources.push(parent_task_id);
+ 
+                                             // Create the new task to replace the tile task
+                                             let new_task_id = rg_builder.add().init(
+@@ -741,6 +793,7 @@ impl SurfaceBuilder {
+                                     resolve_task_id,
+                                     *parent_task_id,
+                                 );
++                                parent.split_sources.push(*parent_task_id);
+ 
+                                 // Create the new task to replace the parent surface task
+                                 let new_task_id = rg_builder.add().init(
+diff --git a/src/prepare.rs b/src/prepare.rs
+index dc2392c..103cd37 100644
+--- a/src/prepare.rs
++++ b/src/prepare.rs
+@@ -176,6 +176,21 @@ fn prepare_primitives(
+                     &cmd_buffer_targets,
+                 );
+ 
++                // what this drew on the surface, for backdrops after it (surface.rs
++                // pop_surface); not a backdrop's own filter chain, which draws nothing here
++                let backdrop_chain = match prim_instances[prim_instance_index].kind {
++                    PrimitiveKind::Picture { pic_index, .. } => store.pictures[pic_index.0]
++                        .flags
++                        .contains(crate::picture::PictureFlags::IS_SUB_GRAPH),
++                    _ => false,
++                };
++                if !backdrop_chain {
++                    if let DrawState::Visible { .. } = scratch.frame.draws[prim_instance_index].state {
++                        let rect = scratch.frame.draws[prim_instance_index].clip_chain.pic_coverage_rect;
++                        frame_state.surface_builder.note_drawn(rect);
++                    }
++                }
++
+                 frame_state.num_visible_primitives += 1;
+                 continue;
+             }
