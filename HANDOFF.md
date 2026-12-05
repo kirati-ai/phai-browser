@@ -570,15 +570,36 @@ phai-browser --wpt-chrome servo\tests\wpt\tests servo-deps\wpt-results\phai-css.
   - Changing Stylo rebuilds nearly everything (25 minutes); layout alone takes 2.
 - Test pages: lists of every kind, and one that changes them from script after load: right in
   both (pictures checked).
-- **Next:**
-  1. `@counter-style` rules (about 75 tests: counter-style-at-rule, cssom, symbols-function's
-     references). The Stylist already keeps them (`iter_extra_data_origins_rev`, the rules'
-     `descriptors()`); counter_styles.rs needs to read them, with `extends`, `prefix`, `range`,
-     `pad`, `fallback`, and author rules overriding predefined names.
-  2. The 9 css-lists tests still worse than before: reversed lists with several `value`s
-     (li-value-reversed-009a/b, foo-counter-reversed-007/009), counter-slot-order-scoping,
-     list-item-definition, list-marker-counter-style-fallback-rtl. They passed before only
-     because test and reference both drew 0.
-  3. CJK beyond 9999 (Chrome passes the "extended-range" tests).
-  4. Then on with the plan: contain (330), transforms (241, mostly SVG), flexbox's rest.
-- Not pushed: this commit and the ones before it since 95624ae.
+- Next (as it stood then): `@counter-style`; done in the section below.
+
+## 2026-12-05, late night: @counter-style (the owner: "ทำต่อเลย")
+
+- **`@counter-style` rules** drawn: counter_styles.rs reads them from the Stylist (the author's
+  before the user agent's): every system, `extends` (a page may redefine a predefined name such
+  as `thai`; a loop of extends is drawn as decimal), `prefix`, `suffix`, `negative`, `range`,
+  `pad`, `fallback`. Stylo parsed `@counter-style` only in Gecko's build: now under the counters
+  switch too (patches/stylo/0002).
+- **`CSSCounterStyleRule`** (patches/servo/0007): `@counter-style` in CSSOM, every descriptor read
+  and written. Without it, a page that read `cssRules` with an `@counter-style` in it would have
+  hit Servo's `unimplemented!()`. When a style sheet changes and the page has counters, layout
+  works the counters out again (a rule change restyles no element), so a setter shows at once.
+- **CJK numbers past 9999** (the "extended range"): 万/亿 (萬/億) groups for Chinese and
+  cjk-ideographic, Korean formal styles with groups apart by a space; Japanese and Korean
+  hanja informal stay at 9999, as in Chrome.
+- Stylo kept -2147483648 out of counters (its marker for `reversed()` with no value): now only
+  for reversed counters (stylo/0002).
+- Measured: css-counter-styles 8.4 % (before this day) to **89.2 %**, css-lists 59.1 % to 81.5 %;
+  CSS2 lists 98.1 %, CSS2 generated-content 90.3 %, css-align 74.0 %, css-flexbox 82.1 %,
+  css-pseudo 45.1 %, css-content unchanged: nothing worse except the ones below.
+- Cost: a page of 20,000 list items with 30 items added at the top (each renumbers all) took
+  2.55 s with counters and 2.56 s without (`PHAI_COUNTERS_OFF=1` switches them off).
+- Still open:
+  1. 4 css-lists tests (li-value-reversed-007/009 a/b and foo-counter-reversed-007/009 a/b): after
+     a nested `<ol reversed>` placed directly in the list, the reference ignores the last item's
+     `counter-set`; I could not square that with the spec's text, so nothing was guessed.
+  2. counter-slot-order-scoping, list-item-definition.
+  3. `calc()` with `em` inside a descriptor (descriptor-calc): `Integer::resolve()` has no font.
+  4. `@counter-style` inside shadow trees (fallbacks-in-shadow-dom, override-in-shadow-dom): only
+     the document's rules are read.
+  5. Then on with the plan: css-contain (330 Chrome passes), transforms (241, mostly SVG).
+- Not pushed.

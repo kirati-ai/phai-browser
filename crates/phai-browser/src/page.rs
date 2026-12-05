@@ -518,7 +518,8 @@ impl Page {
         // CSS counters (counter-reset, counter-increment, counter-set): Phai's counters in Servo's
         // layout (patches/servo/0006) need Stylo to read them; Servo's preferences have no switch
         // for it. Set before Servo starts, so its own stylesheet is read with them.
-        if !std::env::var("PHAI_PREFS_OFF").unwrap_or_default().split(',').any(|p| p == "counters") {
+        // (PHAI_COUNTERS_OFF=1: without them, to compare in a test)
+        if std::env::var_os("PHAI_COUNTERS_OFF").is_none() {
             stylo_static_prefs::set_pref!("layout.css.counters.enabled", true);
         }
         let servo = ServoBuilder::default().opts(opts).preferences(prefs).event_loop_waker(Box::new(Waker)).build();

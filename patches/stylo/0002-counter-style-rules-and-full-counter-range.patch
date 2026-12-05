@@ -1,0 +1,30 @@
+diff --git a/style/stylesheets/rule_parser.rs b/style/stylesheets/rule_parser.rs
+index f66271806..a59ab2a05 100644
+--- a/style/stylesheets/rule_parser.rs
++++ b/style/stylesheets/rule_parser.rs
+@@ -279,7 +279,7 @@ impl AtRuleType {
+             "font-face" => Self::FontFace,
+             "font-feature-values" => Self::FontFeatureValues,
+             "font-palette-values" if crate::pref!("layout.css.font-palette.enabled", gecko = true) => Self::FontPaletteValues,
+-            "counter-style" if cfg!(feature = "gecko") => Self::CounterStyle,
++            "counter-style" if crate::pref!("layout.css.counters.enabled", gecko = true) => Self::CounterStyle,
+             "media" => Self::Media,
+             "custom-media" if crate::pref!("layout.css.custom-media.enabled") => Self::CustomMedia,
+             "container" if cfg!(feature = "gecko") => Self::Container,
+diff --git a/style/values/specified/counters.rs b/style/values/specified/counters.rs
+index 4cc8f300f..35249f698 100644
+--- a/style/values/specified/counters.rs
++++ b/style/values/specified/counters.rs
+@@ -96,9 +96,10 @@ fn parse_counters(
+ 
+         let value = match input.try_parse(|input| Integer::parse(context, input)) {
+             Ok(start) => {
+-                if start.get() == Some(i32::MIN) {
++                if is_reversed && start.get() == Some(i32::MIN) {
+                     // The spec says that values must be clamped to the valid range,
+-                    // and we reserve i32::MIN as an internal magic value.
++                    // and we reserve i32::MIN as an internal magic value (for reversed()
++                    // with no value only: other counters keep it, as Chrome does).
+                     // https://drafts.csswg.org/css-lists/#auto-numbering
+                     Integer::new(i32::MIN + 1)
+                 } else {

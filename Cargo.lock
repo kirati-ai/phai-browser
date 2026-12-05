@@ -4012,6 +4012,7 @@ dependencies = [
  "phai-font",
  "phai-icon",
  "phai-image",
+ "phai-init",
  "phai-input",
  "phai-install",
  "phai-ipc",
@@ -4046,6 +4047,10 @@ version = "0.1.0"
 dependencies = [
  "phai-gzip",
 ]
+
+[[package]]
+name = "phai-init"
+version = "0.1.0"
 
 [[package]]
 name = "phai-input"

@@ -1,9 +1,9 @@
 diff --git a/components/layout/counter_styles.rs b/components/layout/counter_styles.rs
 new file mode 100644
-index 000000000..a50dfb8ff
+index 000000000..114c3a12d
 --- /dev/null
 +++ b/components/layout/counter_styles.rs
-@@ -0,0 +1,779 @@
+@@ -0,0 +1,1063 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -12,16 +12,20 @@ index 000000000..a50dfb8ff
 +//! <https://drafts.csswg.org/css-counter-styles-3/>
 +//!
 +//! The counter systems (section 3.1), the predefined counter styles (sections 6 and 7) and
-+//! `symbols()` (section 9). Author `@counter-style` rules are not supported yet: an unknown
-+//! name is drawn as `decimal`, as the specification says for an unknown style.
++//! `symbols()` (section 9) and `@counter-style` rules (section 3), read from the Stylist. A
++//! name that is neither is drawn as `decimal`, as the specification says.
 +
-+use style::counter_style::{CounterStyle, Symbol, SymbolsType};
++use std::borrow::Cow;
++
++use style::context::SharedStyleContext;
++use style::counter_style::{
++    CounterBound, CounterStyle, CounterStyleRule, Symbol, SymbolsType, System as RuleSystem,
++};
++use stylo_atoms::Atom;
 +
 +/// The algorithm a counter style uses (section 3.1).
 +enum System {
 +    Cyclic(&'static [&'static str]),
-+    Fixed(&'static [&'static str]),
-+    Symbolic(&'static [&'static str]),
 +    Alphabetic(&'static [&'static str]),
 +    Numeric(&'static [&'static str]),
 +    /// numeric, with the ten digits that follow this one in Unicode
@@ -63,6 +67,9 @@ index 000000000..a50dfb8ff
 +    markers: [&'static str; 3],
 +    negative: &'static str,
 +    kind: EastAsianKind,
++    /// The markers of ten thousands and hundred millions, for the styles drawn past 9999
++    /// (section 7.1.1, "extended range", optional; Chrome draws these, not the Japanese ones)
++    groups: Option<[&'static str; 2]>,
 +}
 +
 +#[derive(PartialEq)]
@@ -86,54 +93,63 @@ index 000000000..a50dfb8ff
 +    markers: ["十", "百", "千"],
 +    negative: "负",
 +    kind: EastAsianKind::ChineseInformal,
++    groups: Some(["万", "亿"]),
 +};
 +const SIMP_FORMAL: EastAsian = EastAsian {
 +    digits: ["零", "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖"],
 +    markers: ["拾", "佰", "仟"],
 +    negative: "负",
 +    kind: EastAsianKind::ChineseFormal,
++    groups: Some(["万", "亿"]),
 +};
 +const TRAD_INFORMAL: EastAsian = EastAsian {
 +    digits: ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"],
 +    markers: ["十", "百", "千"],
 +    negative: "負",
 +    kind: EastAsianKind::ChineseInformal,
++    groups: Some(["萬", "億"]),
 +};
 +const TRAD_FORMAL: EastAsian = EastAsian {
 +    digits: ["零", "壹", "貳", "參", "肆", "伍", "陸", "柒", "捌", "玖"],
 +    markers: ["拾", "佰", "仟"],
 +    negative: "負",
 +    kind: EastAsianKind::ChineseFormal,
++    groups: Some(["萬", "億"]),
 +};
 +const JAPANESE_INFORMAL: EastAsian = EastAsian {
 +    digits: ["〇", "一", "二", "三", "四", "五", "六", "七", "八", "九"],
 +    markers: ["十", "百", "千"],
 +    negative: "マイナス",
 +    kind: EastAsianKind::Informal,
++    groups: None,
 +};
 +const JAPANESE_FORMAL: EastAsian = EastAsian {
 +    digits: ["零", "壱", "弐", "参", "四", "伍", "六", "七", "八", "九"],
 +    markers: ["拾", "百", "阡"],
 +    negative: "マイナス",
 +    kind: EastAsianKind::Formal,
++    groups: None,
 +};
 +const KOREAN_HANGUL_FORMAL: EastAsian = EastAsian {
 +    digits: ["영", "일", "이", "삼", "사", "오", "육", "칠", "팔", "구"],
 +    markers: ["십", "백", "천"],
 +    negative: "마이너스 ",
 +    kind: EastAsianKind::Formal,
++    groups: Some(["만", "억"]),
 +};
 +const KOREAN_HANJA_INFORMAL: EastAsian = EastAsian {
 +    digits: ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"],
 +    markers: ["十", "百", "千"],
 +    negative: "마이너스 ",
 +    kind: EastAsianKind::Informal,
++    groups: None,
 +};
 +const KOREAN_HANJA_FORMAL: EastAsian = EastAsian {
 +    digits: ["零", "壹", "貳", "參", "四", "五", "六", "七", "八", "九"],
 +    markers: ["拾", "百", "仟"],
 +    negative: "마이너스 ",
 +    kind: EastAsianKind::Formal,
++    groups: Some(["萬", "億"]),
 +};
 +
 +const LOWER_ROMAN: &[(u32, &str)] = &[
@@ -370,7 +386,8 @@ index 000000000..a50dfb8ff
 +        Some(Style {
 +            suffix: if korean { ", " } else { IDEOGRAPHIC_COMMA },
 +            negative: table.negative,
-+            range: Some((-9999, 9999)),
++            // the extended range: every value a counter holds
++            range: if table.groups.is_some() { None } else { Some((-9999, 9999)) },
 +            fallback,
 +            ..style(System::EastAsian(table))
 +        })
@@ -465,45 +482,310 @@ index 000000000..a50dfb8ff
 +    }
 +}
 +
-+/// The counter's representation in a style, without its suffix: "generate a counter
-+/// representation" (section 2).
-+pub(crate) fn representation(counter_style: &CounterStyle, value: i32, rtl: bool) -> String {
-+    match counter_style {
-+        CounterStyle::None => String::new(),
-+        CounterStyle::String(string) => string.to_string(),
-+        CounterStyle::Name(name) => named(&name.0, value, rtl, 0),
-+        CounterStyle::Symbols { ty, symbols } => {
-+            let symbols: Vec<&str> = symbols.0.iter().map(symbol_str).collect();
-+            let value = value as i64;
-+            let text = match ty {
-+                SymbolsType::Cyclic => cyclic(&symbols, value),
-+                SymbolsType::Fixed => fixed(&symbols, 1, value),
-+                SymbolsType::Symbolic => symbolic(&symbols, value.abs()),
-+                SymbolsType::Alphabetic => alphabetic(&symbols, value.abs()),
-+                SymbolsType::Numeric => numeric(&symbols, value.abs()),
-+            };
-+            match text {
-+                // symbols() uses the negative sign "-" of the initial descriptor, and decimal as
-+                // its fallback
-+                Some(text) if value < 0 && !matches!(ty, SymbolsType::Cyclic | SymbolsType::Fixed) => {
-+                    format!("-{text}")
-+                },
-+                Some(text) => text,
-+                None => named("decimal", value as i32, rtl, 0),
-+            }
-+        },
++/// A counter style ready to draw: a predefined one, or one an `@counter-style` rule makes.
++struct Def {
++    algorithm: Algorithm,
++    negative: (Cow<'static, str>, Cow<'static, str>),
++    prefix: Cow<'static, str>,
++    suffix: Cow<'static, str>,
++    /// None is `auto`
++    ranges: Option<Vec<(i64, i64)>>,
++    pad: (usize, Cow<'static, str>),
++    fallback: Cow<'static, str>,
++}
++
++type Symbols = Vec<Cow<'static, str>>;
++
++enum Algorithm {
++    Cyclic(Symbols),
++    Fixed(i64, Symbols),
++    Symbolic(Symbols),
++    Alphabetic(Symbols),
++    Numeric(Symbols),
++    Digits(char),
++    Additive(Vec<(u32, Cow<'static, str>)>),
++    EastAsian(&'static EastAsian),
++    Ethiopic,
++}
++
++fn borrowed(symbols: &'static [&'static str]) -> Symbols {
++    symbols.iter().map(|symbol| Cow::Borrowed(*symbol)).collect()
++}
++
++impl Def {
++    /// The initial descriptors (section 3) with an algorithm.
++    fn new(algorithm: Algorithm) -> Self {
++        Def {
++            algorithm,
++            negative: (Cow::Borrowed("-"), Cow::Borrowed("")),
++            prefix: Cow::Borrowed(""),
++            suffix: Cow::Borrowed(". "),
++            ranges: None,
++            pad: (0, Cow::Borrowed("")),
++            fallback: Cow::Borrowed("decimal"),
++        }
++    }
++
++    fn decimal() -> Self {
++        Def::new(Algorithm::Digits('0'))
++    }
++
++    fn from_predefined(style: Style) -> Self {
++        let algorithm = match style.system {
++            System::Cyclic(symbols) => Algorithm::Cyclic(borrowed(symbols)),
++            System::Alphabetic(symbols) => Algorithm::Alphabetic(borrowed(symbols)),
++            System::Numeric(symbols) => Algorithm::Numeric(borrowed(symbols)),
++            System::Digits(zero) => Algorithm::Digits(zero),
++            System::Additive(tuples) => Algorithm::Additive(
++                tuples.iter().map(|(weight, symbol)| (*weight, Cow::Borrowed(*symbol))).collect(),
++            ),
++            System::EastAsian(table) => Algorithm::EastAsian(table),
++            System::Ethiopic => Algorithm::Ethiopic,
++        };
++        Def {
++            negative: (Cow::Borrowed(style.negative), Cow::Borrowed("")),
++            suffix: Cow::Borrowed(style.suffix),
++            ranges: style.range.map(|range| vec![range]),
++            pad: (style.pad.0, Cow::Borrowed(style.pad.1)),
++            fallback: Cow::Borrowed(style.fallback),
++            ..Def::new(algorithm)
++        }
++    }
++
++    /// `symbols()` (section 9): the initial descriptors, but a space for a suffix.
++    fn from_symbols(ty: &SymbolsType, symbols: &[Symbol]) -> Self {
++        let symbols: Symbols = symbols.iter().map(|symbol| Cow::Owned(symbol_str(symbol).to_owned())).collect();
++        let algorithm = match ty {
++            SymbolsType::Cyclic => Algorithm::Cyclic(symbols),
++            SymbolsType::Fixed => Algorithm::Fixed(1, symbols),
++            SymbolsType::Symbolic => Algorithm::Symbolic(symbols),
++            SymbolsType::Alphabetic => Algorithm::Alphabetic(symbols),
++            SymbolsType::Numeric => Algorithm::Numeric(symbols),
++        };
++        Def {
++            suffix: Cow::Borrowed(" "),
++            ..Def::new(algorithm)
++        }
++    }
++
++    /// Cyclic and fixed counters ignore the negative sign (section 3.2).
++    fn uses_negative(&self) -> bool {
++        !matches!(self.algorithm, Algorithm::Cyclic(_) | Algorithm::Fixed(..))
++    }
++
++    /// Whether the value is in the counter's range (section 3.5).
++    fn in_range(&self, value: i64) -> bool {
++        match &self.ranges {
++            Some(ranges) => ranges.iter().any(|(low, high)| (*low..=*high).contains(&value)),
++            // auto: alphabetic and symbolic count from 1, additive from 0, the others take all
++            None => match self.algorithm {
++                Algorithm::Alphabetic(_) | Algorithm::Symbolic(_) => value >= 1,
++                Algorithm::Additive(_) => value >= 0,
++                _ => true,
++            },
++        }
 +    }
 +}
 +
-+/// The suffix a `::marker` puts after the counter in this style.
-+pub(crate) fn suffix(counter_style: &CounterStyle, rtl: bool) -> String {
++/// The counter style of a name: an `@counter-style` rule of that name (authors' first), else a
++/// predefined style, else decimal. `depth` stops `extends` and `fallback` that go round.
++fn lookup(context: Option<&SharedStyleContext>, name: &str, rtl: bool, depth: u32) -> Def {
++    if depth > 8 {
++        return Def::decimal();
++    }
++    if let Some(def) = with_rule(context, name, |rule| from_rule(context, rule, rtl, depth)) {
++        return def;
++    }
++    predefined(name, rtl)
++        .map(Def::from_predefined)
++        .unwrap_or_else(Def::decimal)
++}
++
++/// Runs `f` on the `@counter-style` rule of that name in the page's style sheets, if any: the
++/// author's before the user agent's, the last of a name in a layer order.
++fn with_rule<R>(
++    context: Option<&SharedStyleContext>,
++    name: &str,
++    f: impl FnOnce(&CounterStyleRule) -> R,
++) -> Option<R> {
++    let context = context?;
++    let name = Atom::from(name);
++    for (data, origin) in context.stylist.iter_extra_data_origins_rev() {
++        if let Some(rule) = data.counter_styles.get(&name) {
++            let guard = context.guards.for_origin(origin);
++            return Some(f(rule.read_with(guard)));
++        }
++    }
++    None
++}
++
++/// An `@counter-style` rule (section 3): its system, symbols and descriptors; a descriptor not
++/// given is the initial one, or under `extends` the extended style's.
++fn from_rule(context: Option<&SharedStyleContext>, rule: &CounterStyleRule, rtl: bool, depth: u32) -> Def {
++    let descriptors = rule.descriptors();
++    let symbols = || -> Symbols {
++        descriptors
++            .symbols
++            .as_ref()
++            .map(|symbols| {
++                symbols.0.iter().map(|symbol| Cow::Owned(symbol_str(symbol).to_owned())).collect()
++            })
++            .unwrap_or_default()
++    };
++    let integer = |integer: &style::values::specified::Integer| integer.resolve().unwrap_or(0) as i64;
++    let mut def = match descriptors.system.as_ref().unwrap_or(&RuleSystem::Symbolic) {
++        RuleSystem::Extends(name) => lookup(context, &name.0, rtl, depth + 1),
++        RuleSystem::Cyclic => Def::new(Algorithm::Cyclic(symbols())),
++        RuleSystem::Numeric => Def::new(Algorithm::Numeric(symbols())),
++        RuleSystem::Alphabetic => Def::new(Algorithm::Alphabetic(symbols())),
++        RuleSystem::Symbolic => Def::new(Algorithm::Symbolic(symbols())),
++        RuleSystem::Fixed { first_symbol_value } => Def::new(Algorithm::Fixed(
++            first_symbol_value.as_ref().map_or(1, integer),
++            symbols(),
++        )),
++        RuleSystem::Additive => Def::new(Algorithm::Additive(
++            descriptors
++                .additive_symbols
++                .as_ref()
++                .map(|tuples| {
++                    tuples
++                        .0
++                        .iter()
++                        .map(|tuple| {
++                            let weight = integer(&tuple.weight).clamp(0, u32::MAX as i64) as u32;
++                            (weight, Cow::Owned(symbol_str(&tuple.symbol).to_owned()))
++                        })
++                        .collect()
++                })
++                .unwrap_or_default(),
++        )),
++    };
++    let text = |symbol: &Symbol| Cow::Owned(symbol_str(symbol).to_owned());
++    if let Some(negative) = &descriptors.negative {
++        def.negative = (text(&negative.0), negative.1.as_ref().map_or(Cow::Borrowed(""), text));
++    }
++    if let Some(prefix) = &descriptors.prefix {
++        def.prefix = text(prefix);
++    }
++    if let Some(suffix) = &descriptors.suffix {
++        def.suffix = text(suffix);
++    }
++    if let Some(ranges) = &descriptors.range {
++        // an empty list is `auto`
++        def.ranges = (!ranges.0.is_empty()).then(|| {
++            ranges
++                .0
++                .iter()
++                .map(|range| {
++                    let bound = |bound: &CounterBound, infinite| match bound {
++                        CounterBound::Integer(value) => integer(value),
++                        CounterBound::Infinite => infinite,
++                    };
++                    (bound(&range.start, i64::MIN), bound(&range.end, i64::MAX))
++                })
++                .collect()
++        });
++    }
++    if let Some(pad) = &descriptors.pad {
++        def.pad = (integer(&pad.0).clamp(0, 60) as usize, text(&pad.1));
++    }
++    if let Some(fallback) = &descriptors.fallback {
++        def.fallback = Cow::Owned(fallback.0.0.to_string());
++    }
++    def
++}
++
++/// "Generate a counter representation" (section 2), without prefix and suffix.
++fn generate(context: Option<&SharedStyleContext>, def: &Def, value: i64, rtl: bool, depth: u32) -> String {
++    let negative = value < 0 && def.uses_negative();
++    let magnitude = if def.uses_negative() { value.abs() } else { value };
++    let text = if def.in_range(value) {
++        match &def.algorithm {
++            Algorithm::Cyclic(symbols) => cyclic(&strs(symbols), magnitude),
++            Algorithm::Fixed(first, symbols) => fixed(&strs(symbols), *first, magnitude),
++            Algorithm::Symbolic(symbols) => symbolic(&strs(symbols), magnitude),
++            Algorithm::Alphabetic(symbols) => alphabetic(&strs(symbols), magnitude),
++            Algorithm::Numeric(symbols) => numeric(&strs(symbols), magnitude),
++            Algorithm::Digits(zero) => Some(digits(*zero, magnitude)),
++            Algorithm::Additive(tuples) => {
++                let tuples: Vec<(u32, &str)> =
++                    tuples.iter().map(|(weight, symbol)| (*weight, symbol.as_ref())).collect();
++                additive(&tuples, magnitude)
++            },
++            Algorithm::EastAsian(table) => Some(east_asian(table, magnitude)),
++            Algorithm::Ethiopic => Some(ethiopic(magnitude)),
++        }
++    } else {
++        None
++    };
++    let Some(mut text) = text else {
++        // out of range, or the system cannot draw the value: the fallback style
++        if depth > 8 {
++            return value.to_string();
++        }
++        let fallback = lookup(context, &def.fallback, rtl, depth + 1);
++        return generate(context, &fallback, value, rtl, depth + 1);
++    };
++    let (pad_length, pad) = &def.pad;
++    let length = text.chars().count() +
++        if negative {
++            def.negative.0.chars().count() + def.negative.1.chars().count()
++        } else {
++            0
++        };
++    if *pad_length > length && !pad.is_empty() {
++        text = pad.repeat(pad_length - length) + &text;
++    }
++    if negative {
++        text = format!("{}{}{}", def.negative.0, text, def.negative.1);
++    }
++    text
++}
++
++fn strs(symbols: &Symbols) -> Vec<&str> {
++    symbols.iter().map(|symbol| symbol.as_ref()).collect()
++}
++
++fn def_of(context: Option<&SharedStyleContext>, counter_style: &CounterStyle, rtl: bool) -> Option<Def> {
 +    match counter_style {
-+        CounterStyle::None | CounterStyle::String(_) => String::new(),
-+        CounterStyle::Name(name) => predefined(&name.0, rtl)
-+            .map(|style| style.suffix)
-+            .unwrap_or(". ")
-+            .to_owned(),
-+        CounterStyle::Symbols { .. } => " ".to_owned(),
++        CounterStyle::None | CounterStyle::String(_) => None,
++        CounterStyle::Name(name) => Some(lookup(context, &name.0, rtl, 0)),
++        CounterStyle::Symbols { ty, symbols } => Some(Def::from_symbols(ty, &symbols.0)),
++    }
++}
++
++/// The counter's representation in a style, without prefix and suffix (for `counter()`).
++pub(crate) fn representation(
++    context: &SharedStyleContext,
++    counter_style: &CounterStyle,
++    value: i32,
++    rtl: bool,
++) -> String {
++    match counter_style {
++        CounterStyle::String(string) => string.to_string(),
++        _ => def_of(Some(context), counter_style, rtl)
++            .map(|def| generate(Some(context), &def, value as i64, rtl, 0))
++            .unwrap_or_default(),
++    }
++}
++
++/// A list item's marker text: the style's prefix, the counter, the style's suffix
++/// (<https://drafts.csswg.org/css-lists-3/#content-property>). The prefix and suffix are the
++/// style's own even when its fallback draws the counter.
++pub(crate) fn marker_text(
++    context: &SharedStyleContext,
++    counter_style: &CounterStyle,
++    value: i32,
++    rtl: bool,
++) -> Option<String> {
++    match counter_style {
++        CounterStyle::None => None,
++        CounterStyle::String(string) => Some(string.to_string()),
++        _ => {
++            let def = def_of(Some(context), counter_style, rtl)?;
++            let counter = generate(Some(context), &def, value as i64, rtl, 0);
++            Some(format!("{}{}{}", def.prefix, counter, def.suffix))
++        },
 +    }
 +}
 +
@@ -514,53 +796,10 @@ index 000000000..a50dfb8ff
 +    }
 +}
 +
++/// A predefined style by name, with no page style sheets (the unit tests).
++#[cfg(test)]
 +fn named(name: &str, value: i32, rtl: bool, depth: u32) -> String {
-+    // an unknown style is drawn as decimal
-+    let Some(style) = predefined(name, rtl) else {
-+        return named("decimal", value, rtl, depth);
-+    };
-+    let value = value as i64;
-+    let uses_negative = !matches!(style.system, System::Cyclic(_) | System::Fixed(_));
-+    let in_range = match style.range {
-+        Some((low, high)) => (low..=high).contains(&value),
-+        // auto: alphabetic and symbolic count from 1, the others take every value
-+        None => match style.system {
-+            System::Alphabetic(_) | System::Symbolic(_) => value >= 1,
-+            _ => true,
-+        },
-+    };
-+    let text = if in_range {
-+        let magnitude = if uses_negative { value.abs() } else { value };
-+        match &style.system {
-+            System::Cyclic(symbols) => cyclic(symbols, magnitude),
-+            System::Fixed(symbols) => fixed(symbols, 1, magnitude),
-+            System::Symbolic(symbols) => symbolic(symbols, magnitude),
-+            System::Alphabetic(symbols) => alphabetic(symbols, magnitude),
-+            System::Numeric(symbols) => numeric(symbols, magnitude),
-+            System::Digits(zero) => Some(digits(*zero, magnitude)),
-+            System::Additive(tuples) => additive(tuples, magnitude),
-+            System::EastAsian(table) => Some(east_asian(table, magnitude)),
-+            System::Ethiopic => Some(ethiopic(magnitude)),
-+        }
-+    } else {
-+        None
-+    };
-+    let Some(mut text) = text else {
-+        // out of range, or the system cannot draw the value: the fallback style
-+        if depth > 4 || style.fallback == name {
-+            return digits('0', value.abs()).to_string();
-+        }
-+        return named(style.fallback, value as i32, rtl, depth + 1);
-+    };
-+    let (pad_length, pad) = style.pad;
-+    let length = text.chars().count() + if value < 0 && uses_negative { style.negative.chars().count() } else { 0 };
-+    if pad_length > length {
-+        text = pad.repeat(pad_length - length) + &text;
-+    }
-+    if value < 0 && uses_negative {
-+        text = format!("{}{}", style.negative, text);
-+    }
-+    text
++    generate(None, &lookup(None, name, rtl, depth), value as i64, rtl, depth)
 +}
 +
 +/// 3.1.1 cyclic
@@ -656,11 +895,50 @@ index 000000000..a50dfb8ff
 +    None
 +}
 +
-+/// 7.1 The longhand East Asian counter styles, for a value from 0 to 9999.
++/// 7.1 The longhand East Asian counter styles. Past 9999 (the styles with group markers), the
++/// value is drawn in groups of four digits, each with its marker (万, 亿); in Chinese a gap is
++/// one zero (一万零一), in Korean the groups are apart by a space (일만 일).
 +fn east_asian(table: &EastAsian, value: i64) -> String {
 +    if value == 0 {
 +        return table.digits[0].to_owned();
 +    }
++    let Some(markers) = table.groups else {
++        return east_asian_group(table, value);
++    };
++    let mut groups = Vec::new();
++    let mut rest = value;
++    while rest > 0 {
++        groups.push(rest % 10000);
++        rest /= 10000;
++    }
++    let korean = !table.kind.chinese();
++    let mut text = String::new();
++    let mut zero_pending = false;
++    for (index, group) in groups.iter().enumerate().rev() {
++        let first = text.is_empty();
++        if *group == 0 {
++            zero_pending = !first;
++            continue;
++        }
++        if korean {
++            if !first {
++                text.push(' ');
++            }
++        } else if !first && (zero_pending || *group < 1000) {
++            text.push_str(table.digits[0]);
++        }
++        text.push_str(&east_asian_group(table, *group));
++        if index > 0 {
++            // 10^12 and more is past what a counter holds
++            text.push_str(markers[(index - 1).min(1)]);
++        }
++        zero_pending = false;
++    }
++    text
++}
++
++/// One group of four digits, 1 to 9999.
++fn east_asian_group(table: &EastAsian, value: i64) -> String {
 +    // the digits from the thousands down, each with its marker (None for the ones)
 +    let all: Vec<(usize, Option<&str>)> = (0..4)
 +        .rev()
@@ -766,12 +1044,18 @@ index 000000000..a50dfb8ff
 +            ("japanese-informal", 10000, "一〇〇〇〇"),
 +            ("korean-hangul-formal", -11, "마이너스 일십일"),
 +            ("korean-hanja-informal", 9999, "九千九百九十九"),
-+            ("korean-hangul-formal", 10000, "10000"),
++            ("japanese-formal", 10000, "一〇〇〇〇"),
 +            ("simp-chinese-informal", -10, "负十"),
 +            ("simp-chinese-informal", 1005, "一千零五"),
 +            ("simp-chinese-informal", 110, "一百一十"),
 +            ("trad-chinese-formal", 9999, "玖仟玖佰玖拾玖"),
 +            ("trad-chinese-formal", -11, "負壹拾壹"),
++            ("simp-chinese-informal", 10010, "一万零十"),
++            ("simp-chinese-informal", 100100000, "一亿零十万"),
++            ("simp-chinese-informal", 2147483647, "二十一亿四千七百四十八万三千六百四十七"),
++            ("trad-chinese-formal", 100000001, "壹億零壹"),
++            ("korean-hangul-formal", 100100000, "일억 일십만"),
++            ("korean-hangul-formal", -12345, "마이너스 일만 이천삼백사십오"),
 +            ("ethiopic-numeric", 100, "፻"),
 +            ("ethiopic-numeric", 10000, "፼"),
 +            ("ethiopic-numeric", 1000001, "፻፼፩"),
@@ -785,10 +1069,10 @@ index 000000000..a50dfb8ff
 +}
 diff --git a/components/layout/counters.rs b/components/layout/counters.rs
 new file mode 100644
-index 000000000..de1d2fe37
+index 000000000..de9b23324
 --- /dev/null
 +++ b/components/layout/counters.rs
-@@ -0,0 +1,422 @@
+@@ -0,0 +1,429 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -863,13 +1147,21 @@ index 000000000..de1d2fe37
 +            return None;
 +        }
 +        let part = Part::of(chain.primary)?;
-+        let table = self.table.get_or_init(|| {
-+            // the document's root, from any node of it
-+            let mut root = node;
-+            #[expect(unsafe_code)]
-+            while let Some(parent) = unsafe { root.dangerous_flat_tree_parent() } {
-+                root = parent;
-+            }
++        // the document's root, from any node of it
++        let mut root = node;
++        #[expect(unsafe_code)]
++        while let Some(parent) = unsafe { root.dangerous_flat_tree_parent() } {
++            root = parent;
++        }
++        self.ensure(context, root)
++            .texts
++            .get(&(node.opaque(), part))
++            .map(Vec::as_slice)
++    }
++
++    /// The table, made now if no box has asked for it yet in this layout.
++    pub(crate) fn ensure(&self, context: &LayoutContext, root: ServoLayoutNode<'_>) -> &CounterTable {
++        self.table.get_or_init(|| {
 +            let mut walk = Walk {
 +                context,
 +                counters: Vec::new(),
@@ -882,8 +1174,7 @@ index 000000000..de1d2fe37
 +                walk.element(child);
 +            }
 +            walk.table
-+        });
-+        table.texts.get(&(node.opaque(), part)).map(Vec::as_slice)
++        })
 +    }
 +
 +    /// The table made in this layout, if a box needed one.
@@ -1002,6 +1293,7 @@ index 000000000..de1d2fe37
 +        }
 +
 +        let rtl = style.get_inherited_box().direction == Direction::Rtl;
++        let sc = &self.context.style_context;
 +        let texts = match &style.get_counters().content {
 +            Content::Items(items) => items
 +                .items
@@ -1009,7 +1301,7 @@ index 000000000..de1d2fe37
 +                .filter_map(|item| match item {
 +                    ContentItem::Counter(name, counter_style) => {
 +                        let value = self.innermost(&name.0).map_or(0, |counter| counter.value);
-+                        Some(counter_styles::representation(counter_style, value, rtl))
++                        Some(counter_styles::representation(sc, counter_style, value, rtl))
 +                    },
 +                    ContentItem::Counters(name, separator, counter_style) => {
 +                        let values: Vec<String> = self
@@ -1018,11 +1310,11 @@ index 000000000..de1d2fe37
 +                            .chain(self.counters.iter())
 +                            .filter(|counter| counter.name == name.0)
 +                            .map(|counter| {
-+                                counter_styles::representation(counter_style, counter.value, rtl)
++                                counter_styles::representation(sc, counter_style, counter.value, rtl)
 +                            })
 +                            .collect();
 +                        Some(if values.is_empty() {
-+                            counter_styles::representation(counter_style, 0, rtl)
++                            counter_styles::representation(sc, counter_style, 0, rtl)
 +                        } else {
 +                            values.join(separator)
 +                        })
@@ -1039,10 +1331,9 @@ index 000000000..de1d2fe37
 +                        let value = self
 +                            .innermost(&self.list_item)
 +                            .map_or(0, |counter| counter.value);
-+                        vec![
-+                            counter_styles::representation(list_style_type, value, rtl) +
-+                                &counter_styles::suffix(list_style_type, rtl),
-+                        ]
++                        counter_styles::marker_text(sc, list_style_type, value, rtl)
++                            .into_iter()
++                            .collect()
 +                    },
 +                }
 +            },
@@ -1212,7 +1503,7 @@ index 000000000..de1d2fe37
 +    visit(root, &mut path, previous, now);
 +}
 diff --git a/components/layout/dom_traversal.rs b/components/layout/dom_traversal.rs
-index b83cd7ae8..74e2b99db 100644
+index b83cd7ae8..a121d7b34 100644
 --- a/components/layout/dom_traversal.rs
 +++ b/components/layout/dom_traversal.rs
 @@ -20,7 +20,6 @@ use style::values::specified::Quotes;
@@ -1244,13 +1535,13 @@ index b83cd7ae8..74e2b99db 100644
                              Some(PseudoElementContentItem::Text(
 -                                generate_counter_representation(style).to_string(),
 +                                counter_texts.next().cloned().unwrap_or_else(|| {
-+                                    crate::counter_styles::representation(style, 0, false)
++                                    crate::counter_styles::representation(&context.style_context, style, 0, false)
 +                                }),
                              ))
                          },
                          ContentItem::NoOpenQuote | ContentItem::NoCloseQuote => None,
 diff --git a/components/layout/layout_impl.rs b/components/layout/layout_impl.rs
-index e49219615..dee4fa57c 100644
+index e49219615..26a2594f6 100644
 --- a/components/layout/layout_impl.rs
 +++ b/components/layout/layout_impl.rs
 @@ -202,6 +202,9 @@ pub struct LayoutThread {
@@ -1290,7 +1581,7 @@ index e49219615..dee4fa57c 100644
              let box_tree = &mut *box_tree;
              let mut compute_damage_and_build_box_tree = || {
                  compute_damage_and_rebuild_box_tree(
-@@ -1446,6 +1452,29 @@ impl LayoutThread {
+@@ -1446,6 +1452,34 @@ impl LayoutThread {
              }
          };
  
@@ -1298,6 +1589,11 @@ index e49219615..dee4fa57c 100644
 +        // damaged part of the box tree was built again: when the counters changed (a list item
 +        // added, a counter-reset changed), the boxes whose numbers changed are built again
 +        // (with their ancestors, whose boxes would otherwise be reused whole).
++        // A changed style sheet may change an @counter-style rule, which restyles no element:
++        // the counters are worked out again to see.
++        if reflow_request.stylesheets_changed() && self.counters.borrow().is_some() {
++            layout_context.counters.ensure(&layout_context, root_node);
++        }
 +        if let Some(counters) = layout_context.counters.table() {
 +            let previous = self.counters.borrow_mut().take();
 +            let first_layout = !box_tree_before;
@@ -1334,16 +1630,15 @@ index 22111d166..4f011025c 100644
  mod dom;
  mod dom_traversal;
 diff --git a/components/layout/lists.rs b/components/layout/lists.rs
-index 3eaf55e12..a036ea206 100644
+index 3eaf55e12..522d1b901 100644
 --- a/components/layout/lists.rs
 +++ b/components/layout/lists.rs
-@@ -2,13 +2,14 @@
+@@ -2,13 +2,13 @@
   * License, v. 2.0. If a copy of the MPL was not distributed with this
   * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
  
 -use style::counter_style::{CounterStyle, Symbol, SymbolsType};
 +use style::computed_values::direction::T as Direction;
-+use style::counter_style::CounterStyle;
  use style::properties::longhands::list_style_type::computed_value::T as ListStyleType;
  use style::values::computed::Image;
  use style::values::generics::counters::Content;
@@ -1354,7 +1649,7 @@ index 3eaf55e12..a036ea206 100644
  use crate::dom_traversal::{
      NodeAndStyleInfo, PseudoElementContentItem, generate_pseudo_element_content,
  };
-@@ -48,122 +49,30 @@ pub(crate) fn make_marker<'dom>(
+@@ -48,122 +48,27 @@ pub(crate) fn make_marker<'dom>(
          Content::Items(_) => generate_pseudo_element_content(&marker_info, context),
          Content::None => return None,
          Content::Normal => marker_image().or_else(|| {
@@ -1368,7 +1663,7 @@ index 3eaf55e12..a036ea206 100644
 +                .and_then(|texts| texts.first().cloned());
 +            let rtl = marker_info.style.get_inherited_box().direction == Direction::Rtl;
 +            Some(vec![PseudoElementContentItem::Text(
-+                counted.or_else(|| marker_string(&list_style.list_style_type, rtl))?,
++                counted.or_else(|| marker_string(context, &list_style.list_style_type, rtl))?,
 +            )])
          })?,
      };
@@ -1380,18 +1675,8 @@ index 3eaf55e12..a036ea206 100644
 -    match symbol {
 -        Symbol::String(string) => string,
 -        Symbol::Ident(ident) => &ident.0,
-+/// <https://drafts.csswg.org/css-lists/#marker-string>, for a marker the counters did not
-+/// count (counters.rs counts every list item's own marker)
-+pub(crate) fn marker_string(list_style_type: &ListStyleType, rtl: bool) -> Option<String> {
-+    match &list_style_type.0 {
-+        CounterStyle::None => None,
-+        CounterStyle::String(string) => Some(string.to_string()),
-+        counter_style => Some(
-+            counter_styles::representation(counter_style, 1, rtl) +
-+                &counter_styles::suffix(counter_style, rtl),
-+        ),
-     }
- }
+-    }
+-}
 -
 -/// <https://drafts.csswg.org/css-counter-styles-3/#generate-a-counter>
 -pub(crate) fn generate_counter_representation(counter_style: &CounterStyle) -> &str {
@@ -1495,7 +1780,15 @@ index 3eaf55e12..a036ea206 100644
 -        generate_counter_representation(&list_style_type.0),
 -        suffix
 -    ))
--}
++/// <https://drafts.csswg.org/css-lists/#marker-string>, for a marker the counters did not
++/// count (counters.rs counts every list item's own marker)
++pub(crate) fn marker_string(
++    context: &LayoutContext,
++    list_style_type: &ListStyleType,
++    rtl: bool,
++) -> Option<String> {
++    counter_styles::marker_text(&context.style_context, &list_style_type.0, 1, rtl)
+ }
 diff --git a/components/layout/stylesheets/user-agent.css b/components/layout/stylesheets/user-agent.css
 index da113e6ab..61812598c 100644
 --- a/components/layout/stylesheets/user-agent.css

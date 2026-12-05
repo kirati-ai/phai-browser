@@ -1,0 +1,348 @@
+diff --git a/components/script/dom/css/csscounterstylerule.rs b/components/script/dom/css/csscounterstylerule.rs
+new file mode 100644
+index 000000000..e650ba9cf
+--- /dev/null
++++ b/components/script/dom/css/csscounterstylerule.rs
+@@ -0,0 +1,221 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! <https://drafts.csswg.org/css-counter-styles-3/#the-csscounterstylerule-interface>
++
++use std::cell::RefCell;
++
++use cssparser::Parser;
++use dom_struct::dom_struct;
++use js::context::{JSContext, NoGC};
++use script_bindings::reflector::reflect_dom_object;
++use servo_arc::Arc;
++use style::counter_style::{CounterStyleRule, DescriptorId, parse_counter_style_name_definition};
++use style::shared_lock::{Locked, ToCssWithGuard};
++use style::stylesheets::{CssRuleType, UrlExtraData};
++use style_traits::{CssStringWriter, ParsingMode, ToCss};
++
++use super::cssrule::{CSSRule, SpecificCSSRule};
++use super::cssstylesheet::CSSStyleSheet;
++use crate::css::css::parser_context_for_document;
++use crate::dom::bindings::codegen::Bindings::CSSCounterStyleRuleBinding::CSSCounterStyleRuleMethods;
++use crate::dom::bindings::codegen::Bindings::WindowBinding::Window_Binding::WindowMethods;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::css::cssgroupingrule::CSSGroupingRule;
++use crate::dom::node::NodeTraits;
++use crate::dom::window::Window;
++
++#[dom_struct]
++pub(crate) struct CSSCounterStyleRule {
++    css_rule: CSSRule,
++    #[ignore_malloc_size_of = "Stylo"]
++    #[no_trace]
++    counter_style_rule: RefCell<Arc<Locked<CounterStyleRule>>>,
++}
++
++impl CSSCounterStyleRule {
++    fn new_inherited(
++        parent_rule: Option<&CSSGroupingRule>,
++        parent_stylesheet: &CSSStyleSheet,
++        counter_style_rule: Arc<Locked<CounterStyleRule>>,
++    ) -> Self {
++        CSSCounterStyleRule {
++            css_rule: CSSRule::new_inherited(parent_rule, parent_stylesheet),
++            counter_style_rule: RefCell::new(counter_style_rule),
++        }
++    }
++
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        window: &Window,
++        parent_rule: Option<&CSSGroupingRule>,
++        parent_stylesheet: &CSSStyleSheet,
++        counter_style_rule: Arc<Locked<CounterStyleRule>>,
++    ) -> DomRoot<Self> {
++        reflect_dom_object(
++            cx,
++            Box::new(Self::new_inherited(
++                parent_rule,
++                parent_stylesheet,
++                counter_style_rule,
++            )),
++            window,
++        )
++    }
++
++    pub(crate) fn update_rule(&self, counter_style_rule: Arc<Locked<CounterStyleRule>>) {
++        *self.counter_style_rule.borrow_mut() = counter_style_rule;
++    }
++
++    /// A descriptor as CSS, or the empty string when the rule does not give it.
++    fn descriptor(&self, id: DescriptorId) -> DOMString {
++        let guard = self.css_rule.shared_lock().read();
++        let rule = self.counter_style_rule.borrow();
++        let mut css = CssStringWriter::new();
++        let _ = rule.read_with(&guard).descriptors().get(id, &mut css);
++        css.into()
++    }
++
++    /// Sets a descriptor from CSS text; a value that does not parse, or that the rule's system
++    /// does not allow, changes nothing.
++    fn set_descriptor(&self, no_gc: &NoGC, id: DescriptorId, value: DOMString) {
++        let window = self.global();
++        let document = window.as_window().Document();
++        let url_data = UrlExtraData(document.owner_global().api_base_url().get_arc());
++        let context = parser_context_for_document(
++            &document,
++            CssRuleType::CounterStyle,
++            ParsingMode::DEFAULT,
++            &url_data,
++        );
++        let value = value.str();
++        let mut parser = Parser::new(&value);
++        self.css_rule.parent_stylesheet().will_modify(no_gc);
++        let changed = {
++            let mut guard = self.css_rule.shared_lock().write();
++            let rule = self.counter_style_rule.borrow();
++            rule.write_with(&mut guard)
++                .set_descriptor(id, &context, &mut parser)
++                .unwrap_or(false)
++        };
++        if changed {
++            self.css_rule
++                .parent_stylesheet()
++                .notify_invalidations(no_gc);
++        }
++    }
++}
++
++impl SpecificCSSRule for CSSCounterStyleRule {
++    fn ty(&self) -> CssRuleType {
++        CssRuleType::CounterStyle
++    }
++
++    fn get_css(&self) -> DOMString {
++        let guard = self.css_rule.shared_lock().read();
++        self.counter_style_rule
++            .borrow()
++            .read_with(&guard)
++            .to_css_string(&guard)
++            .into()
++    }
++}
++
++impl CSSCounterStyleRuleMethods<crate::DomTypeHolder> for CSSCounterStyleRule {
++    /// <https://drafts.csswg.org/css-counter-styles-3/#dom-csscounterstylerule-name>
++    fn Name(&self) -> DOMString {
++        let guard = self.css_rule.shared_lock().read();
++        self.counter_style_rule
++            .borrow()
++            .read_with(&guard)
++            .name()
++            .to_css_string()
++            .into()
++    }
++
++    /// The name is set only when it is a valid counter style name, and one that may be
++    /// defined (not decimal, disc...).
++    fn SetName(&self, no_gc: &NoGC, value: DOMString) {
++        let value = value.str();
++        let mut parser = Parser::new(&value);
++        let Ok(name) = parser.parse_entirely(|input| parse_counter_style_name_definition(input))
++        else {
++            return;
++        };
++        self.css_rule.parent_stylesheet().will_modify(no_gc);
++        {
++            let mut guard = self.css_rule.shared_lock().write();
++            self.counter_style_rule
++                .borrow()
++                .write_with(&mut guard)
++                .set_name(name);
++        }
++        self.css_rule
++            .parent_stylesheet()
++            .notify_invalidations(no_gc);
++    }
++
++    fn System(&self) -> DOMString {
++        self.descriptor(DescriptorId::System)
++    }
++    fn SetSystem(&self, no_gc: &NoGC, value: DOMString) {
++        self.set_descriptor(no_gc, DescriptorId::System, value)
++    }
++    fn Symbols(&self) -> DOMString {
++        self.descriptor(DescriptorId::Symbols)
++    }
++    fn SetSymbols(&self, no_gc: &NoGC, value: DOMString) {
++        self.set_descriptor(no_gc, DescriptorId::Symbols, value)
++    }
++    fn AdditiveSymbols(&self) -> DOMString {
++        self.descriptor(DescriptorId::AdditiveSymbols)
++    }
++    fn SetAdditiveSymbols(&self, no_gc: &NoGC, value: DOMString) {
++        self.set_descriptor(no_gc, DescriptorId::AdditiveSymbols, value)
++    }
++    fn Negative(&self) -> DOMString {
++        self.descriptor(DescriptorId::Negative)
++    }
++    fn SetNegative(&self, no_gc: &NoGC, value: DOMString) {
++        self.set_descriptor(no_gc, DescriptorId::Negative, value)
++    }
++    fn Prefix(&self) -> DOMString {
++        self.descriptor(DescriptorId::Prefix)
++    }
++    fn SetPrefix(&self, no_gc: &NoGC, value: DOMString) {
++        self.set_descriptor(no_gc, DescriptorId::Prefix, value)
++    }
++    fn Suffix(&self) -> DOMString {
++        self.descriptor(DescriptorId::Suffix)
++    }
++    fn SetSuffix(&self, no_gc: &NoGC, value: DOMString) {
++        self.set_descriptor(no_gc, DescriptorId::Suffix, value)
++    }
++    fn Range(&self) -> DOMString {
++        self.descriptor(DescriptorId::Range)
++    }
++    fn SetRange(&self, no_gc: &NoGC, value: DOMString) {
++        self.set_descriptor(no_gc, DescriptorId::Range, value)
++    }
++    fn Pad(&self) -> DOMString {
++        self.descriptor(DescriptorId::Pad)
++    }
++    fn SetPad(&self, no_gc: &NoGC, value: DOMString) {
++        self.set_descriptor(no_gc, DescriptorId::Pad, value)
++    }
++    fn SpeakAs(&self) -> DOMString {
++        self.descriptor(DescriptorId::SpeakAs)
++    }
++    fn SetSpeakAs(&self, no_gc: &NoGC, value: DOMString) {
++        self.set_descriptor(no_gc, DescriptorId::SpeakAs, value)
++    }
++    fn Fallback(&self) -> DOMString {
++        self.descriptor(DescriptorId::Fallback)
++    }
++    fn SetFallback(&self, no_gc: &NoGC, value: DOMString) {
++        self.set_descriptor(no_gc, DescriptorId::Fallback, value)
++    }
++}
+diff --git a/components/script/dom/css/cssrule.rs b/components/script/dom/css/cssrule.rs
+index 14e2bf4a2..d393c7aef 100644
+--- a/components/script/dom/css/cssrule.rs
++++ b/components/script/dom/css/cssrule.rs
+@@ -20,6 +20,7 @@ use super::csslayerstatementrule::CSSLayerStatementRule;
+ use super::cssmediarule::CSSMediaRule;
+ use super::cssnamespacerule::CSSNamespaceRule;
+ use super::cssnesteddeclarations::CSSNestedDeclarations;
++use super::csscounterstylerule::CSSCounterStyleRule;
+ use super::csspropertyrule::CSSPropertyRule;
+ use super::cssstylerule::CSSStyleRule;
+ use super::cssstylesheet::CSSStyleSheet;
+@@ -83,6 +84,8 @@ impl CSSRule {
+             rule as &dyn SpecificCSSRule
+         } else if let Some(rule) = self.downcast::<CSSFontFeatureValuesRule>() {
+             rule as &dyn SpecificCSSRule
++        } else if let Some(rule) = self.downcast::<CSSCounterStyleRule>() {
++            rule as &dyn SpecificCSSRule
+         } else {
+             unreachable!()
+         }
+@@ -123,7 +126,13 @@ impl CSSRule {
+             StyleCssRule::FontFeatureValues(rule) => DomRoot::upcast(
+                 CSSFontFeatureValuesRule::new(cx, window, parent_rule, parent_stylesheet, rule),
+             ),
+-            StyleCssRule::CounterStyle(_) => unimplemented!(),
++            StyleCssRule::CounterStyle(rule) => DomRoot::upcast(CSSCounterStyleRule::new(
++                cx,
++                window,
++                parent_rule,
++                parent_stylesheet,
++                rule,
++            )),
+             StyleCssRule::Keyframes(s) => DomRoot::upcast(CSSKeyframesRule::new(
+                 cx,
+                 window,
+@@ -243,7 +252,11 @@ impl CSSRule {
+                 }
+             },
+             StyleCssRule::FontFeatureValues(_) => unimplemented!(),
+-            StyleCssRule::CounterStyle(_) => unimplemented!(),
++            StyleCssRule::CounterStyle(s) => {
++                if let Some(rule) = self.downcast::<CSSCounterStyleRule>() {
++                    rule.update_rule(s.clone());
++                }
++            },
+             StyleCssRule::Keyframes(s) => {
+                 if let Some(rule) = self.downcast::<CSSKeyframesRule>() {
+                     rule.update_rule(s.clone(), guard);
+diff --git a/components/script/dom/css/mod.rs b/components/script/dom/css/mod.rs
+index dcf552b5b..cfe55d7f0 100644
+--- a/components/script/dom/css/mod.rs
++++ b/components/script/dom/css/mod.rs
+@@ -18,6 +18,7 @@ pub(crate) mod csslayerstatementrule;
+ pub(crate) mod cssmediarule;
+ pub(crate) mod cssnamespacerule;
+ pub(crate) mod cssnesteddeclarations;
++pub(crate) mod csscounterstylerule;
+ pub(crate) mod csspropertyrule;
+ pub(crate) mod cssrule;
+ pub(crate) mod cssrulelist;
+diff --git a/components/script_bindings/codegen/Bindings.conf b/components/script_bindings/codegen/Bindings.conf
+index e80917e4e..dae311a68 100644
+--- a/components/script_bindings/codegen/Bindings.conf
++++ b/components/script_bindings/codegen/Bindings.conf
+@@ -204,6 +204,10 @@ DOMInterfaces = {
+     'cx': ['Style'],
+ },
+ 
++'CSSCounterStyleRule': {
++    'no_gc': ['SetName', 'SetSystem', 'SetSymbols', 'SetAdditiveSymbols', 'SetNegative', 'SetPrefix', 'SetSuffix', 'SetRange', 'SetPad', 'SetSpeakAs', 'SetFallback'],
++},
++
+ 'CSSKeyframesRule': {
+     'cx': ['CssRules', 'DeleteRule', 'FindRule'],
+     'no_gc': ['AppendRule', 'SetName'],
+diff --git a/components/script_bindings/webidls/CSSCounterStyleRule.webidl b/components/script_bindings/webidls/CSSCounterStyleRule.webidl
+new file mode 100644
+index 000000000..856d57f32
+--- /dev/null
++++ b/components/script_bindings/webidls/CSSCounterStyleRule.webidl
+@@ -0,0 +1,23 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++/*
++ * The origin of this IDL file is
++ * https://drafts.csswg.org/css-counter-styles-3/#the-csscounterstylerule-interface
++ */
++
++[Exposed=Window]
++interface CSSCounterStyleRule : CSSRule {
++  attribute CSSOMString name;
++  attribute CSSOMString system;
++  attribute CSSOMString symbols;
++  attribute CSSOMString additiveSymbols;
++  attribute CSSOMString negative;
++  attribute CSSOMString prefix;
++  attribute CSSOMString suffix;
++  attribute CSSOMString range;
++  attribute CSSOMString pad;
++  attribute CSSOMString speakAs;
++  attribute CSSOMString fallback;
++};
+diff --git a/components/script_bindings/webidls/CSSRule.webidl b/components/script_bindings/webidls/CSSRule.webidl
+index a96488c04..dd6d189ef 100644
+--- a/components/script_bindings/webidls/CSSRule.webidl
++++ b/components/script_bindings/webidls/CSSRule.webidl
+@@ -31,6 +31,11 @@ partial interface CSSRule {
+     const unsigned short SUPPORTS_RULE = 12;
+ };
+ 
++// https://drafts.csswg.org/css-counter-styles-3/#extentions-to-cssrule-interface
++partial interface CSSRule {
++    const unsigned short COUNTER_STYLE_RULE = 11;
++};
++
+ // https://drafts.csswg.org/css-fonts/#om-fontfeaturevalues
+ partial interface CSSRule {
+     const unsigned short FONT_FEATURE_VALUES_RULE = 14;

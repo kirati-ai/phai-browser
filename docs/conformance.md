@@ -120,10 +120,10 @@ Each fix is re-measured on its modules (the same runner, the same rules) against
 
 | date | fix | module | before | after |
 |---|---|---|---|---|
-| 2026-12-05 | CSS counters and list numbers (patches/servo/0006) | CSS2 lists | 62.8 % | 98.1 % |
+| 2026-12-05 | CSS counters, list numbers, `@counter-style` and its CSSOM (patches/servo/0006, 0007; stylo/0002) | CSS2 lists | 62.8 % | 98.1 % |
 | | | CSS2 generated-content | 71.2 % | 90.3 % |
-| | | css-lists | 59.1 % | 79.5 % |
-| | | css-counter-styles | 8.4 % | 61.4 % |
+| | | css-lists | 59.1 % | 81.5 % |
+| | | css-counter-styles | 8.4 % | 89.2 % |
 | | | css-pseudo | 42.4 % | 45.1 % |
 | 2026-12-05 | `flow-start` / `flow-end` (patches/stylo/0001) | css-align | 71.3 % | 74.0 % |
 | | | css-flexbox | 81.1 % | 82.1 % |
