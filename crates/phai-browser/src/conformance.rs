@@ -349,10 +349,22 @@ pub fn test262_part(suite: &Path, out: &Path, filter: &str, start: usize) -> Res
             page.tick();
             std::thread::sleep(Duration::from_millis(5));
             if let Some(s) = state.borrow_mut().take() {
-                let (done, n, json) = {
-                    let mut parts = s.splitn(3, '|');
-                    (parts.next() == Some("1"), parts.next().and_then(|n| n.parse::<usize>().ok()).unwrap_or(0), parts.next().unwrap_or("").to_string())
+                let (done, n, href, json) = {
+                    let mut parts = s.splitn(4, '|');
+                    (
+                        parts.next() == Some("1"),
+                        parts.next().and_then(|n| n.parse::<usize>().ok()).unwrap_or(0),
+                        parts.next().unwrap_or("").to_string(),
+                        parts.next().unwrap_or("").to_string(),
+                    )
                 };
+                // an answer from the page before (the new one still loading) is not this batch's
+                if href != page_url.as_str() {
+                    if moved.elapsed() > Duration::from_secs(20) {
+                        break None;
+                    }
+                    continue;
+                }
                 if std::env::var_os("PHAI_T262_DEBUG").is_some() {
                     eprintln!("test262: page says done={done} at={n} {}", &json[..json.len().min(300)]);
                 }
@@ -370,9 +382,9 @@ pub fn test262_part(suite: &Path, out: &Path, filter: &str, start: usize) -> Res
             if state.borrow().is_none() {
                 let st = state.clone();
                 let ask = if std::env::var_os("PHAI_T262_DEBUG").is_some() {
-                    "(window.__done ? '1' : '0') + '|' + (window.AT || 0) + '|' + location.href + ' ' + typeof RUNS + ' ' + (window.__err || '')"
+                    "(window.__done ? '1' : '0') + '|' + (window.AT || 0) + '|' + location.href + '|' + typeof RUNS + ' ' + (window.__err || '')"
                 } else {
-                    "(window.__done ? '1' : '0') + '|' + (window.AT || 0) + '|' + (window.__done ? JSON.stringify(window.RESULTS) : '')"
+                    "(window.__done ? '1' : '0') + '|' + (window.AT || 0) + '|' + location.href + '|' + (window.__done ? JSON.stringify(window.RESULTS) : '')"
                 };
                 page.eval(ask, move |s| {
                     *st.borrow_mut() = Some(s);
