@@ -427,3 +427,14 @@ will-change, backdrop-filter): only `transform: perspective(900px) rotateX(0deg)
 Servo gave it to WebRender as 3D, which draws such content into a picture scaled onto the screen.
 patches/servo/0004: a transform that does not tilt the plane goes as 2D (transform-style flat);
 tried: the same card sharp, a card tilted 35 degrees still tilted.
+
+## 2026-12-05: the logo, and cards sharp on hover
+
+- Logo (the owner chose it): a green globe in lines, three red bamboo leaves from its middle,
+  no frame (assets/phai-browser-logo.svg; the eight colours tried: phai-browser-logo-colours.svg).
+  The leaves drawn as bamboo's are, looked at first on Wikimedia Commons. The .ico (256, 48, 32,
+  24, 16) is drawn from it by Phai Studio's phai-icon, which reads programs' logos now
+  (Kind::Logo: gradients, defs/use, opacities; phai-os docs/icons.md 5).
+- A card tilted under the pointer (3D, a few degrees) was soft: WebRender drew pictures with
+  perspective at a scale of 1. patches/webrender/0002 draws them at the screen's scale.
+- Next: smooth scrolling (monrak.net's `scroll-behavior: smooth`; Servo ignores the behaviour).

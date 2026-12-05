@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- Phai Browser's logo (2026-12-05, the owner: the globe in green lines, no background,
+       three bamboo leaves coming out of its middle axis, no bamboo culm; red leaves, chosen from eight colours; 3D).
+       The leaves drawn as bamboo's are (looked at on Wikimedia Commons): long and narrow,
+       widest a third from the base, a rounded base on a short stalk, a long straight taper to
+       a sharp tip, veins running along it; fanned out from one point. -->
+  <defs>
+    <!-- in the picture's own units: a straight line has no area, and a gradient measured on
+         its own box would not draw it -->
+    <linearGradient id="line" gradientUnits="userSpaceOnUse" x1="28" y1="36" x2="228" y2="236">
+      <stop offset="0" stop-color="#3DD68C"/>
+      <stop offset="0.5" stop-color="#139A5E"/>
+      <stop offset="1" stop-color="#086B3F"/>
+    </linearGradient>
+    <!-- across the leaf: light on its upper edge, dark on its lower, for roundness -->
+    <linearGradient id="leaf" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FF7A6B"/>
+      <stop offset="0.45" stop-color="#D3232C"/>
+      <stop offset="1" stop-color="#7A0E15"/>
+    </linearGradient>
+    <!-- one leaf along +x from its stalk at the origin, 150 long -->
+    <g id="bamboo-leaf">
+      <path d="M0 0 L9 -1.5 C16 -12 30 -17 48 -16.5 C82 -14.5 122 -7 152 0 C122 6 82 13 48 15 C30 15.5 16 11.5 9 1.5 Z" fill="url(#leaf)"/>
+      <path d="M9 0 L148 0" stroke="#FFE1DA" stroke-opacity="0.75" stroke-width="2" stroke-linecap="round"/>
+      <path d="M20 -7.5 C60 -9 100 -5 138 -1 M20 7 C60 8.5 100 5 138 1" fill="none" stroke="#FFE1DA" stroke-opacity="0.35" stroke-width="1.2" stroke-linecap="round"/>
+    </g>
+  </defs>
+
+  <!-- the globe: lines only -->
+  <g fill="none" stroke="url(#line)" stroke-linecap="round">
+    <circle cx="128" cy="136" r="100" stroke-width="10"/>
+    <ellipse cx="128" cy="136" rx="44" ry="100" stroke-width="7"/>
+    <!-- one more meridian on each side, halfway between the last one and the edge -->
+    <path d="M128 36 A78 100 0 0 1 128 236" stroke-width="7"/>
+    <path d="M128 36 A78 100 0 0 0 128 236" stroke-width="7"/>
+    <line x1="128" y1="36" x2="128" y2="236" stroke-width="7"/>
+    <path d="M38 96 Q128 80 218 96" stroke-width="7"/>
+    <path d="M28 136 L228 136" stroke-width="7"/>
+    <path d="M38 176 Q128 192 218 176" stroke-width="7"/>
+  </g>
+
+  <!-- three leaves fanned out from the globe's middle -->
+  <use href="#bamboo-leaf" transform="translate(128 136) rotate(-58) scale(0.74)"/>
+  <use href="#bamboo-leaf" transform="translate(128 136) rotate(-128) scale(0.62)"/>
+  <use href="#bamboo-leaf" transform="translate(128 136) rotate(-14) scale(0.67)"/>
+  <circle cx="128" cy="136" r="7" fill="#139A5E"/>
+</svg>

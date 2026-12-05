@@ -1,0 +1,34 @@
+diff --git a/src/picture.rs b/src/picture.rs
+index f33862d..66be5c2 100644
+--- a/src/picture.rs
++++ b/src/picture.rs
+@@ -1151,7 +1151,28 @@ impl PictureInstance {
+                         // into account the screen rect after clipping, but for now this gives
+                         // better results than just taking the matrix scale factors.
+                         let scale_factors = if local_to_surface.is_perspective() {
+-                            (1.0, 1.0)
++                            // Perspective has no single scale. Rather than (1, 1), which draws a
++                            // slightly tilted card (one that leans under the pointer) at a
++                            // CSS pixel each and stretches it to the screen (its text soft on a
++                            // 200 % screen), the scale of the 2D part of its transform to the
++                            // world is used: about the screen's own for a small tilt, as other
++                            // browsers draw it. Never less than (1, 1) as before.
++                            let world = frame_context
++                                .spatial_tree
++                                .get_world_transform(surface_spatial_node_index)
++                                .into_transform();
++                            let flat = euclid::Transform3D::<f32, LayoutPixel, WorldPixel>::new(
++                                world.m11, world.m12, 0.0, 0.0,
++                                world.m21, world.m22, 0.0, 0.0,
++                                0.0, 0.0, 1.0, 0.0,
++                                0.0, 0.0, 0.0, 1.0,
++                            );
++                            let (wx, wy) = crate::util::scale_factors(&flat);
++                            let (px, py) = parent_surface.world_scale_factors;
++                            (
++                                if px > 0.0 { (wx / px).max(1.0) } else { 1.0 },
++                                if py > 0.0 { (wy / py).max(1.0) } else { 1.0 },
++                            )
+                         } else {
+                             local_to_surface.scale_factors()
+                         };
