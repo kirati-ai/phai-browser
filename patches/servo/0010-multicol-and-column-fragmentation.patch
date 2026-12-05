@@ -14,7 +14,7 @@ diff --git a/components/layout/flow/multicol.rs b/components/layout/flow/multico
 new file mode 100644
 --- /dev/null
 +++ b/components/layout/flow/multicol.rs
-@@ -0,0 +1,562 @@
+@@ -0,0 +1,661 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -178,6 +178,18 @@ new file mode 100644
 +        }
 +    }
 +
++    /// The tallest stretch of content between forced breaks, at least as tall as an unbreakable
++    /// box in it.
++    fn tallest_between_forced(&self, content_height: Au) -> Au {
++        let mut points: Vec<Au> = self.forced.clone();
++        points.push(Au::zero());
++        points.push(content_height);
++        points.sort();
++        let stretches = points.windows(2).map(|pair| pair[1] - pair[0]);
++        let unbreakable = self.unbreakable.iter().map(|(top, bottom)| *bottom - *top);
++        stretches.chain(unbreakable).max().unwrap_or_default()
++    }
++
 +    /// The columns, as (start, end) in the single column, for a column height.
 +    fn columns(&self, height: Au, content_height: Au) -> Vec<(Au, Au)> {
 +        let mut columns = Vec::new();
@@ -223,6 +235,9 @@ new file mode 100644
 +/// children are cut at the same line, and lines never are.
 +fn is_monolithic(box_fragment: &BoxFragment, style: &ComputedValues) -> bool {
 +    box_fragment.is_replaced() ||
++        style
++            .effective_containment(box_fragment.base.flags)
++            .intersects(style::values::computed::Contain::BLOCK_SIZE) ||
 +        box_fragment.is_table_wrapper() ||
 +        style.establishes_scroll_container(box_fragment.base.flags) ||
 +        !matches!(
@@ -304,10 +319,19 @@ new file mode 100644
 +    let height = match given {
 +        Some(given) if fill_auto => given,
 +        _ => {
-+            let fits = |height: Au| breaks.columns(height, content_height).len() <= count as usize;
++            // fits: in the columns, none taller than the height (an unbreakable box taller than
++            // a column makes the columns taller)
++            let fits = |height: Au| {
++                let columns = breaks.columns(height, content_height);
++                columns.len() <= count as usize &&
++                    columns.iter().all(|(start, end)| *end - *start <= height)
++            };
 +            let mut high = given.unwrap_or(content_height).max(Au::zero());
 +            if given.is_some() && !fits(high) {
 +                high
++            } else if !fits(high) {
++                // more forced breaks than columns: as tall as the tallest stretch between them
++                breaks.tallest_between_forced(content_height)
 +            } else {
 +                let mut low = content_height / count as i32;
 +                if fits(low) {
@@ -394,6 +418,7 @@ new file mode 100644
 +        Fragment::Text(text) => Arc::as_ptr(text) as usize,
 +        Fragment::Image(image) => Arc::as_ptr(image) as usize,
 +        Fragment::IFrame(iframe) => Arc::as_ptr(iframe) as usize,
++        Fragment::LayoutRoot(root) => Arc::as_ptr(&*root.inner_box_fragment()) as usize,
 +        _ => return None,
 +    })
 +}
@@ -426,6 +451,11 @@ new file mode 100644
 +    last: bool,
 +    original: &HashMap<usize, PhysicalRect<Au>>,
 +) -> Option<Fragment> {
++    // a hoisted absolutely positioned box: sliced as its box (painted through placeholders)
++    if let Fragment::LayoutRoot(root) = fragment {
++        let inner = Fragment::Box(root.inner_box_fragment().clone());
++        return slice(&inner, start, end, last, original);
++    }
 +    let rect = rect_of(fragment, original);
 +    let (top, bottom) = match fragment {
 +        Fragment::Box(box_fragment) | Fragment::Float(box_fragment) => {
@@ -500,6 +530,10 @@ new file mode 100644
 +    };
 +    // the children keep their place relative to the content: shifted by how far the piece's
 +    // content box begins below the box's
++    // absolutely positioned children are painted through their placeholders: a cut box's
++    // placeholders point at the pieces of those children that fall in this piece
++    // (painting skips an absolutely positioned box met as a child)
++    repoint_placeholders(box_fragment, &mut children);
 +    let shift = if cut_top { start - content_origin } else { Au::zero() };
 +    for child in &children {
 +        let child_rect = rect_of(child, original);
@@ -576,6 +610,71 @@ new file mode 100644
 +            Fragment::Box(Arc::new(fragment))
 +        })
 +        .collect()
++}
++
++fn is_out_of_flow(fragment: &Fragment) -> bool {
++    match fragment {
++        Fragment::Box(box_fragment) => box_fragment
++            .style()
++            .get_box()
++            .position
++            .is_absolutely_positioned(),
++        Fragment::LayoutRoot(_) => true,
++        _ => false,
++    }
++}
++
++/// In a piece of `box_fragment`, the placeholders of its absolutely positioned children are
++/// replaced by one for each such child (whole or a piece of it) in the piece.
++fn repoint_placeholders(box_fragment: &BoxFragment, children: &mut Vec<Fragment>) {
++    let out_of_flow: std::collections::HashSet<usize> = box_fragment
++        .children
++        .iter()
++        .filter(|child| is_out_of_flow(child))
++        .filter_map(key)
++        .collect();
++    if out_of_flow.is_empty() {
++        return;
++    }
++    let mut static_rect = None;
++    for child in &box_fragment.children {
++        if let Fragment::AbsoluteOrFixedPositionedPlaceholder(shared) = child {
++            let shared = shared.borrow();
++            if shared
++                .fragment
++                .as_ref()
++                .and_then(key)
++                .is_some_and(|key| out_of_flow.contains(&key))
++            {
++                static_rect = Some(shared.original_static_position_rect.clone());
++            }
++        }
++    }
++    let Some(static_rect) = static_rect else {
++        return;
++    };
++    children.retain(|child| match child {
++        Fragment::AbsoluteOrFixedPositionedPlaceholder(shared) => !shared
++            .borrow()
++            .fragment
++            .as_ref()
++            .and_then(key)
++            .is_some_and(|key| out_of_flow.contains(&key)),
++        _ => true,
++    });
++    let pieces: Vec<Fragment> = children
++        .iter()
++        .filter(|child| is_out_of_flow(child))
++        .cloned()
++        .collect();
++    for piece in pieces {
++        children.push(Fragment::AbsoluteOrFixedPositionedPlaceholder(
++            crate::ArcRefCell::new(crate::fragment_tree::HoistedSharedFragment {
++                fragment: Some(piece),
++                original_static_position_rect: static_rect.clone(),
++            }),
++        ));
++    }
 +}
 diff --git a/components/layout/formatting_contexts.rs b/components/layout/formatting_contexts.rs
 index 448cb5ee9..b20183c92 100644
