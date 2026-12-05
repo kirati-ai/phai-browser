@@ -429,6 +429,8 @@ pub struct Page {
     size: (u32, u32),
     /// The last frame Servo drew of the shown tab.
     pub picture: Option<Picture>,
+    /// How many frames have been read back into `picture` (a test waits for a new one).
+    pub frames: u64,
     /// Where the main button last went down on the page.
     last_down: Cell<Option<(i32, i32)>>,
     /// The screen's scale (1.5 at 150 %): pages drawn at the screen's own resolution.
@@ -516,7 +518,7 @@ impl Page {
         let servo = ServoBuilder::default().opts(opts).preferences(prefs).event_loop_waker(Box::new(Waker)).build();
         // a little under the screen's frame, so a frame due is never held a whole one
         let frame_time = std::time::Duration::from_secs_f64(0.9 / phai_app::refresh_rate().max(1) as f64);
-        let mut p = Page { servo, rc, gpu, capture: false, shown_at: Cell::new(None), frame_time, tabs: Vec::new(), shown: 0, size: (width, height), picture: None, last_down: Cell::new(None), scale: 1.0, contents: None };
+        let mut p = Page { servo, rc, gpu, capture: false, shown_at: Cell::new(None), frame_time, tabs: Vec::new(), shown: 0, size: (width, height), picture: None, frames: 0, last_down: Cell::new(None), scale: 1.0, contents: None };
         // sign-ins watched for, to offer to keep (not in a private window, which keeps nothing)
         if !private {
             let ucm = Rc::new(servo::UserContentManager::new(&p.servo));
@@ -664,6 +666,7 @@ impl Page {
             let rect = euclid::Box2D::from_size(euclid::Size2D::new(w as i32, h as i32));
             if let Some(img) = self.rc.read_to_image(rect) {
                 self.picture = Some(Picture { width: img.width(), height: img.height(), rgba: img.into_raw() });
+                self.frames += 1;
                 news = true;
             }
             TIMES.note(t1 - t0, t1.elapsed());

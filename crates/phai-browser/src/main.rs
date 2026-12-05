@@ -13,6 +13,7 @@
 mod browser;
 mod browser_ui;
 mod conformance;
+mod wpt;
 mod download;
 mod gpu;
 mod kinds;
@@ -114,6 +115,18 @@ fn main() {
                 frames as f64 / 2.0,
                 if windows == 0 { 0.0 } else { window_us as f64 / windows as f64 / 1000.0 }
             );
+        }
+        // `--wpt ROOT OUT.jsonl FILTER [PROCESSES]`: the Web Platform Tests run in the browser
+        Some("--wpt") if args.len() >= 4 => {
+            let n = args.get(4).and_then(|n| n.parse().ok()).unwrap_or(3);
+            if let Err(e) = wpt::run(std::path::Path::new(&args[1]), std::path::Path::new(&args[2]), &args[3], n) {
+                fail(&e);
+            }
+        }
+        Some("--wpt-part") if args.len() >= 6 => {
+            if let Err(e) = wpt::part(std::path::Path::new(&args[1]), std::path::Path::new(&args[2]), &args[3], args[4].parse().unwrap_or(0), args[5].parse().unwrap_or(1)) {
+                fail(&e);
+            }
         }
         Some("--test262-part") if args.len() >= 5 => {
             if let Err(e) = conformance::test262_part(std::path::Path::new(&args[1]), std::path::Path::new(&args[2]), &args[3], args[4].parse().unwrap_or(0)) {
