@@ -14,7 +14,7 @@ diff --git a/components/layout/flow/multicol.rs b/components/layout/flow/multico
 new file mode 100644
 --- /dev/null
 +++ b/components/layout/flow/multicol.rs
-@@ -0,0 +1,661 @@
+@@ -0,0 +1,739 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -32,7 +32,13 @@ new file mode 100644
 +//! Not yet: `column-span`, writing modes other than horizontal ones, fragmentation of flex,
 +//! grid and table boxes (they move to the next column whole), out-of-flow boxes inside.
 +
++use std::cell::RefCell;
 +use std::collections::HashMap;
++
++thread_local! {
++    /// The overflow extents of the layout being cut into columns (`extent`).
++    static EXTENTS: RefCell<HashMap<usize, Au>> = RefCell::new(HashMap::new());
++}
 +
 +use app_units::Au;
 +use std::sync::Arc;
@@ -356,6 +362,13 @@ new file mode 100644
 +    for fragment in &fragments {
 +        remember(fragment, &mut original);
 +    }
++    // how far each box's visible overflow reaches, in its parent's coordinates: content that
++    // overflows a box is fragmented with it (https://drafts.csswg.org/css-break-3/#overflow)
++    let mut extents = HashMap::new();
++    for fragment in &fragments {
++        extent(fragment, &original, &mut extents);
++    }
++    EXTENTS.with(|cell| *cell.borrow_mut() = extents);
 +    let rtl = !writing_mode.is_bidi_ltr();
 +    let mut children = Vec::new();
 +    for (index, (start, end)) in column_ranges.iter().enumerate() {
@@ -475,8 +488,14 @@ new file mode 100644
 +        },
 +        _ => false,
 +    };
-+    let crosses = top < start && bottom > start;
-+    let reaches_past = bottom > end && !last;
++    // a box whose overflow goes past the break is cut too, so that the overflow continues in
++    // the next column
++    let reach = key(fragment)
++        .and_then(|key| EXTENTS.with(|cell| cell.borrow().get(&key).copied()))
++        .unwrap_or(bottom)
++        .max(bottom);
++    let crosses = top < start && reach > start;
++    let reaches_past = reach > end && !last;
 +    if !breakable_box || (!crosses && !reaches_past) {
 +        if begins_here || (crosses && !breakable_box && false) {
 +            return Some(fragment.clone());
@@ -491,7 +510,8 @@ new file mode 100644
 +        return None;
 +    };
 +    let cut_top = crosses;
-+    let cut_bottom = reaches_past;
++    // the box's own border box goes past the break (not only its overflow)
++    let cut_bottom = bottom > end && !last;
 +    let content_origin = rect.origin.y;
 +    let mut children = Vec::new();
 +    for child in &box_fragment.children {
@@ -499,7 +519,7 @@ new file mode 100644
 +            child,
 +            start - content_origin,
 +            end - content_origin,
-+            last && !cut_bottom,
++            last,
 +            original,
 +        ) {
 +            children.push(piece);
@@ -528,6 +548,9 @@ new file mode 100644
 +    } else {
 +        rect.max_y()
 +    };
++    // a piece only of overflow: the box itself ended in an earlier column
++    let only_overflow = bottom <= start;
++    let piece_bottom = if only_overflow { piece_top } else { piece_bottom.min(rect.max_y().max(piece_top)) };
 +    // the children keep their place relative to the content: shifted by how far the piece's
 +    // content box begins below the box's
 +    // absolutely positioned children are painted through their placeholders: a cut box's
@@ -543,7 +566,16 @@ new file mode 100644
 +        PhysicalPoint::new(rect.origin.x, piece_top),
 +        PhysicalSize::new(rect.size.width, (piece_bottom - piece_top).max(Au::zero())),
 +    );
-+    let piece = box_fragment.fragment_piece(children, piece_rect, cut_top, cut_bottom);
++    let mut piece = box_fragment.fragment_piece(
++        children,
++        piece_rect,
++        cut_top,
++        cut_bottom || only_overflow,
++    );
++    if only_overflow {
++        // no border, padding or background of its own here: only the overflowing contents
++        piece.set_does_not_paint_background_and_border();
++    }
 +    Some(Fragment::Box(Arc::new(piece)))
 +}
 +
@@ -676,6 +708,52 @@ new file mode 100644
 +        ));
 +    }
 +}
++
++/// The lowest point a fragment's visible content reaches, in its parent's coordinates; kept for
++/// boxes by `key`.
++fn extent(
++    fragment: &Fragment,
++    original: &HashMap<usize, PhysicalRect<Au>>,
++    extents: &mut HashMap<usize, Au>,
++) -> Au {
++    let rect = rect_of(fragment, original);
++    match fragment {
++        Fragment::Box(box_fragment) | Fragment::Float(box_fragment) => {
++            let sides = box_fragment.box_sides();
++            let bottom = rect.max_y() + sides.padding.bottom + sides.border.bottom;
++            let style = box_fragment.style();
++            let clips = style.effective_overflow(box_fragment.base.flags).x !=
++                style::values::computed::Overflow::Visible ||
++                style.effective_overflow(box_fragment.base.flags).y !=
++                    style::values::computed::Overflow::Visible;
++            drop(style);
++            let mut reach = bottom;
++            for child in &box_fragment.children {
++                let child_reach = rect.origin.y + extent(child, original, extents);
++                if !clips {
++                    reach = reach.max(child_reach);
++                }
++            }
++            if let Some(key) = key(fragment) {
++                extents.insert(key, reach);
++            }
++            reach
++        },
++        Fragment::Positioning(positioning) => {
++            let mut reach = rect.max_y();
++            for child in &positioning.children {
++                reach = reach.max(rect.origin.y + extent(child, original, extents));
++            }
++            reach
++        },
++        Fragment::LayoutRoot(root) => extent(
++            &Fragment::Box(root.inner_box_fragment().clone()),
++            original,
++            extents,
++        ),
++        _ => rect.max_y(),
++    }
++}
 diff --git a/components/layout/formatting_contexts.rs b/components/layout/formatting_contexts.rs
 index 448cb5ee9..b20183c92 100644
 --- a/components/layout/formatting_contexts.rs
@@ -720,10 +798,10 @@ index 893bb2a44..e9bf90e6f 100644
      pub(crate) fn rect(&self) -> PhysicalRect<Au> {
          self.rect.get()
 diff --git a/components/layout/fragment_tree/box_fragment.rs b/components/layout/fragment_tree/box_fragment.rs
-index db86d5dc2..77f614246 100644
+index db86d5dc2..a44edbb3f 100644
 --- a/components/layout/fragment_tree/box_fragment.rs
 +++ b/components/layout/fragment_tree/box_fragment.rs
-@@ -268,6 +268,51 @@ impl BoxFragment {
+@@ -268,6 +268,57 @@ impl BoxFragment {
          }
      }
  
@@ -765,6 +843,12 @@ index db86d5dc2..77f614246 100644
 +            block_level_layout_info: self.block_level_layout_info.clone(),
 +            spatial_tree_node: Default::default(),
 +        }
++    }
++
++    /// A piece that holds only overflowing contents: no background, border or padding.
++    pub(crate) fn set_does_not_paint_background_and_border(&mut self) {
++        self.background_mode = BackgroundMode::None;
++        self.sides = PhysicalBoxSides::zero();
 +    }
 +
 +    /// The border, padding and margin of this box.

@@ -125,6 +125,8 @@ Each fix is re-measured on its modules (the same runner, the same rules) against
 | | | css-lists | 59.1 % | 81.5 % |
 | | | css-counter-styles | 8.4 % | 89.2 % |
 | | | css-pseudo | 42.4 % | 45.1 % |
+| 2026-12-06 (night) | Multi-column layout and column fragmentation (patches/servo/0010, stylo/0004) | css-break | 14.4 % | 33.8 % |
+| | | css-multicol | 27.0 % | 45.0 % |
 | 2026-12-06 | Inline SVG drawn with the page's CSS (patches/servo/0009) | css-transforms | 59.4 % | 68.9 % |
 | | | css-masking | 34.7 % | 36.3 % |
 | | | css-backgrounds | 60.5 % | 61.1 % |

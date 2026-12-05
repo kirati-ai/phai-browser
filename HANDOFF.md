@@ -667,3 +667,40 @@ phai-browser --wpt-chrome servo\tests\wpt\tests servo-deps\wpt-results\phai-css.
 - All 9 Servo and 3 Stylo patches checked to apply in order to clean sources and to give the
   working copy.
 - Not pushed.
+
+## 2026-12-06, night: css-break: columns and fragmentation (the owner: "ไป css-break", then "ทำให้จบ ในคืนนี้เลย ... ไม่ต้องถาม")
+
+- **Servo had no multi-column layout at all** (`columns` only made a block formatting context),
+  and css-break's tests use columns as their fragmentainer. Now (patches/servo/0010,
+  servo/components/layout/flow/multicol.rs; patches/stylo/0004):
+  - the used column count and width (css-multicol-1's pseudo-algorithm);
+  - the contents laid out once as a single column of that width, then the column breaks chosen:
+    never inside a line, a border or padding, an unbreakable box (replaced, table, scroll
+    container, `contain: size`, `break-inside: avoid`), forced by `break-before`/`break-after:
+    column` (and page values);
+  - the column height: the given one for `column-fill: auto`, else balanced (the lowest height at
+    which everything fits in the columns without a column overflowing; with more forced breaks
+    than columns, the tallest stretch between them);
+  - boxes that cross a break (block, flex and grid boxes, and boxes whose overflow crosses it) are
+    cut into pieces (`BoxFragment::fragment_piece`), `box-decoration-break: slice` and `clone`;
+    absolutely positioned boxes inside are cut too and painted through new placeholders;
+  - column rules (`column-rule`).
+  - Stylo: `break-*`, `page-break-*`, `column-fill`, `column-rule` for Servo, and the `column`,
+    `avoid-column`, `avoid-page`, `recto`, `verso` values (Stylo had only Gecko's page values).
+  - This is the "slicing" technique (lay out once, cut, move): what early WebKit did for
+    columns. It cannot make layout react to a break (an item that grows because its content was
+    pushed down, margins truncated at a break, percentages of a fragmentainer).
+- Measured: css-break 14.4 % to **33.8 %** (278 better), css-multicol 27.0 % to **45.0 %**
+  (133 better); css-position unchanged. 30 + 27 worse, mostly tests that passed by accident with
+  one column, and `column-span: all` (not done: such a container keeps a single column).
+- Real sites (Pantip, Phai ERP, Thai Wikipedia) still open and draw right (pictures checked).
+- css-grid, as asked during the night: 47.4 % of all, **71.6 %** without grid-lanes (masonry, a
+  tentative spec Chrome fails too); Chrome passes 420 that we fail: alignment ~190, subgrid 75,
+  layout-algorithm 36, abspos 36. Not started tonight.
+- Still open in css-break (Chrome passes): out-of-flow in columns whose containing block is the
+  multicol itself or outside it (~84), flexbox fragmentation where items must grow or move (~150),
+  grid item fragmentation (25), widows/orphans (16: Stylo has no such properties), transforms
+  (17), floats (14), tables (rows repeated, borders).
+- While building, phai-os's `phai-input` did not build on Windows for a while (an unfinished
+  `touchpad.rs` of the phai-os session); it built again later. Not touched.
+- Not pushed.
