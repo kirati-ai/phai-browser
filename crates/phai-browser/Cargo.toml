@@ -32,6 +32,10 @@ bytes = "1"
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 webpki-roots = "1"
 tokio = { version = "1", features = ["rt"] }
+# Chrome driven over its DevTools protocol, to compare the tests (chrome.rs): the versions in Servo's lock
+tungstenite = "0.30"
+base64 = "0.22"
+png = "0.18"
 
 [dev-dependencies]
 # the icon (examples/make_icon.rs) and the Windows installer (examples/make_installer.rs)
