@@ -12,6 +12,7 @@
 
 mod browser;
 mod browser_ui;
+mod conformance;
 mod download;
 mod gpu;
 mod kinds;
@@ -113,6 +114,17 @@ fn main() {
                 frames as f64 / 2.0,
                 if windows == 0 { 0.0 } else { window_us as f64 / windows as f64 / 1000.0 }
             );
+        }
+        Some("--test262-part") if args.len() >= 5 => {
+            if let Err(e) = conformance::test262_part(std::path::Path::new(&args[1]), std::path::Path::new(&args[2]), &args[3], args[4].parse().unwrap_or(0)) {
+                fail(&e);
+            }
+        }
+        // `--test262 SUITE OUT.jsonl [FILTER]`: ECMAScript's test suite run in the browser
+        Some("--test262") if args.len() >= 3 => {
+            if let Err(e) = conformance::test262(std::path::Path::new(&args[1]), std::path::Path::new(&args[2]), args.get(3).map(String::as_str).unwrap_or("")) {
+                fail(&e);
+            }
         }
         Some("--window") if args.len() >= 3 => {
             // PHAI_SCALE=1.5: drawn as on a screen at 150 % (a test of sharpness)

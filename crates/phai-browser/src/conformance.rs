@@ -1,0 +1,420 @@
+//! Conformance runs (the owner: Phai Browser must say which JavaScript and CSS it supports):
+//! Test262, ECMAScript's own test suite (servo-deps/test262, TC39's, BSD), run inside the
+//! browser as the suite says (its INTERPRETING.md): each test in a fresh realm (an iframe),
+//! twice unless its flags say once (non-strict and strict), its harness files first, `async`
+//! tests finished by `$DONE`, `negative` tests passing only when they throw the error named,
+//! module tests as module scripts. Results: one JSON line per run, and a summary by area.
+//!
+//!   phai-browser --test262 SUITE OUT.jsonl [PATH-FILTER]
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+/// A test file's metadata (its `/*--- ... ---*/` block, the parts a runner needs).
+#[derive(Default, Debug)]
+struct Meta {
+    includes: Vec<String>,
+    flags: Vec<String>,
+    negative: Option<(String, String)>,
+}
+
+/// A YAML list written `[a, b]` or as `- a` lines under the key.
+fn list(block: &str, key: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut lines = block.lines().peekable();
+    while let Some(line) = lines.next() {
+        let Some(rest) = line.trim_start().strip_prefix(&format!("{key}:")) else { continue };
+        let rest = rest.trim();
+        if let Some(inner) = rest.strip_prefix('[').and_then(|r| r.split(']').next()) {
+            out.extend(inner.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()));
+        } else {
+            while let Some(next) = lines.peek() {
+                match next.trim_start().strip_prefix("- ") {
+                    Some(item) => {
+                        out.push(item.trim().to_string());
+                        lines.next();
+                    }
+                    None => break,
+                }
+            }
+        }
+        break;
+    }
+    out
+}
+
+fn meta(source: &str) -> Meta {
+    let Some(start) = source.find("/*---") else { return Meta::default() };
+    let Some(len) = source[start..].find("---*/") else { return Meta::default() };
+    let block = &source[start + 5..start + len];
+    let mut m = Meta { includes: list(block, "includes"), flags: list(block, "flags"), negative: None };
+    if let Some(at) = block.find("negative:") {
+        let after = &block[at..];
+        let field = |k: &str| after.lines().find_map(|l| l.trim().strip_prefix(&format!("{k}:")).map(|v| v.trim().to_string()));
+        if let (Some(phase), Some(kind)) = (field("phase"), field("type")) {
+            m.negative = Some((phase, kind));
+        }
+    }
+    m
+}
+
+/// One run of one test: the file, strict or not.
+struct Run {
+    path: String,
+    strict: bool,
+    module: bool,
+    raw: bool,
+    asynchronous: bool,
+    includes: Vec<String>,
+    negative: Option<String>,
+    source: String,
+    dir_url: String,
+}
+
+/// What the runner page does in the browser: each run in a new iframe, its scripts added
+/// through the DOM (so a test's text is never cut by a `</script>` inside it), errors caught by
+/// the iframe's own `error` event, results in `window.__results`.
+const RUNNER: &str = r#"
+window.addEventListener('error', function (e) { window.__err = (window.__err || '') + ' ' + e.message; });
+var RESULTS = [], AT = 0;
+function finish(i, ok, msg, f) {
+  if (RESULTS[i]) return;
+  RESULTS[i] = [ok ? 1 : 0, String(msg || '').slice(0, 300)];
+  try { f.remove(); } catch (e) {}
+  AT = i + 1;
+  setTimeout(function () { runOne(i + 1); }, 0);
+}
+function runOne(i) {
+  if (i >= RUNS.length) { window.__done = true; return; }
+  var r = RUNS[i];
+  var f = document.createElement('iframe');
+  document.body.appendChild(f);
+  var w = f.contentWindow, d = w.document;
+  var err = null, timer = null;
+  var done = function (ok, msg) { if (timer) clearTimeout(timer); finish(i, ok, msg, f); };
+  w.addEventListener('error', function (e) { if (err === null) err = e.error || new Error(e.message); e.preventDefault(); });
+  w.print = function (m) {
+    m = String(m);
+    if (m.indexOf('Test262:AsyncTestComplete') === 0) judge(null);
+    else if (m.indexOf('Test262:AsyncTestFailure') === 0) done(false, m);
+  };
+  function name(e) { try { return e && (e.constructor && e.constructor.name || e.name); } catch (x) { return '?'; } }
+  function judge(late) {
+    var e = err || late;
+    if (r.neg) {
+      if (e && name(e) === r.neg) done(true);
+      else done(false, e ? 'threw ' + name(e) + ' not ' + r.neg : 'expected ' + r.neg);
+    } else if (e) {
+      var m; try { m = name(e) + ': ' + e.message; } catch (x) { m = String(e); }
+      done(false, m);
+    } else done(true);
+  }
+  function add(code, type) {
+    var s = d.createElement('script');
+    if (type) s.type = type;
+    s.text = code;
+    (d.head || d.documentElement).appendChild(s);
+    return s;
+  }
+  try {
+    w.__prelude = PRELUDE;
+    if (!r.raw) {
+      add(PRELUDE);
+      for (var k = 0; k < r.inc.length; k++) add(H[r.inc[k]]);
+    }
+    if (r.module) {
+      var b = d.createElement('base'); b.href = r.dir; d.head.appendChild(b);
+      var s = add(r.src + '\n;globalThis.__moduleDone = 1;', 'module');
+      s.onerror = function () { if (err === null) err = new w.Error('module fetch or link failed'); };
+      var started = Date.now();
+      (function wait() {
+        if (RESULTS[i]) return;
+        if (w.__moduleDone || err) { if (r.async && !err) { timer = setTimeout(function () { done(false, 'timeout'); }, 10000); } else judge(null); return; }
+        if (Date.now() - started > 5000) { judge(err || (r.neg ? null : new Error('module never ran'))); return; }
+        setTimeout(wait, 5);
+      })();
+    } else {
+      add(r.strict ? '"use strict";\n' + r.src : r.src);
+      if (r.async && !err) timer = setTimeout(function () { done(false, 'timeout'); }, 10000);
+      else judge(null);
+    }
+  } catch (e) { judge(e); }
+}
+runOne(0);
+"#;
+
+/// `$262`, the host's part (INTERPRETING.md "Host-Defined Functions"), as far as a browser has it.
+const PRELUDE: &str = r#"
+var $262 = {
+  global: globalThis,
+  gc: function () { throw new Test262Error('gc() is not offered'); },
+  detachArrayBuffer: function (b) { structuredClone(b, { transfer: [b] }); },
+  evalScript: function (src) {
+    var e = null, h = function (ev) { e = ev.error; ev.preventDefault(); };
+    window.addEventListener('error', h);
+    var s = document.createElement('script'); s.text = src; document.documentElement.appendChild(s);
+    window.removeEventListener('error', h);
+    if (e) throw e;
+  },
+  createRealm: function () {
+    var f = document.createElement('iframe'); document.documentElement.appendChild(f);
+    var w = f.contentWindow; w.__prelude = window.__prelude; w.eval(window.__prelude); return w.$262;
+  },
+  IsHTMLDDA: document.all,
+  agent: {}
+};
+"#;
+
+fn js_string(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
+}
+
+/// Every test file under `dir` (not the `_FIXTURE` files tests import).
+fn tests_in(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    for p in entries {
+        if p.is_dir() {
+            tests_in(&p, out);
+        } else if p.extension().is_some_and(|e| e == "js") && !p.to_string_lossy().contains("_FIXTURE") {
+            out.push(p);
+        }
+    }
+}
+
+fn runs_for(suite: &Path, file: &Path) -> Vec<Run> {
+    let Ok(source) = std::fs::read_to_string(file) else { return vec![] };
+    let m = meta(&source);
+    let has = |f: &str| m.flags.iter().any(|x| x == f);
+    // the browser's main thread may not block (Atomics.wait): CanBlockIsTrue tests do not apply
+    if has("CanBlockIsTrue") {
+        return vec![];
+    }
+    let (module, raw, asynchronous) = (has("module"), has("raw"), has("async"));
+    let mut includes = Vec::new();
+    if !raw {
+        includes.extend(["assert.js".to_string(), "sta.js".to_string()]);
+        if asynchronous {
+            includes.push("doneprintHandle.js".to_string());
+        }
+        includes.extend(m.includes.iter().cloned());
+    }
+    let rel = file.strip_prefix(suite).unwrap_or(file).to_string_lossy().replace('\\', "/");
+    let dir_url = url::Url::from_directory_path(file.parent().unwrap_or(suite)).map(|u| u.to_string()).unwrap_or_default();
+    let modes: &[bool] = if module || raw || has("noStrict") {
+        &[false]
+    } else if has("onlyStrict") {
+        &[true]
+    } else {
+        &[false, true]
+    };
+    modes
+        .iter()
+        .map(|&strict| Run {
+            path: rel.clone(),
+            strict,
+            module,
+            raw,
+            asynchronous,
+            includes: includes.clone(),
+            negative: m.negative.as_ref().map(|n| n.1.clone()),
+            source: source.clone(),
+            dir_url: dir_url.clone(),
+        })
+        .collect()
+}
+
+/// The page that runs `runs`: the harness files they need, once each, and the runner.
+fn batch_page(suite: &Path, runs: &[Run]) -> String {
+    let mut needed: Vec<&str> = runs.iter().flat_map(|r| r.includes.iter().map(String::as_str)).collect();
+    needed.sort();
+    needed.dedup();
+    let harness: Vec<String> = needed
+        .iter()
+        .map(|n| format!("{}:{}", js_string(n), js_string(&std::fs::read_to_string(suite.join("harness").join(n)).unwrap_or_default())))
+        .collect();
+    let list: Vec<String> = runs
+        .iter()
+        .map(|r| {
+            format!(
+                "{{src:{},strict:{},module:{},raw:{},async:{},inc:{},neg:{},dir:{}}}",
+                js_string(&r.source),
+                r.strict,
+                r.module,
+                r.raw,
+                r.asynchronous,
+                serde_json::to_string(&r.includes).unwrap_or_default(),
+                r.negative.as_deref().map(js_string).unwrap_or_else(|| "null".into()),
+                js_string(&r.dir_url)
+            )
+        })
+        .collect();
+    format!(
+        "<!doctype html><meta charset=utf-8><title>test262</title><body><script>var H={{{}}};var PRELUDE={};window.__prelude=PRELUDE;var RUNS=[{}];{}</script>",
+        harness.join(","),
+        js_string(PRELUDE),
+        list.join(","),
+        RUNNER
+    )
+}
+
+fn all_runs(suite: &Path, filter: &str) -> Vec<Run> {
+    let mut files = Vec::new();
+    tests_in(&suite.join("test"), &mut files);
+    let files: Vec<PathBuf> = files.into_iter().filter(|f| f.to_string_lossy().replace('\\', "/").contains(filter)).collect();
+    files.iter().flat_map(|f| runs_for(suite, f)).collect()
+}
+
+/// Runs Test262 from `suite` (its root), the files whose path holds `filter`, writing a line
+/// per run to `out`, then prints a summary by area. Each part runs in a process of its own
+/// (this program, `--test262-part`): a test that never ends stops only its part, and the next
+/// part goes on after it (Servo starts once a process).
+pub fn test262(suite: &Path, out: &Path, filter: &str) -> Result<(), String> {
+    let total = all_runs(suite, filter).len();
+    eprintln!("test262: {total} runs");
+    let _ = std::fs::write(out, "");
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut start = 0usize;
+    while start < total {
+        let status = std::process::Command::new(&exe)
+            .args(["--test262-part", &suite.to_string_lossy(), &out.to_string_lossy(), filter, &start.to_string()])
+            .status()
+            .map_err(|e| e.to_string())?;
+        let done = std::fs::read_to_string(out).map(|t| t.lines().count()).unwrap_or(0);
+        if status.success() || done >= total {
+            break;
+        }
+        if done <= start {
+            return Err(format!("no progress at run {start}"));
+        }
+        start = done;
+    }
+    summary(out)
+}
+
+/// The summary by area (test/<area>/<part>) from the lines written.
+pub fn summary(out: &Path) -> Result<(), String> {
+    let text = std::fs::read_to_string(out).map_err(|e| e.to_string())?;
+    let mut by: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
+    for line in text.lines() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        let path = v["path"].as_str().unwrap_or("");
+        let ok = v["pass"].as_bool().unwrap_or(false);
+        let key: String = path.split('/').skip(1).take(2).collect::<Vec<_>>().join("/");
+        let top = path.split('/').nth(1).unwrap_or("").to_string();
+        for k in [key, top, "all".to_string()] {
+            let e = by.entry(k).or_default();
+            e.0 += 1;
+            e.1 += ok as usize;
+        }
+    }
+    for (k, (n, p)) in &by {
+        println!("{:6.1} %  {:6}/{:<6}  {k}", 100.0 * *p as f64 / *n as f64, p, n);
+    }
+    Ok(())
+}
+
+/// One part: the runs from `start` on, appended to `out`; a run stuck past 20 s is written as a
+/// timeout and the process ends (exit code 3) so the next part starts after it.
+pub fn test262_part(suite: &Path, out: &Path, filter: &str, start: usize) -> Result<(), String> {
+    let runs = all_runs(suite, filter);
+    eprintln!("test262: runs {start} to {}", runs.len());
+    let work = std::env::temp_dir().join("phai-test262");
+    let _ = std::fs::create_dir_all(&work);
+    let mut page: Option<crate::page::Page> = None;
+    let mut lines = std::fs::OpenOptions::new().append(true).create(true).open(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let mut results: Vec<(bool, String)> = Vec::with_capacity(runs.len());
+    let started = Instant::now();
+    const BATCH: usize = 400;
+    let mut at = start;
+    while at < runs.len() {
+        let end = (at + BATCH).min(runs.len());
+        // each batch its own file (a new address, so it is loaded and not kept)
+        let file = work.join(format!("batch-{at}.html"));
+        std::fs::write(&file, batch_page(suite, &runs[at..end])).map_err(|e| e.to_string())?;
+        let page_url = url::Url::from_file_path(&file).map_err(|_| "a temporary page")?;
+        match &page {
+            Some(p) => p.load(page_url.clone()),
+            None => page = Some(crate::page::Page::open_as(page_url.clone(), 800, 600, true)?),
+        }
+        let page = page.as_mut().expect("just opened");
+        // the page reports where it is; one stuck past 20 s is a timeout, and the batch goes on
+        // from the next run in a new page
+        let state: Rc<RefCell<Option<String>>> = Default::default();
+        let (mut progress, mut moved) = (0usize, Instant::now());
+        let got = loop {
+            page.tick();
+            std::thread::sleep(Duration::from_millis(5));
+            if let Some(s) = state.borrow_mut().take() {
+                let (done, n, json) = {
+                    let mut parts = s.splitn(3, '|');
+                    (parts.next() == Some("1"), parts.next().and_then(|n| n.parse::<usize>().ok()).unwrap_or(0), parts.next().unwrap_or("").to_string())
+                };
+                if std::env::var_os("PHAI_T262_DEBUG").is_some() {
+                    eprintln!("test262: page says done={done} at={n} {}", &json[..json.len().min(300)]);
+                }
+                if n != progress {
+                    progress = n;
+                    moved = Instant::now();
+                }
+                if done {
+                    break Some(json);
+                }
+                if moved.elapsed() > Duration::from_secs(20) {
+                    break None;
+                }
+            }
+            if state.borrow().is_none() {
+                let st = state.clone();
+                let ask = if std::env::var_os("PHAI_T262_DEBUG").is_some() {
+                    "(window.__done ? '1' : '0') + '|' + (window.AT || 0) + '|' + location.href + ' ' + typeof RUNS + ' ' + (window.__err || '')"
+                } else {
+                    "(window.__done ? '1' : '0') + '|' + (window.AT || 0) + '|' + (window.__done ? JSON.stringify(window.RESULTS) : '')"
+                };
+                page.eval(ask, move |s| {
+                    *st.borrow_mut() = Some(s);
+                });
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        };
+        match got {
+            Some(json) => {
+                let v: Vec<(u8, String)> = serde_json::from_str(&json).unwrap_or_default();
+                for (i, run) in runs[at..end].iter().enumerate() {
+                    let (ok, msg) = v.get(i).map(|(o, m)| (*o == 1, m.clone())).unwrap_or((false, "no result".into()));
+                    results.push((ok, msg));
+                    let _ = std::io::Write::write_all(&mut lines, format!("{}\n", serde_json::json!({"path": run.path, "strict": run.strict, "pass": ok, "message": results.last().map(|r| r.1.clone())})).as_bytes());
+                }
+                at = end;
+            }
+            None => {
+                // the runs before the stuck one finished; read them, then the stuck one timed out
+                let st: Rc<RefCell<Option<String>>> = Default::default();
+                let s2 = st.clone();
+                page.eval("JSON.stringify(window.RESULTS || [])", move |s| *s2.borrow_mut() = Some(s));
+                let wait = Instant::now();
+                while st.borrow().is_none() && wait.elapsed() < Duration::from_secs(5) {
+                    page.tick();
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let v: Vec<Option<(u8, String)>> = st.borrow().as_deref().and_then(|j| serde_json::from_str(j).ok()).unwrap_or_default();
+                for (i, run) in runs[at..at + progress].iter().enumerate() {
+                    let (ok, msg) = v.get(i).cloned().flatten().map(|(o, m)| (o == 1, m)).unwrap_or((false, "no result".into()));
+                    results.push((ok, msg.clone()));
+                    let _ = std::io::Write::write_all(&mut lines, format!("{}\n", serde_json::json!({"path": run.path, "strict": run.strict, "pass": ok, "message": msg})).as_bytes());
+                }
+                let stuck = &runs[at + progress];
+                results.push((false, "timeout (20 s)".into()));
+                let _ = std::io::Write::write_all(&mut lines, format!("{}\n", serde_json::json!({"path": stuck.path, "strict": stuck.strict, "pass": false, "message": "timeout (20 s)"})).as_bytes());
+                // the page is stuck in a loop: this process ends, the next part goes on after it
+                std::process::exit(3);
+            }
+        }
+        let passed = results.iter().filter(|r| r.0).count();
+        eprintln!("test262: {}/{} runs, {} passed ({:.1} %), {:.0} s", results.len(), runs.len(), passed, 100.0 * passed as f64 / results.len().max(1) as f64, started.elapsed().as_secs_f64());
+    }
+    Ok(())
+}
