@@ -419,3 +419,11 @@ busy with other programs, so numbers move by about ten:
   is not the same length each run (it loads parts later), so runs scroll different parts.
 - What is left on monrak.net: its script moves cards every frame (display list rebuilt and sent:
   about 7 + 2 ms), and Servo rebuilding the display list for a transform alone.
+
+## 2026-12-05: soft text on monrak.net's cards (the owner: "ข้อความใน card เบลอ")
+
+Found by drawing one card five ways at 200 % (normal, perspective(), a fractional translate,
+will-change, backdrop-filter): only `transform: perspective(900px) rotateX(0deg)` was soft.
+Servo gave it to WebRender as 3D, which draws such content into a picture scaled onto the screen.
+patches/servo/0004: a transform that does not tilt the plane goes as 2D (transform-style flat);
+tried: the same card sharp, a card tilted 35 degrees still tilted.
