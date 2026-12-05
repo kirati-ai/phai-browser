@@ -53,6 +53,9 @@ impl Chrome {
     pub fn open(profile: &Path) -> Result<Chrome, String> {
         let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_err(|e| e.to_string())?.port();
         let _ = std::fs::create_dir_all(profile);
+        // a relative path is not Chrome's to resolve: given one, it opened the owner's own Chrome
+        // ("Opening in existing browser session") and nothing ran
+        let profile = &std::path::absolute(profile).map_err(|e| e.to_string())?;
         let process = std::process::Command::new(chrome_exe())
             .args([
                 "--headless=new",
