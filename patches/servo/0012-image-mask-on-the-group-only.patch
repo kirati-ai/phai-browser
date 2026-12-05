@@ -1,0 +1,63 @@
+diff --git a/components/layout/display_list/mod.rs b/components/layout/display_list/mod.rs
+index 8f284b5bc..b16e1d41b 100644
+--- a/components/layout/display_list/mod.rs
++++ b/components/layout/display_list/mod.rs
+@@ -616,7 +616,11 @@ impl DisplayListBuilder<'_> {
+         // should be used for primitives, but `None` is used for stacking contexts and
+         // clip chains. We convert to the `Option<ClipChainId>` representation here. Just
+         // passing Some(ClipChainId::INVALID) causes a panic.
+-        let clip_chain_id = match stacking_context.clip_id {
++        // the element's image mask, if any, masks this stacking context as a group
++        let clip_chain_id = match stacking_context
++            .image_mask_clip_id
++            .unwrap_or(stacking_context.clip_id)
++        {
+             ClipId::INVALID => None,
+             clip_id => Some(self.clip_chain_id(clip_id)),
+         };
+diff --git a/components/layout/display_list/stacking_context.rs b/components/layout/display_list/stacking_context.rs
+index 250f11755..63e327304 100644
+--- a/components/layout/display_list/stacking_context.rs
++++ b/components/layout/display_list/stacking_context.rs
+@@ -489,6 +489,11 @@ pub struct StackingContext {
+     /// The clip id of this [`StackingContext`] if it has one.
+     pub(crate) clip_id: ClipId,
+ 
++    /// The element's image mask (`mask-image: url()`, clip.rs): WebRender masks the stacking
++    /// context as a group with it, while what is painted inside keeps `clip_id` (WebRender
++    /// cannot put an image mask on single rectangles).
++    pub(crate) image_mask_clip_id: Option<ClipId>,
++
+     /// The z-index of this [`StackingContext`]. Note that `auto` is represented as 0.
+     pub(crate) z_index: i32,
+ 
+@@ -520,6 +525,7 @@ impl StackingContext {
+             containing_block_origin: Default::default(),
+             scroll_tree_node_id,
+             clip_id: ClipId::INVALID,
++            image_mask_clip_id: None,
+             z_index: 0,
+             text_decorations: Default::default(),
+             container_timing_roots: None,
+@@ -549,6 +555,7 @@ impl StackingContext {
+             children: Default::default(),
+             scroll_tree_node_id: spatial_id,
+             clip_id,
++            image_mask_clip_id: None,
+             z_index,
+             text_decorations: parent_info.text_decorations.clone(),
+             container_timing_roots: parent_info.container_timing_roots.clone(),
+@@ -892,11 +899,12 @@ impl BoxFragment {
+             stacking_context_type,
+             containing_block.rect.origin,
+             containing_block.scroll_node_id,
+-            image_mask.unwrap_or(containing_block.clip_id),
++            containing_block.clip_id,
+             box_fragment,
+             reference_frame_info,
+             parent_info,
+         );
++        child_stacking_context.image_mask_clip_id = image_mask;
+         with_style.build_stacking_context_tree_for_children(
+             stacking_context_tree,
+             containing_block,

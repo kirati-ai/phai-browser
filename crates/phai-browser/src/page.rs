@@ -531,6 +531,16 @@ impl Page {
         // the page's CSS reaches what resvg draws (patches/servo/0009)
         stylo_static_prefs::set_pref!("layout.css.transform-box.enabled", true);
         stylo_static_prefs::set_pref!("layout.css.svg-properties.enabled", true);
+        // Vertical writing (writing-mode, text-orientation, text-combine-upright): Servo's
+        // preference above does not reach Stylo before the first stylesheets are read, so the
+        // property was never parsed; grid lays it out (patches/servo/0011).
+        // PHAI_WRITING_MODE_OFF=1 to compare without
+        if std::env::var_os("PHAI_WRITING_MODE_OFF").is_none() {
+            stylo_static_prefs::set_pref!("layout.css.writing-mode.enabled", true);
+            stylo_static_prefs::set_pref!("layout.css.writing-mode.sideways.enabled", true);
+            stylo_static_prefs::set_pref!("layout.css.writing-mode.text-orientation.enabled", true);
+            stylo_static_prefs::set_pref!("layout.css.text-combine-upright.enabled", true);
+        }
         let servo = ServoBuilder::default().opts(opts).preferences(prefs).event_loop_waker(Box::new(Waker)).build();
         // a little under the screen's frame, so a frame due is never held a whole one
         let frame_time = std::time::Duration::from_secs_f64(0.9 / phai_app::refresh_rate().max(1) as f64);

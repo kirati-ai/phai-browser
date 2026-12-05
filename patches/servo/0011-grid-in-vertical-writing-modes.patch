@@ -1,0 +1,1012 @@
+diff --git a/components/layout/stylesheets/servo.css b/components/layout/stylesheets/servo.css
+index a341bf278..a9a8be1df 100644
+--- a/components/layout/stylesheets/servo.css
++++ b/components/layout/stylesheets/servo.css
+@@ -574,18 +574,5 @@ slot {
+   background: rgba(176, 214, 255, 1.0);
+ }
+ 
+-/* Ensure the entire document uses the same writing mode, until we support orthogonal flows. */
+-:not(:root, html:root > body:first-of-type),
+-::before,
+-::after,
+-::backdrop,
+-::file-selector-button,
+-::marker,
+-::details-content,
+-::color-swatch,
+-::slider-fill,
+-::slider-thumb,
+-::slider-track,
+-::-moz-progress-bar {
+-  writing-mode: inherit !important;
+-}
++/* (Phai: the rule that kept the whole document in one writing mode is taken out, to try
++   orthogonal flows; see patches/servo/0011.) */
+diff --git a/components/layout/taffy/layout.rs b/components/layout/taffy/layout.rs
+index 1f734b1b2..b5b932062 100644
+--- a/components/layout/taffy/layout.rs
++++ b/components/layout/taffy/layout.rs
+@@ -4,7 +4,7 @@
+ 
+ use app_units::Au;
+ use atomic_refcell::{AtomicRef, AtomicRefCell};
+-use style::logical_geometry::LogicalAxis;
++use style::logical_geometry::{LogicalAxis, WritingMode};
+ use style::properties::ComputedValues;
+ use style::values::computed::CSSPixelLength;
+ use style::values::computed::length_percentage::CalcLengthPercentage;
+@@ -29,9 +29,7 @@ use crate::fragment_tree::{
+     BoxFragment, CollapsedBlockMargins, Fragment, FragmentAndLogicalRect, FragmentChildren,
+     FragmentFlags, PhysicalBoxSides, SpecificLayoutInfo,
+ };
+-use crate::geom::{
+-    LogicalRect, LogicalVec2, PhysicalPoint, PhysicalRect, PhysicalSides, PhysicalSize, PhysicalVec,
+-};
++use crate::geom::{LogicalRect, LogicalSides, LogicalVec2, PhysicalSides};
+ use crate::layout_box_base::IndependentFormattingContextLayoutResult;
+ use crate::positioned::{
+     AbsolutelyPositionedBox, PositioningContext, PositioningContextLength, StaticPositionRect,
+@@ -160,6 +158,36 @@ impl taffy::LayoutPartialTree for TaffyContainerContext<'_> {
+                 let containing_block = self.content_box_size_override;
+                 let style = independent_context.style();
+ 
++                // Taffy works in the container's logical frame: its width is the container's
++                // inline axis and its height the block axis (see `TaffyStyloStyle`). The sizes
++                // and the padding and border below are in that frame too, as they are resolved
++                // against the container. An item whose writing mode is orthogonal to the
++                // container's has its own inline axis along Taffy's height.
++                // <https://drafts.csswg.org/css-writing-modes/#orthogonal-flows>
++                let orthogonal = style.writing_mode.is_horizontal() !=
++                    containing_block.style.writing_mode.is_horizontal();
++                // From Taffy's width and height to the item's own inline and block axes, and back.
++                fn own<T>(size: taffy::Size<T>, orthogonal: bool) -> (T, T) {
++                    if orthogonal {
++                        (size.height, size.width)
++                    } else {
++                        (size.width, size.height)
++                    }
++                }
++                let to_taffy = |inline: f32, block: f32| {
++                    if orthogonal {
++                        taffy::Size {
++                            width: block,
++                            height: inline,
++                        }
++                    } else {
++                        taffy::Size {
++                            width: inline,
++                            height: block,
++                        }
++                    }
++                };
++
+                 let child_containing_block = IndefiniteContainingBlock {
+                     size: IndefiniteContainingBlockSize::new(
+                         inputs.parent_size.width.map(Au::from_f32_px), /* inline_size */
+@@ -176,42 +204,49 @@ impl taffy::LayoutPartialTree for TaffyContainerContext<'_> {
+                 } = independent_context
+                     .layout_style()
+                     .content_box_sizes_and_padding_border_margin(&child_containing_block);
++                // The item's sizes, padding and border in its own axes.
++                let (inline_sizes, block_sizes) = if orthogonal {
++                    (&content_box_sizes.block, &content_box_sizes.inline)
++                } else {
++                    (&content_box_sizes.inline, &content_box_sizes.block)
++                };
+                 let pb_sum = pbm.padding_border_sums.map(|v| v.to_f32_px());
+-                let content_box_known_dimensions = taffy::Size {
+-                    width: inputs
+-                        .known_dimensions
+-                        .width
+-                        .map(|width| width - pb_sum.inline),
+-                    height: inputs
+-                        .known_dimensions
+-                        .height
+-                        .map(|height| height - pb_sum.block),
++                let pb_sum = if orthogonal {
++                    LogicalVec2 {
++                        inline: pb_sum.block,
++                        block: pb_sum.inline,
++                    }
++                } else {
++                    pb_sum
+                 };
++                let (known_inline, known_block) = own(inputs.known_dimensions, orthogonal);
++                let content_box_known_inline = known_inline.map(|inline| inline - pb_sum.inline);
++                let content_box_known_block = known_block.map(|block| block - pb_sum.block);
++                let (_, known_block_is_definite) =
++                    own(inputs.known_dimensions_are_definite, orthogonal);
+                 let preferred_aspect_ratio =
+                     independent_context.preferred_aspect_ratio(&pbm.padding_border_sums);
+ 
+                 // TODO: pass min- and max- size
+-                let tentative_block_size = content_box_known_dimensions
+-                    .height
+-                    .filter(|_| inputs.known_dimensions_are_definite.height)
++                let tentative_block_size = content_box_known_block
++                    .filter(|_| known_block_is_definite)
+                     .map(Au::from_f32_px)
+                     .map_or_else(SizeConstraint::default, SizeConstraint::Definite);
+ 
+                 // Compute inline size
+-                let inline_size = content_box_known_dimensions.width.unwrap_or_else(|| {
++                let inline_size = content_box_known_inline.unwrap_or_else(|| {
+                     let constraint_space =
+                         ConstraintSpace::new(tentative_block_size, style, preferred_aspect_ratio);
+ 
+                     // TODO: pass min- and max- size
+                     let result = independent_context
+                         .inline_content_sizes(self.layout_context, &constraint_space);
+-                    let adjusted_available_space = inputs
+-                        .available_space
+-                        .width
+-                        .map_definite_value(|width| (width - pb_sum.inline).max(0.0));
++                    let (available_inline, _) = own(inputs.available_space, orthogonal);
++                    let adjusted_available_space = available_inline
++                        .map_definite_value(|inline| (inline - pb_sum.inline).max(0.0));
+ 
+                     let stretch_size = adjusted_available_space.into_option().map(Au::from_f32_px);
+-                    let (_, min_size, max_size) = content_box_sizes.inline.resolve_each(
++                    let (_, min_size, max_size) = inline_sizes.resolve_each(
+                         Size::FitContent,
+                         Au::zero,
+                         stretch_size,
+@@ -225,18 +260,18 @@ impl taffy::LayoutPartialTree for TaffyContainerContext<'_> {
+ 
+                 // Return early if only inline content sizes are requested
+                 if inputs.run_mode == RunMode::ComputeSize &&
+-                    inputs.axis == RequestedAxis::Horizontal
++                    (inputs.axis == RequestedAxis::Horizontal) != orthogonal
+                 {
+-                    return taffy::LayoutOutput::from_outer_size(taffy::Size {
+-                        width: inline_size + pb_sum.inline,
+-                        // If RequestedAxis is Horizontal then height will be ignored.
+-                        height: 0.0,
+-                    });
++                    // The size in the other axis is ignored.
++                    return taffy::LayoutOutput::from_outer_size(to_taffy(
++                        inline_size + pb_sum.inline,
++                        0.0,
++                    ));
+                 }
+ 
+-                let lazy_block_size = match content_box_known_dimensions.height {
++                let lazy_block_size = match content_box_known_block {
+                     None => LazySize::new(
+-                        &content_box_sizes.block,
++                        block_sizes,
+                         LogicalAxis::Block,
+                         Size::FitContent,
+                         Au::zero,
+@@ -251,11 +286,11 @@ impl taffy::LayoutPartialTree for TaffyContainerContext<'_> {
+                 };
+ 
+                 if inputs.run_mode == RunMode::ComputeSize {
+-                    if let Some(height) = inputs.known_dimensions.height {
+-                        return taffy::LayoutOutput::from_outer_size(taffy::Size {
+-                            width: inline_size + pb_sum.inline,
+-                            height,
+-                        });
++                    if let Some(block) = known_block {
++                        return taffy::LayoutOutput::from_outer_size(to_taffy(
++                            inline_size + pb_sum.inline,
++                            block,
++                        ));
+                     }
+ 
+                     // When the height is unknown we can use a cached block size under default
+@@ -274,10 +309,10 @@ impl taffy::LayoutPartialTree for TaffyContainerContext<'_> {
+                             &lazy_block_size,
+                         );
+                     let block_size = lazy_block_size.resolve(|| content_block_size).to_f32_px();
+-                    return taffy::LayoutOutput::from_outer_size(taffy::Size {
+-                        width: inline_size + pb_sum.inline,
+-                        height: block_size + pb_sum.block,
+-                    });
++                    return taffy::LayoutOutput::from_outer_size(to_taffy(
++                        inline_size + pb_sum.inline,
++                        block_size + pb_sum.block,
++                    ));
+                 }
+ 
+                 let content_box_size_override = ContainingBlock {
+@@ -306,12 +341,17 @@ impl taffy::LayoutPartialTree for TaffyContainerContext<'_> {
+                     .resolve(|| layout.content_block_size)
+                     .to_f32_px();
+ 
+-                let computed_size = taffy::Size {
+-                    width: inline_size + pb_sum.inline,
+-                    height: block_size + pb_sum.block,
+-                };
++                let computed_size = to_taffy(inline_size + pb_sum.inline, block_size + pb_sum.block);
+                 let size = inputs.known_dimensions.unwrap_or(computed_size);
+ 
++                // An orthogonal item has no baseline in the container's block axis.
++                // TODO: synthesize one.
++                if orthogonal {
++                    return taffy::LayoutOutput {
++                        size,
++                        ..taffy::LayoutOutput::DEFAULT
++                    };
++                }
+                 taffy::LayoutOutput {
+                     size,
+                     baselines: taffy::Baselines {
+@@ -359,7 +399,7 @@ impl taffy::LayoutGridContainer for TaffyContainerContext<'_> {
+         let child = (*self.source_child_nodes[id]).borrow();
+         let fragment_flags = child.with_base(|base| base.base_fragment_info.flags);
+         let stylo_style = AtomicRef::map(child, |c| &*c.style);
+-        TaffyStyloStyle::new(stylo_style, fragment_flags)
++        TaffyStyloStyle::in_frame(stylo_style, fragment_flags, self.style.writing_mode)
+     }
+ 
+     fn set_detailed_grid_info(
+@@ -480,23 +520,57 @@ impl TaffyContainer {
+         let container_style = &content_box_size_override.style;
+         let align_items = container_style.get_align_items();
+         let justify_items = container_style.get_justify_items();
+-        let pbm = self.layout_style().padding_border_margin(containing_block);
+ 
++        // Taffy lays the grid out in its own logical frame (see `TaffyStyloStyle`): width is the
++        // inline axis, height the block axis. Flex and grid containers give an orthogonal item
++        // its sizes in the item's own axes, but block layout does not know orthogonal flows yet
++        // and gives them in the parent's axes (which is also how it places the box): a grid
++        // whose writing mode is orthogonal to such a parent's has them swapped.
++        // <https://drafts.csswg.org/css-writing-modes/#orthogonal-flows>
++        let writing_mode = container_style.writing_mode;
++        let orthogonal = containing_block.style.writing_mode.is_horizontal() !=
++            writing_mode.is_horizontal() &&
++            !matches!(
++                containing_block.style.get_display().inside(),
++                DisplayInside::Flex | DisplayInside::Grid
++            );
++        let in_own_axes = |inline: Option<f32>, block: Option<f32>| {
++            if orthogonal {
++                taffy::Size {
++                    width: block,
++                    height: inline,
++                }
++            } else {
++                taffy::Size {
++                    width: inline,
++                    height: block,
++                }
++            }
++        };
++        let pbm = self
++            .layout_style()
++            .padding_border_margin_with_writing_mode_and_containing_block_inline_size(
++                writing_mode,
++                containing_block.inline_size(),
++            );
++
++        let content_box_size = in_own_axes(
++            Some(content_box_size_override.inline_size().to_f32_px()),
++            content_box_size_override.block_size().map(Au::to_f32_px),
++        );
+         let known_dimensions = taffy::Size {
+-            width: Some(
+-                (content_box_size_override.inline_size() + pbm.padding_border_sums.inline)
+-                    .to_f32_px(),
+-            ),
+-            height: content_box_size_override
+-                .block_size()
+-                .map(Au::to_f32_px)
++            width: content_box_size
++                .width
++                .maybe_add(pbm.padding_border_sums.inline.to_f32_px()),
++            height: content_box_size
++                .height
+                 .maybe_add(pbm.padding_border_sums.block.to_f32_px()),
+         };
+ 
+-        let taffy_containing_block = taffy::Size {
+-            width: Some(containing_block.inline_size().to_f32_px()),
+-            height: containing_block.block_size().map(Au::to_f32_px),
+-        };
++        let taffy_containing_block = in_own_axes(
++            Some(containing_block.inline_size().to_f32_px()),
++            containing_block.block_size().map(Au::to_f32_px),
++        );
+ 
+         let layout_input = taffy::LayoutInput {
+             run_mode: taffy::RunMode::PerformLayout,
+@@ -511,7 +585,9 @@ impl TaffyContainer {
+             known_dimensions,
+             parent_size: taffy_containing_block,
+             available_space: taffy::Size {
+-                width: AvailableSpace::from(taffy_containing_block.width),
++                width: AvailableSpace::from(
++                    known_dimensions.width.or(taffy_containing_block.width),
++                ),
+                 height: AvailableSpace::MaxContent,
+             },
+         };
+@@ -523,16 +599,14 @@ impl TaffyContainer {
+             _ => panic!("Servo is only configured to use Taffy for CSS Grid layout"),
+         };
+ 
+-        let writing_mode = containing_block.style.writing_mode;
+-        let physical_padding = pbm.padding.to_physical(writing_mode);
+-        let physical_border = pbm.border.to_physical(writing_mode);
+-        let content_box_offset = PhysicalVec::new(
+-            physical_padding.left + physical_border.left,
+-            physical_padding.top + physical_border.top,
+-        );
++        // Where the content box starts in Taffy's frame.
++        let content_box_offset = LogicalVec2 {
++            inline: pbm.padding.inline_start + pbm.border.inline_start,
++            block: pbm.padding.block_start + pbm.border.block_start,
++        };
+         let mut out_of_flow_candidates = output.oof_candidates.iter();
+         let container_content_size = LogicalVec2 {
+-            inline: content_box_size_override.inline_size(),
++            inline: Au::from_f32_px(output.size.width) - pbm.padding_border_sums.inline,
+             block: Au::from_f32_px(output.size.height) - pbm.padding_border_sums.block,
+         };
+ 
+@@ -544,53 +618,61 @@ impl TaffyContainer {
+             .map(|child| (**child).borrow_mut())
+             .enumerate()
+             .map(|(child_id, mut child)| {
+-                fn rect_to_physical_sides<T>(rect: taffy::Rect<T>) -> PhysicalSides<T> {
+-                    PhysicalSides::new(rect.top, rect.right, rect.bottom, rect.left)
+-                }
+-
+-                fn size_and_pos_to_physical_rect<T: Default>(
+-                    position: taffy::Point<T>,
+-                    size: taffy::Size<T>,
+-                ) -> PhysicalRect<T> {
+-                    PhysicalRect::new(
+-                        PhysicalPoint::new(position.x, position.y),
+-                        PhysicalSize::new(size.width, size.height),
+-                    )
++                // Taffy's left, right, top and bottom are inline-start, inline-end, block-start
++                // and block-end in the container's writing mode.
++                fn rect_to_physical_sides(
++                    rect: taffy::Rect<f32>,
++                    writing_mode: WritingMode,
++                ) -> PhysicalSides<Au> {
++                    LogicalSides {
++                        inline_start: Au::from_f32_px(rect.left),
++                        inline_end: Au::from_f32_px(rect.right),
++                        block_start: Au::from_f32_px(rect.top),
++                        block_end: Au::from_f32_px(rect.bottom),
++                    }
++                    .to_physical(writing_mode)
+                 }
+ 
+                 let layout = &child.taffy_layout;
+ 
+-                let padding = rect_to_physical_sides(layout.padding.map(Au::from_f32_px));
+-                let border = rect_to_physical_sides(layout.border.map(Au::from_f32_px));
+-                let margin = rect_to_physical_sides(layout.margin.map(Au::from_f32_px));
++                let padding = rect_to_physical_sides(layout.padding, writing_mode);
++                let border = rect_to_physical_sides(layout.border, writing_mode);
++                let margin = rect_to_physical_sides(layout.margin, writing_mode);
+ 
+-                // Compute content box size and position.
++                // Compute content box size and position, in the container's logical frame.
+                 //
+-                // For the x/y position we have to correct for the difference between the
++                // For the position we have to correct for the difference between the
+                 // content box and the border box for both the parent and the child.
+-                let content_rect = size_and_pos_to_physical_rect(
+-                    taffy::Point {
+-                        x: Au::from_f32_px(
++                let logical_content_rect = LogicalRect {
++                    start_corner: LogicalVec2 {
++                        inline: Au::from_f32_px(
+                             layout.location.x + layout.padding.left + layout.border.left,
+-                        ) - content_box_offset.x,
+-                        y: Au::from_f32_px(
++                        ) - content_box_offset.inline,
++                        block: Au::from_f32_px(
+                             layout.location.y + layout.padding.top + layout.border.top,
+-                        ) - content_box_offset.y,
++                        ) - content_box_offset.block,
+                     },
+-                    taffy::Size {
+-                        width: layout.size.width -
+-                            layout.padding.left -
+-                            layout.padding.right -
+-                            layout.border.left -
+-                            layout.border.right,
+-                        height: layout.size.height -
+-                            layout.padding.top -
+-                            layout.padding.bottom -
+-                            layout.border.top -
+-                            layout.border.bottom,
+-                    }
+-                    .map(Au::from_f32_px),
+-                );
++                    size: LogicalVec2 {
++                        inline: Au::from_f32_px(
++                            layout.size.width -
++                                layout.padding.left -
++                                layout.padding.right -
++                                layout.border.left -
++                                layout.border.right,
++                        ),
++                        block: Au::from_f32_px(
++                            layout.size.height -
++                                layout.padding.top -
++                                layout.padding.bottom -
++                                layout.border.top -
++                                layout.border.bottom,
++                        ),
++                    },
++                };
++                let content_size = logical_content_rect.size.to_physical_size(writing_mode);
++                // The item's baselines are in Taffy's block axis, from its border box.
++                let block_start_padding_and_border =
++                    Au::from_f32_px(layout.padding.top + layout.border.top);
+ 
+                 let child_specific_layout_info: Option<SpecificLayoutInfo> =
+                     std::mem::take(&mut container_ctx.child_specific_layout_infos[child_id]);
+@@ -605,7 +687,7 @@ impl TaffyContainer {
+                             fragment_info,
+                             independent_box.style().clone(),
+                             std::mem::take(&mut child.child_fragments),
+-                            content_rect.size,
++                            content_size,
+                             PhysicalBoxSides {
+                                 padding,
+                                 border,
+@@ -615,10 +697,10 @@ impl TaffyContainer {
+                         )
+                         .with_baselines(Baselines {
+                             first: child.taffy_baselines.first.map(|baseline| {
+-                                Au::from_f32_px(baseline) - padding.top - border.top
++                                Au::from_f32_px(baseline) - block_start_padding_and_border
+                             }),
+                             last: child.taffy_baselines.last.map(|baseline| {
+-                                Au::from_f32_px(baseline) - padding.top - border.top
++                                Au::from_f32_px(baseline) - block_start_padding_and_border
+                             }),
+                         });
+ 
+@@ -627,11 +709,6 @@ impl TaffyContainer {
+                             &mut box_fragment,
+                         );
+ 
+-                        let logical_content_rect = LogicalRect::from_physical(
+-                            content_rect,
+-                            container_style.writing_mode,
+-                            container_content_size,
+-                        );
+                         child
+                             .positioning_context
+                             .adjust_static_position_of_hoisted_fragments(
+@@ -665,25 +742,19 @@ impl TaffyContainer {
+                         let static_position_rect = candidate
+                             .map(|candidate| {
+                                 let taffy::Point { x, y } = candidate.static_position;
+-                                PhysicalRect::new(
+-                                    PhysicalPoint::new(
+-                                        Au::from_f32_px(x.area.start),
+-                                        Au::from_f32_px(y.area.start),
+-                                    ) - content_box_offset,
+-                                    PhysicalSize::new(
+-                                        Au::from_f32_px(x.area.end - x.area.start),
+-                                        Au::from_f32_px(y.area.end - y.area.start),
+-                                    ),
+-                                )
++                                LogicalRect {
++                                    start_corner: LogicalVec2 {
++                                        inline: Au::from_f32_px(x.area.start),
++                                        block: Au::from_f32_px(y.area.start),
++                                    } - content_box_offset,
++                                    size: LogicalVec2 {
++                                        inline: Au::from_f32_px(x.area.end - x.area.start),
++                                        block: Au::from_f32_px(y.area.end - y.area.start),
++                                    },
++                                }
+                             })
+                             .unwrap_or_default();
+ 
+-                        let static_position_rect = LogicalRect::from_physical(
+-                            static_position_rect,
+-                            container_style.writing_mode,
+-                            container_content_size,
+-                        );
+-
+                         let hoisted_box = AbsolutelyPositionedBox::to_hoisted(
+                             abs_pos_box.clone(),
+                             StaticPositionRect::new(
+@@ -727,7 +798,12 @@ impl TaffyContainer {
+ 
+         IndependentFormattingContextLayoutResult {
+             fragments: FragmentChildren(fragments_and_rects),
+-            content_block_size: container_content_size.block,
++            // In the parent's block axis.
++            content_block_size: if orthogonal {
++                container_content_size.inline
++            } else {
++                container_content_size.block
++            },
+             content_inline_size_for_table: None,
+             baselines: Baselines {
+                 first: output.baselines.first.map(|baseline| {
+diff --git a/components/layout/taffy/mod.rs b/components/layout/taffy/mod.rs
+index 162d295ad..9d98eae87 100644
+--- a/components/layout/taffy/mod.rs
++++ b/components/layout/taffy/mod.rs
+@@ -23,7 +23,7 @@ use crate::dom::{LayoutBox, WeakLayoutBox};
+ use crate::dom_traversal::{NodeAndStyleInfo, NonReplacedContents};
+ use crate::formatting_contexts::IndependentFormattingContext;
+ use crate::fragment_tree::{BoxFragment, FragmentChildren, FragmentFlags};
+-use crate::geom::{PhysicalPoint, PhysicalRect, PhysicalSize};
++use crate::geom::{LogicalRect, LogicalSides, LogicalVec2, PhysicalRect};
+ use crate::layout_box_base::LayoutBoxBase;
+ use crate::positioned::{AbsolutelyPositionedBox, PositioningContext};
+ 
+@@ -209,46 +209,51 @@ impl SpecificTaffyGridInfo {
+         // sufficient here.
+         let item_style = TaffyStyloStyle::new(item_style, FragmentFlags::empty());
+ 
+-        // Convert direction to Taffy type
+-        let direction = if containing_block_fragment.style().writing_mode.is_bidi_ltr() {
+-            taffy::Direction::Ltr
+-        } else {
+-            taffy::Direction::Rtl
+-        };
+-
+-        // Convert padding box to Taffy type
+-        let containing_block_border = containing_block_fragment.border();
+-        let border_left = containing_block_border.left.to_f32_px();
+-        let border_top = containing_block_border.top.to_f32_px();
+-
+-        let containing_block_padding_rect = containing_block_fragment.padding_rect();
++        // Taffy's grid is in the container's logical frame (see `TaffyStyloStyle`): its x axis
++        // is the inline axis from inline-start, its y axis the block axis from block-start.
++        let writing_mode = containing_block_fragment.style().writing_mode;
++        let border = LogicalSides::from_physical(&containing_block_fragment.border(), writing_mode);
++        let padding =
++            LogicalSides::from_physical(&containing_block_fragment.padding(), writing_mode);
++        let padding_size = LogicalVec2::from_physical_size(
++            &containing_block_fragment.padding_rect().size,
++            writing_mode,
++        );
+         let padding_box = taffy::Rect {
+-            left: border_left,
+-            right: border_left + containing_block_padding_rect.width().to_f32_px(),
+-            top: border_top,
+-            bottom: border_top + containing_block_padding_rect.height().to_f32_px(),
++            left: border.inline_start.to_f32_px(),
++            right: (border.inline_start + padding_size.inline).to_f32_px(),
++            top: border.block_start.to_f32_px(),
++            bottom: (border.block_start + padding_size.block).to_f32_px(),
+         };
+ 
+         // Call into Taffy to resolve grid area
+         let area = self.info.resolve_absolute_grid_area(
+             item_style.grid_row(),
+             item_style.grid_column(),
+-            direction,
++            taffy::Direction::Ltr,
+             padding_box,
+         );
+ 
+-        // Convert grid area into a PhysicalRect, and adjust it to be relative to the content box.
+-        let containing_block_padding = containing_block_fragment.padding();
+-        PhysicalRect::new(
+-            PhysicalPoint::new(
+-                Au::from_f32_px(area.left) -
+-                    (containing_block_border.left + containing_block_padding.left),
+-                Au::from_f32_px(area.top) -
+-                    (containing_block_border.top + containing_block_padding.top),
+-            ),
+-            PhysicalSize::new(
+-                Au::from_f32_px(area.right - area.left),
+-                Au::from_f32_px(area.bottom - area.top),
++        // Convert grid area into a PhysicalRect, relative to the content box.
++        let content_box_offset = LogicalVec2 {
++            inline: border.inline_start + padding.inline_start,
++            block: border.block_start + padding.block_start,
++        };
++        let rect = LogicalRect {
++            start_corner: LogicalVec2 {
++                inline: Au::from_f32_px(area.left),
++                block: Au::from_f32_px(area.top),
++            } - content_box_offset,
++            size: LogicalVec2 {
++                inline: Au::from_f32_px(area.right - area.left),
++                block: Au::from_f32_px(area.bottom - area.top),
++            },
++        };
++        rect.to_physical(
++            writing_mode,
++            LogicalVec2::from_physical_size(
++                &containing_block_fragment.content_rect().size,
++                writing_mode,
+             ),
+         )
+     }
+diff --git a/components/layout/taffy/stylo_taffy/convert.rs b/components/layout/taffy/stylo_taffy/convert.rs
+index 3225e0826..fc8d67498 100644
+--- a/components/layout/taffy/stylo_taffy/convert.rs
++++ b/components/layout/taffy/stylo_taffy/convert.rs
+@@ -165,14 +165,6 @@ pub fn box_sizing(input: stylo::BoxSizing) -> taffy::BoxSizing {
+     }
+ }
+ 
+-#[inline]
+-pub fn direction(input: stylo::Direction) -> taffy::Direction {
+-    match input {
+-        stylo::Direction::Ltr => taffy::Direction::Ltr,
+-        stylo::Direction::Rtl => taffy::Direction::Rtl,
+-    }
+-}
+-
+ #[inline]
+ pub fn position(input: stylo::Position) -> taffy::Position {
+     match input {
+@@ -215,8 +207,9 @@ fn alignment_safety(flags: stylo::AlignFlags) -> taffy::AlignmentSafety {
+ }
+ 
+ #[inline]
+-pub fn content_alignment(input: stylo::ContentDistribution) -> taffy::AlignContent {
+-    let keyword = match input.primary().value() {
++/// From a `<content-distribution>`'s primary value, with `left` and `right` already resolved.
++pub fn content_alignment(primary: stylo::AlignFlags) -> taffy::AlignContent {
++    let keyword = match primary.value() {
+         stylo::AlignFlags::NORMAL => taffy::AlignContentKeyword::Normal,
+         stylo::AlignFlags::AUTO => taffy::AlignContentKeyword::Normal,
+         stylo::AlignFlags::START => taffy::AlignContentKeyword::Start,
+@@ -236,7 +229,7 @@ pub fn content_alignment(input: stylo::ContentDistribution) -> taffy::AlignConte
+ 
+     taffy::AlignContent {
+         keyword,
+-        safety: alignment_safety(input.primary().flags()),
++        safety: alignment_safety(primary.flags()),
+     }
+ }
+ 
+diff --git a/components/layout/taffy/stylo_taffy/mod.rs b/components/layout/taffy/stylo_taffy/mod.rs
+index cfbf85b28..04b5044bb 100644
+--- a/components/layout/taffy/stylo_taffy/mod.rs
++++ b/components/layout/taffy/stylo_taffy/mod.rs
+@@ -12,7 +12,6 @@ pub(crate) use wrapper::TaffyStyloStyle;
+ /// Private module of type aliases so we can refer to stylo types with nicer names
+ mod stylo {
+     pub(crate) use style::properties::generated::longhands::box_sizing::computed_value::T as BoxSizing;
+-    pub(crate) use style::properties::generated::longhands::direction::computed_value::T as Direction;
+     pub(crate) use style::properties::longhands::aspect_ratio::computed_value::T as AspectRatio;
+     pub(crate) use style::properties::longhands::position::computed_value::T as Position;
+     pub(crate) use style::values::computed::length_percentage::{
+@@ -24,7 +23,7 @@ mod stylo {
+         GenericLengthPercentageOrNormal, GenericMargin, GenericMaxSize, GenericSize,
+     };
+     pub(crate) use style::values::generics::position::{Inset as GenericInset, PreferredRatio};
+-    pub(crate) use style::values::specified::align::{AlignFlags, ContentDistribution};
++    pub(crate) use style::values::specified::align::AlignFlags;
+     pub(crate) use style::values::specified::box_::{
+         Display, DisplayInside, DisplayOutside, Overflow,
+     };
+diff --git a/components/layout/taffy/stylo_taffy/wrapper.rs b/components/layout/taffy/stylo_taffy/wrapper.rs
+index 3d5af4e32..3a79a2e71 100644
+--- a/components/layout/taffy/stylo_taffy/wrapper.rs
++++ b/components/layout/taffy/stylo_taffy/wrapper.rs
+@@ -4,11 +4,13 @@
+ 
+ use std::ops::Deref;
+ 
++use style::logical_geometry::{PhysicalSide, WritingMode};
+ use style::properties::ComputedValues;
+ use style::values::CustomIdent;
+ use style::values::computed::{BorderSideWidth, GridTemplateAreas, LengthPercentage};
+ use style::values::generics::grid::{TrackListValue, TrackRepeat, TrackSize};
+ use style::values::specified::BorderStyle;
++use style::values::specified::align::AlignFlags;
+ use style::values::specified::position::NamedArea;
+ use style::{Atom, OwnedSlice};
+ 
+@@ -18,18 +20,111 @@ use crate::style_ext::ComputedValuesExt;
+ 
+ /// A wrapper struct for anything that Deref's to a [`ComputedValues`], which
+ /// implements Taffy's layout traits and can used with Taffy's layout algorithms.
++///
++/// Taffy only knows `horizontal-tb` with `direction: ltr`, so it is given the grid in the
++/// container's logical frame: Taffy's x axis is the container's inline axis, running from
++/// inline-start, and its y axis the block axis, from block-start. Sizes, margins, padding,
++/// borders and insets are read from the physical properties that lie on those sides, and
++/// direction-dependent alignment keywords (`left`, `right`, `self-start`, `self-end`) are
++/// resolved here to `start` or `end`. The layout code turns Taffy's results back into physical
++/// geometry with the container's writing mode.
+ pub struct TaffyStyloStyle<T: Deref<Target = ComputedValues>> {
+     pub style: T,
+     pub fragment_flags: FragmentFlags,
++    /// The writing mode of the grid container whose frame Taffy works in.
++    pub frame: WritingMode,
+ }
+ 
+ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
++    /// The style of a grid container, in its own frame.
+     pub fn new(style: T, fragment_flags: FragmentFlags) -> Self {
++        let frame = style.writing_mode;
+         Self {
+             style,
+             fragment_flags,
++            frame,
+         }
+     }
++
++    /// The style of a grid item, in the frame of its container.
++    pub fn in_frame(style: T, fragment_flags: FragmentFlags, frame: WritingMode) -> Self {
++        Self {
++            style,
++            fragment_flags,
++            frame,
++        }
++    }
++
++    /// Taffy's left, right, top and bottom: inline-start, inline-end, block-start, block-end.
++    fn sides<V>(&self, get: impl Fn(PhysicalSide) -> V) -> taffy::Rect<V> {
++        taffy::Rect {
++            left: get(self.frame.inline_start_physical_side()),
++            right: get(self.frame.inline_end_physical_side()),
++            top: get(self.frame.block_start_physical_side()),
++            bottom: get(self.frame.block_end_physical_side()),
++        }
++    }
++
++    /// Taffy's width and height from physical width and height: inline size and block size.
++    fn axes<V>(&self, width: V, height: V) -> taffy::Size<V> {
++        if self.frame.is_vertical() {
++            taffy::Size {
++                width: height,
++                height: width,
++            }
++        } else {
++            taffy::Size { width, height }
++        }
++    }
++
++    /// Resolves the keywords that depend on direction to `start` or `end`, on the frame's
++    /// inline axis (`inline`) or block axis.
++    /// <https://drafts.csswg.org/css-align/#positional-values>
++    fn resolve_alignment(&self, flags: AlignFlags, inline: bool) -> AlignFlags {
++        let frame = self.frame;
++        let start_or_end = |start: bool| {
++            (if start { AlignFlags::START } else { AlignFlags::END }) | flags.flags()
++        };
++        match flags.value() {
++            // "If the property's axis is not parallel with the inline axis, this value
++            // behaves as start."
++            AlignFlags::LEFT if !inline => start_or_end(true),
++            AlignFlags::RIGHT if !inline => start_or_end(true),
++            AlignFlags::LEFT => start_or_end(frame.line_left_is_inline_start()),
++            AlignFlags::RIGHT => start_or_end(!frame.line_left_is_inline_start()),
++            value @ (AlignFlags::SELF_START | AlignFlags::SELF_END) => {
++                let own = self.style.writing_mode;
++                let parallel = own.is_horizontal() == frame.is_horizontal();
++                let (own_start, frame_start) = if inline {
++                    let own_start = if parallel {
++                        own.inline_start_physical_side()
++                    } else {
++                        own.block_start_physical_side()
++                    };
++                    (own_start, frame.inline_start_physical_side())
++                } else {
++                    let own_start = if parallel {
++                        own.block_start_physical_side()
++                    } else {
++                        own.inline_start_physical_side()
++                    };
++                    (own_start, frame.block_start_physical_side())
++                };
++                start_or_end((own_start == frame_start) == (value == AlignFlags::SELF_START))
++            },
++            _ => flags,
++        }
++    }
++
++    fn physical_margin(&self, side: PhysicalSide) -> taffy::LengthPercentageAuto {
++        let margin = self.style.get_margin();
++        convert::margin(match side {
++            PhysicalSide::Left => &margin.margin_left,
++            PhysicalSide::Right => &margin.margin_right,
++            PhysicalSide::Top => &margin.margin_top,
++            PhysicalSide::Bottom => &margin.margin_bottom,
++        })
++    }
+ }
+ 
+ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> {
+@@ -42,7 +137,8 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T>
+ 
+     #[inline]
+     fn direction(&self) -> taffy::Direction {
+-        convert::direction(self.style.slow_clone_direction())
++        // Taffy works in the container's logical frame, where inline-start is on the left.
++        taffy::Direction::Ltr
+     }
+ 
+     #[inline]
+@@ -68,9 +164,13 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T>
+     #[inline]
+     fn overflow(&self) -> taffy::Point<taffy::Overflow> {
+         let box_styles = self.style.get_box();
++        let size = self.axes(
++            convert::overflow(box_styles.overflow_x),
++            convert::overflow(box_styles.overflow_y),
++        );
+         taffy::Point {
+-            x: convert::overflow(box_styles.overflow_x),
+-            y: convert::overflow(box_styles.overflow_y),
++            x: size.width,
++            y: size.height,
+         }
+     }
+ 
+@@ -98,66 +198,70 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T>
+     #[inline]
+     fn inset(&self) -> taffy::Rect<taffy::LengthPercentageAuto> {
+         let position_styles = self.style.get_position();
+-        taffy::Rect {
+-            left: convert::inset(&position_styles.left),
+-            right: convert::inset(&position_styles.right),
+-            top: convert::inset(&position_styles.top),
+-            bottom: convert::inset(&position_styles.bottom),
+-        }
++        self.sides(|side| {
++            convert::inset(match side {
++                PhysicalSide::Left => &position_styles.left,
++                PhysicalSide::Right => &position_styles.right,
++                PhysicalSide::Top => &position_styles.top,
++                PhysicalSide::Bottom => &position_styles.bottom,
++            })
++        })
+     }
+ 
+     #[inline]
+     fn size(&self) -> taffy::Size<taffy::Dimension> {
+         let position_styles = self.style.get_position();
+-        taffy::Size {
+-            width: convert::dimension(&position_styles.width),
+-            height: convert::dimension(&position_styles.height),
+-        }
++        self.axes(
++            convert::dimension(&position_styles.width),
++            convert::dimension(&position_styles.height),
++        )
+     }
+ 
+     #[inline]
+     fn min_size(&self) -> taffy::Size<taffy::LengthPercentageAuto> {
+         let position_styles = self.style.get_position();
+-        taffy::Size {
+-            width: convert::min_size(&position_styles.min_width),
+-            height: convert::min_size(&position_styles.min_height),
+-        }
++        self.axes(
++            convert::min_size(&position_styles.min_width),
++            convert::min_size(&position_styles.min_height),
++        )
+     }
+ 
+     #[inline]
+     fn max_size(&self) -> taffy::Size<taffy::LengthPercentageAuto> {
+         let position_styles = self.style.get_position();
+-        taffy::Size {
+-            width: convert::max_size(&position_styles.max_width),
+-            height: convert::max_size(&position_styles.max_height),
+-        }
++        self.axes(
++            convert::max_size(&position_styles.max_width),
++            convert::max_size(&position_styles.max_height),
++        )
+     }
+ 
+     #[inline]
+     fn aspect_ratio(&self) -> Option<f32> {
+-        convert::aspect_ratio(self.style.get_position().aspect_ratio)
++        let ratio = convert::aspect_ratio(self.style.get_position().aspect_ratio)?;
++        // Taffy's ratio is its width over its height.
++        Some(if self.frame.is_vertical() {
++            1.0 / ratio
++        } else {
++            ratio
++        })
+     }
+ 
+     #[inline]
+     fn margin(&self) -> taffy::Rect<taffy::LengthPercentageAuto> {
+-        let margin_styles = self.style.get_margin();
+-        taffy::Rect {
+-            left: convert::margin(&margin_styles.margin_left),
+-            right: convert::margin(&margin_styles.margin_right),
+-            top: convert::margin(&margin_styles.margin_top),
+-            bottom: convert::margin(&margin_styles.margin_bottom),
+-        }
++        self.sides(|side| self.physical_margin(side))
+     }
+ 
+     #[inline]
+     fn padding(&self) -> taffy::Rect<taffy::LengthPercentage> {
+         let padding_styles = self.style.get_padding();
+-        taffy::Rect {
+-            left: convert::length_percentage(&padding_styles.padding_left.0),
+-            right: convert::length_percentage(&padding_styles.padding_right.0),
+-            top: convert::length_percentage(&padding_styles.padding_top.0),
+-            bottom: convert::length_percentage(&padding_styles.padding_bottom.0),
+-        }
++        self.sides(|side| {
++            convert::length_percentage(match side {
++                PhysicalSide::Left => &padding_styles.padding_left.0,
++                PhysicalSide::Right => &padding_styles.padding_right.0,
++                PhysicalSide::Top => &padding_styles.padding_top.0,
++                PhysicalSide::Bottom => &padding_styles.padding_bottom.0,
++            })
++        })
+     }
+ 
+     #[inline]
+@@ -170,12 +274,14 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T>
+                 width.0.to_f32_px()
+             })
+         };
+-        taffy::Rect {
+-            left: resolve(&border.border_left_width, border.border_left_style),
+-            right: resolve(&border.border_right_width, border.border_right_style),
+-            top: resolve(&border.border_top_width, border.border_top_style),
+-            bottom: resolve(&border.border_bottom_width, border.border_bottom_style),
+-        }
++        self.sides(|side| match side {
++            PhysicalSide::Left => resolve(&border.border_left_width, border.border_left_style),
++            PhysicalSide::Right => resolve(&border.border_right_width, border.border_right_style),
++            PhysicalSide::Top => resolve(&border.border_top_width, border.border_top_style),
++            PhysicalSide::Bottom => {
++                resolve(&border.border_bottom_width, border.border_bottom_style)
++            },
++        })
+     }
+ }
+ 
+@@ -400,22 +506,26 @@ impl<T: Deref<Target = ComputedValues>> taffy::GridContainerStyle for TaffyStylo
+ 
+     #[inline]
+     fn align_content(&self) -> taffy::AlignContent {
+-        convert::content_alignment(self.style.get_position().align_content)
++        let value = self.style.get_position().align_content;
++        convert::content_alignment(self.resolve_alignment(value.primary(), false))
+     }
+ 
+     #[inline]
+     fn justify_content(&self) -> taffy::JustifyContent {
+-        convert::content_alignment(self.style.get_position().justify_content)
++        let value = self.style.get_position().justify_content;
++        convert::content_alignment(self.resolve_alignment(value.primary(), true))
+     }
+ 
+     #[inline]
+     fn align_items(&self) -> taffy::AlignItems {
+-        convert::items_alignment(self.style.get_position().align_items.0)
++        convert::items_alignment(self.resolve_alignment(self.style.get_position().align_items.0, false))
+     }
+ 
+     #[inline]
+     fn justify_items(&self) -> taffy::AlignItems {
+-        convert::items_alignment(self.style.get_position().justify_items.computed.0.0)
++        convert::items_alignment(
++            self.resolve_alignment(self.style.get_position().justify_items.computed.0.0, true),
++        )
+     }
+ }
+ 
+@@ -440,11 +550,11 @@ impl<T: Deref<Target = ComputedValues>> taffy::GridItemStyle for TaffyStyloStyle
+ 
+     #[inline]
+     fn align_self(&self) -> Option<taffy::AlignSelf> {
+-        convert::self_alignment(self.style.get_position().align_self.0)
++        convert::self_alignment(self.resolve_alignment(self.style.get_position().align_self.0, false))
+     }
+ 
+     #[inline]
+     fn justify_self(&self) -> Option<taffy::AlignSelf> {
+-        convert::self_alignment(self.style.get_position().justify_self.0)
++        convert::self_alignment(self.resolve_alignment(self.style.get_position().justify_self.0, true))
+     }
+ }

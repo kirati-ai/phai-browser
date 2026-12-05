@@ -120,6 +120,11 @@ Each fix is re-measured on its modules (the same runner, the same rules) against
 
 | date | fix | module | before | after |
 |---|---|---|---|---|
+| 2026-12-06 | Grid in vertical writing modes, `writing-mode` parsed again, orthogonal grid and flex items (patches/servo/0011, stylo/0005) | css-grid | 47.8 % | 51.5 % |
+| | | css-grid without grid-lanes | 71.7 % | 77.6 % |
+| | | css-writing-modes | 35.9 % | 37.8 % |
+| | | css-align | 71.3 % | 73.7 % |
+| | | css-flexbox | 81.1 % | 82.3 % |
 | 2026-12-05 | CSS counters, list numbers, `@counter-style` and its CSSOM (patches/servo/0006, 0007; stylo/0002) | CSS2 lists | 62.8 % | 98.1 % |
 | | | CSS2 generated-content | 71.2 % | 90.3 % |
 | | | css-lists | 59.1 % | 81.5 % |

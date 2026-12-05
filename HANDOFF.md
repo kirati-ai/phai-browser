@@ -704,3 +704,50 @@ phai-browser --wpt-chrome servo\tests\wpt\tests servo-deps\wpt-results\phai-css.
 - While building, phai-os's `phai-input` did not build on Windows for a while (an unfinished
   `touchpad.rs` of the phai-os session); it built again later. Not touched.
 - Not pushed.
+
+## 2026-12-06: grid in vertical writing modes (the owner: "ไป grid")
+
+- **`writing-mode` did nothing at all.** Two things kept it out: Stylo's switch for it was never
+  set before the first stylesheets were read (page.rs now sets `layout.css.writing-mode.*` and
+  `text-combine-upright` itself, as for counters; `PHAI_WRITING_MODE_OFF=1` to compare), and
+  Servo's own stylesheet had `writing-mode: inherit !important` on every element but the root and
+  the body ("until we support orthogonal flows"). Every measurement before today had no vertical
+  writing in it.
+- **Grid (patches/servo/0011):** Taffy knows only `horizontal-tb`, `ltr`, so it is given the grid
+  in the container's logical frame (width = inline axis from inline-start, height = block axis
+  from block-start, always `ltr`), and its results are turned back into physical geometry with the
+  container's writing mode. `direction: rtl` goes the same way. Items whose writing mode is
+  orthogonal to the grid's are sized in their own axes; a vertical grid inside a horizontal block
+  takes its sizes swapped (block layout gives them in its own axes); abspos items' areas likewise.
+  Taffy itself is not changed: it stays a dependency, not a fork.
+- **Which boxes may change writing mode (patches/stylo/0005):** a grid container and the items of
+  a grid or flex container; anywhere else a box keeps its parent's, as before. Measured both ways:
+
+  | module | before | only grid/flex (chosen) | every box |
+  |---|---|---|---|
+  | css-grid | 47.8 % | 51.5 % | 51.5 % |
+  | css-writing-modes | 35.9 % | 37.8 % | 45.3 % |
+  | css-align | 71.3 % | 73.7 % | 83.4 % |
+  | css-flexbox | 81.1 % | 82.3 % | 83.9 % |
+  | CSS2 normal-flow | 98.3 % | 98.3 % | 98.3 % |
+
+  "Every box" scores more, but a block of vertical text inside a horizontal page is then laid out
+  wrongly (Servo's block and inline layout have no orthogonal flows: words stacked as lines),
+  where before it was drawn horizontally and could be read. The next step for vertical writing is
+  orthogonal flows in block layout (flow/mod.rs, positioned.rs: their TODOs), then open it to
+  every box.
+- css-grid without grid-lanes: 71.7 % to **77.6 %**. 31 worse: abspos items with an orthogonal
+  writing mode (`orthogonal-positioned-grid-items-*`, which passed by accident when test and
+  reference were both drawn horizontally; positioned.rs does not size orthogonal boxes), baseline
+  alignment in vertical grids (orthogonal items have no baseline yet), a few subgrid and
+  grid-lanes tests.
+- **A crash on Thai Wikipedia's main page, older than today** (last night's build crashes too):
+  WebRender panicked "image-masks not expected on rect/quads". Our patches/servo/0002 put an
+  element's image mask on its stacking context, but what was painted inside took the stacking
+  context's clip too, so every rectangle carried the image mask (WebRender's legacy path does not
+  take them either: letting them through only moved the panic to batch.rs). Fixed in
+  patches/servo/0012: the stacking context keeps the image mask apart (`image_mask_clip_id`),
+  given only to the WebRender stacking context; what is inside keeps the clip above.
+- Cargo.lock: phai-os's new crates (phai-dbus, phai-wifi, from its own session) came in with the
+  build.
+- Not pushed.

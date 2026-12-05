@@ -1,0 +1,49 @@
+diff --git a/style/style_adjuster.rs b/style/style_adjuster.rs
+index 46fc1040e..1d8ac7ece 100644
+--- a/style/style_adjuster.rs
++++ b/style/style_adjuster.rs
+@@ -408,6 +408,35 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
+         }
+     }
+ 
++    /// Servo lays out a box whose writing mode is orthogonal to its parent's only in grid and
++    /// flex layout (a grid container in a block, a grid or flex item): anywhere else a box
++    /// keeps its parent's writing mode, as the whole document did before (Servo's own stylesheet
++    /// had `writing-mode: inherit !important` on all but the root and the body). The root and
++    /// its children (the body) still choose the document's.
++    #[cfg(feature = "servo")]
++    fn adjust_for_orthogonal_flows(&mut self, layout_parent_style: &ComputedValues) {
++        use crate::values::specified::box_::DisplayInside;
++        let ours = *self.style.get_inherited_box().get_writing_mode();
++        let parents = *layout_parent_style.get_inherited_box().get_writing_mode();
++        if ours == parents ||
++            self.style.is_root_element ||
++            layout_parent_style
++                .flags
++                .contains(ComputedValueFlags::IS_ROOT_ELEMENT_STYLE)
++        {
++            return;
++        }
++        let own = self.style.get_box().display.inside();
++        let parent = layout_parent_style.get_box().display.inside();
++        if own == DisplayInside::Grid || matches!(parent, DisplayInside::Grid | DisplayInside::Flex)
++        {
++            return;
++        }
++        self.style.mutate_inherited_box().set_writing_mode(parents);
++        self.style.writing_mode =
++            crate::logical_geometry::WritingMode::new(self.style.get_inherited_box());
++    }
++
+     /// CSS overflow-x and overflow-y require some fixup as well in some cases.
+     /// https://drafts.csswg.org/css-overflow-3/#overflow-properties
+     /// "Computed value: as specified, except with `visible`/`clip` computing to
+@@ -1086,6 +1115,8 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
+         }
+         self.adjust_for_justify_items();
+         self.adjust_for_table_text_align();
++        #[cfg(feature = "servo")]
++        self.adjust_for_orthogonal_flows(layout_parent_style);
+         self.adjust_for_writing_mode(layout_parent_style);
+         #[cfg(feature = "gecko")]
+         self.adjust_for_ruby(element);
