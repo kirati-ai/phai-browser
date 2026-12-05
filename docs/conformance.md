@@ -77,6 +77,40 @@ By module:
     view-transitions 1 %
   - Most of these are features Servo has not built yet; they are not faults of the shell.
 
+### Against Chrome (the same tests, the same rules)
+
+The tests Phai Browser did not pass were run in Chrome 158 (installed on this machine,
+headless, a profile of its own): `phai-browser --wpt-chrome ROOT OURS.jsonl OUT.jsonl 2`
+(chrome.rs, through wpt.rs's own rules). Measured 2026-12-05.
+- 10,607 of 12,778 such tests were run (83 %); the run was stopped at the owner's word.
+- Of the 10,062 failures asked about (counted as wpt.fyi counts them), Chrome passes **6,428**:
+  that is the work to do. Chrome fails **3,635** as well: tentative specifications, new features
+  no browser ships yet, or tests that need what only WPT's own runner gives.
+- If every test Chrome passes were fixed, Phai Browser's css/ would go from 57.8 % to about
+  79.6 % (more once the rest is run).
+
+| module | we fail | Chrome passes (to fix) | Chrome fails too |
+|---|---|---|---|
+| css-break | 1,086 | 686 | 133 |
+| css-grid | 1,350 | 312 | 698 (601 of them grid-lanes, masonry: tentative) |
+| css-anchor-position | 458 | 305 | 38 |
+| css-gaps | 584 | 284 | 154 |
+| css-typed-om | 272 | 253 | 19 |
+| css-flexbox | 268 | 252 | 16 |
+| css-contain | 351 | 247 | 17 |
+| css-transforms | 276 | 241 | 20 |
+| css-multicol | 416 | 239 | 81 |
+| CSS2 | 523 | 196 | 198 |
+| css-text | 432 | 190 | 242 |
+| css-overflow | 678 | 171 | 338 |
+| css-shapes | 257 | 172 | 85 |
+| css-sizing | 210 | 168 | 42 |
+| css-counter-styles | 249 | 167 | 22 |
+
+The results files are in `servo-deps/wpt-results/` (not in git): `phai-css.jsonl` and
+`chrome-css.jsonl`, with `wptsum.py` (by module and snapshot group) and `compare.py` (the table
+above).
+
 ## HTML and the DOM
 
 Not run yet: the same runner with `html/` and `dom/`.

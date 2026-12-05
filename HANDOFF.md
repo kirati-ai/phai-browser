@@ -508,3 +508,37 @@ The first ten are more than half of all failures.
    - These are new features, not bug fixes; they can become Phai's own parts (blueprint บ3-บ4).
 - **Measuring:** our runner. Chrome's results from wpt.fyi to compare against need a download:
   ask the owner first.
+
+## 2026-12-05, evening: our CSS failures run in Chrome (the owner: "chrome ในเครื่องฉันก็มีนี่นา")
+
+- `--wpt-chrome ROOT OURS.jsonl OUT.jsonl [TABS]` (chrome.rs): the tests Phai Browser did not
+  pass are run in the Chrome installed here.
+  - Chrome runs headless, with a profile of its own next to OUT, never the owner's.
+  - It is driven by DevTools (tungstenite, png and base64 from Servo's lock: nothing downloaded).
+  - The rules are the same as Phai Browser's: wpt.rs now has a `Tab` trait, made for Phai
+    Browser's Page and for Chrome.
+  - Speed: about 4-5 tests a second with 2 tabs.
+- Stopped at the owner's word at 10,607 of 12,778 tests.
+- Results: Chrome passes 6,428 of our failures (the real work) and fails 3,635 too. Fixing all
+  6,428 would take css/ from 57.8 % to about 79.6 %. The table is in docs/conformance.md.
+- **Files kept through a reboot:** `servo-deps/wpt-results/` (not in git):
+  - `phai-css.jsonl` (our 29,511 results), `chrome-css.jsonl` (Chrome's 10,607)
+  - `wptsum.py`, `compare.py`: `python compare.py phai-css.jsonl chrome-css.jsonl`
+- **Going on:** the same command with the same OUT continues where it stopped; the tests
+  already in OUT are skipped. Before running it:
+  - Put the gstreamer folder on PATH: `servo\target\dependencies\gstreamer\1.0\msvc_x86_64\bin`.
+  - Set PHAI_BROWSER_HOME to a test folder and PHAI_NO_UPDATE=1.
+
+```
+phai-browser --wpt-chrome servo\tests\wpt\tests servo-deps\wpt-results\phai-css.jsonl servo-deps\wpt-results\chrome-css.jsonl 2
+```
+
+- **Next** (proposed to the owner; not started):
+  1. Run the rest in Chrome.
+  2. Fix in the order that pays first: flexbox (252), contain (247), transforms (241) and
+     counter-styles (167, Thai numbering) are nearly all ours, since Chrome passes them.
+  3. Then css-break (686: printing, and PDF for Phai Office), then anchor-position, grid and
+     typed-om.
+  4. Each fix goes in servo/ as a patch in patches/servo/; re-run that module, ours and Chrome's.
+- Not committed in other repositories and not pushed here: this commit and 95624ae, 8e7e2b1.
+  phai-os has 40 unpushed commits, mostly other sessions': left alone.
