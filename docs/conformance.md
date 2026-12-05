@@ -125,6 +125,9 @@ Each fix is re-measured on its modules (the same runner, the same rules) against
 | | | css-lists | 59.1 % | 81.5 % |
 | | | css-counter-styles | 8.4 % | 89.2 % |
 | | | css-pseudo | 42.4 % | 45.1 % |
+| 2026-12-06 | Inline SVG drawn with the page's CSS (patches/servo/0009) | css-transforms | 59.4 % | 68.9 % |
+| | | css-masking | 34.7 % | 36.3 % |
+| | | css-backgrounds | 60.5 % | 61.1 % |
 | 2026-12-06 | CSS Containment: `contain`, `content-visibility`, `contain-intrinsic-size` (patches/servo/0008, stylo/0003) | css-contain | 35.0 % | 66.5 % |
 | | | css-sizing | 66.5 % | 69.4 % |
 | | | css-display | 59.3 % | 61.2 % |

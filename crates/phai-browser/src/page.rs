@@ -527,6 +527,10 @@ impl Page {
         if std::env::var_os("PHAI_CONTAIN_OFF").is_none() {
             stylo_static_prefs::set_pref!("layout.css.contain.enabled", true);
         }
+        // SVG inside a page: transform-box and the SVG properties (stop-color, paint-order...), so
+        // the page's CSS reaches what resvg draws (patches/servo/0009)
+        stylo_static_prefs::set_pref!("layout.css.transform-box.enabled", true);
+        stylo_static_prefs::set_pref!("layout.css.svg-properties.enabled", true);
         let servo = ServoBuilder::default().opts(opts).preferences(prefs).event_loop_waker(Box::new(Waker)).build();
         // a little under the screen's frame, so a frame due is never held a whole one
         let frame_time = std::time::Duration::from_secs_f64(0.9 / phai_app::refresh_rate().max(1) as f64);

@@ -633,3 +633,37 @@ phai-browser --wpt-chrome servo\tests\wpt\tests servo-deps\wpt-results\phai-css.
   5. the top layer (dialogs, popovers) inside `content-visibility`.
 - Next in the plan: css-transforms (241 Chrome passes, mostly SVG), then css-break (904).
 - Not pushed.
+
+## 2026-12-06: css-transforms: inline SVG gets the page's CSS (the owner: "ไป css-transforms")
+
+- Most of css-transforms' failures that Chrome passes were SVG. Servo draws an inline `<svg>` by
+  serializing it and giving the markup to resvg, so **no page CSS ever reached inline SVG**: not
+  `.icon { fill: ... }`, not `currentColor`, not a CSS `transform`. That also hits ordinary sites'
+  icons, not only tests.
+- Now (patches/servo/0009): the serialized copy carries each element's computed paint, stroke,
+  opacity, visibility, `color`, `display: none`, and its CSS transform as one `matrix()` with
+  the resolved `transform-origin` per `transform-box`. servo.css no longer hides `<svg>`'s
+  children from Stylo (`svg > * { display: none }`), SVG elements take `transform-origin: 0 0`,
+  and the `transform-origin` attribute is a presentation attribute. page.rs turns on Stylo's
+  transform-box and SVG-property switches.
+- A test page (a class fill and stroke, currentColor, a CSS rotate around its own centre with
+  `transform-box: fill-box`, the attribute transform-origin) drawn right (picture checked).
+- Measured: css-transforms 59.4 % to **68.9 %** (69 better), css-masking 34.7 % to 36.3 %,
+  css-backgrounds 60.5 % to 61.1 %, css-ui 87.7 %.
+- Worse, looked at one by one:
+  - css-images: 4 object-fit tests with `<embed>`/`<object>`: Servo does not load either at all;
+    they "passed" because the reference (an SVG background-image) was blank too, and now draws.
+  - css-color/color-svg-visited: Servo has no `:visited`; now that `color` reaches the SVG, it
+    shows (both sides drew black before).
+  - css-transforms: svg-translate-multiple-002 and svg-external-styles-014 fail in the runner but
+    test and reference come out pixel-identical with `--picture`: the runner's screenshot timing
+    against SVG drawn after serialization; preserve3d-and-flattening-002 timed out.
+  - css-masking/clip-path-shape-svg-view-box-rotated-shape: not looked into yet.
+- Asked of Phai Studio (the owner: "จดไว้"): phai-studio docs/requests.md, "จาก phai-browser":
+  web pages at run time drawn by Phai's own engine (`phai-web` on Servo with these patches)
+  instead of Edge WebView2, and the counter-style numbers as a shared crate (commit 4314ee4 there).
+- Open: `<embed>`/`<object>`; fill-box for path, g and text (no geometry yet: the viewport is
+  used); a style change after the SVG was serialized does not serialize it again.
+- All 9 Servo and 3 Stylo patches checked to apply in order to clean sources and to give the
+  working copy.
+- Not pushed.
