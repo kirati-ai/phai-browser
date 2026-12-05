@@ -445,3 +445,66 @@ patches/servo/0005: the viewport scrolls smoothly when `scroll-behavior: smooth`
 a test page logging scrollY every 50 ms after clicking an anchor: 3, 36, 97, 271 ... 3089 in
 about 700 ms. Next (the owner): say which CSS / JavaScript Phai Browser supports, measured:
 Test262 downloaded to servo-deps/test262 (the owner's yes), WPT is in servo/tests/wpt.
+
+## 2026-12-05: what Phai Browser supports, measured (docs/conformance.md)
+
+- JavaScript: Test262 inside Phai Browser (`--test262`): ECMA-262 97.0 %, Intl 99.7 %,
+  proposals 87.9 %.
+- CSS: the Web Platform Tests inside Phai Browser (`--wpt`, 4 processes). 29,511 of 34,185
+  tests were run; the run was stopped at the owner's word. Results: the CSS Snapshot 2026's
+  official CSS 74.2 %, all of css/ 57.8 %.
+  - The results file is in the session scratchpad only (wpt-final.css.jsonl, not in git). To
+    run again: `phai-browser --wpt servo/tests/wpt/tests OUT.jsonl css/ 4`, with the gstreamer
+    folder on PATH and PHAI_BROWSER_HOME set.
+- The runner's lessons (wpt.rs):
+  - A WebRender panic ("Reference frame was marked as only having 2d scale") kills a part.
+  - After a test that never settles, the engine answers script but finishes no page again: a
+    whole hour of every test timing out.
+  - The runner now starts a part again when it crashes, writes nothing for 3 minutes, or has a
+    test time out (exit 4: a fresh engine from the next test).
+  - It keeps the test list in OUT.tests (walking 34,000 files took 20 minutes on a busy disk)
+    and goes on from where a stopped run ended.
+  - The exit-4 restart was built but not yet tried in a run.
+- Not run yet: the rest of css/ (4,674 tests: writing-modes 944, text 467, selectors 400,
+  filter-effects 309, view-transitions 308...), html/, dom/.
+
+### Plan: CSS to 100 % (proposed to the owner 2026-12-05: "เราจะแก้ไขยังไงให้ทำตาม css ได้ 100%")
+
+No browser passes all of WPT, Chrome included. Goal in steps: the snapshot's official CSS to
+100 % first (the claim "CSS 2026"), then the rest.
+
+Failed tests, counted as wpt.fyi counts them (about 12,400 in all):
+
+| module | failed |
+|---|---|
+| css-grid | 1,350 |
+| css-break | 1,086 |
+| css-overflow | 678 |
+| css-gaps | 584 |
+| CSS2 | 523 |
+| css-anchor-position | 458 |
+| css-text | 432 |
+| css-multicol | 416 |
+| css-masking | 385 |
+| css-contain | 351 |
+
+The first ten are more than half of all failures.
+
+1. **Whose failure each is (1-2 days).**
+   - Compare each failure with Servo's expectations (`servo/tests/wpt/meta/css/**.ini`). A test
+     Servo passes but we fail is ours (the shell, the runner, our patches): fix those first.
+     On css-flexbox, 170 of our 177 failures were Servo's.
+   - Run the 4,674 tests not yet run, and html/ and dom/, with the new runner.
+2. **Official CSS to 100 %.**
+   - Order: the rest of CSS2 (523), multicol, contain, writing-modes (matters for Thai and Asian
+     text), counter-styles (written straight from the spec; Thai numbering is in it),
+     backgrounds, images, transforms.
+   - Each fix made in servo/, kept in patches/servo/ (a line in its README) and offered back to
+     Servo.
+   - Re-run that module's tests after each fix and write the numbers in docs/conformance.md.
+3. **What Servo has not built yet.**
+   - css-grid in full; css-break (also printing, and PDF for Phai Office); anchor-position,
+     view-transitions, scroll-snap, typed-om.
+   - These are new features, not bug fixes; they can become Phai's own parts (blueprint บ3-บ4).
+- **Measuring:** our runner. Chrome's results from wpt.fyi to compare against need a download:
+  ask the owner first.
