@@ -12,6 +12,7 @@
 
 mod browser;
 mod browser_ui;
+mod chrome;
 mod conformance;
 mod wpt;
 mod download;
@@ -120,6 +121,13 @@ fn main() {
         Some("--wpt") if args.len() >= 4 => {
             let n = args.get(4).and_then(|n| n.parse().ok()).unwrap_or(3);
             if let Err(e) = wpt::run(std::path::Path::new(&args[1]), std::path::Path::new(&args[2]), &args[3], n) {
+                fail(&e);
+            }
+        }
+        // `--wpt-chrome ROOT OURS.jsonl OUT.jsonl [TABS]`: the tests we did not pass, run in Chrome
+        Some("--wpt-chrome") if args.len() >= 4 => {
+            let n = args.get(4).and_then(|n| n.parse().ok()).unwrap_or(2);
+            if let Err(e) = chrome::run(std::path::Path::new(&args[1]), std::path::Path::new(&args[2]), std::path::Path::new(&args[3]), n) {
                 fail(&e);
             }
         }

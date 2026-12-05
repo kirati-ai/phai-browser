@@ -3972,6 +3972,7 @@ dependencies = [
 name = "phai-browser"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "bytes",
  "dpi",
  "euclid",
@@ -3986,11 +3987,13 @@ dependencies = [
  "phai-pack",
  "phai-surface",
  "phai-update",
+ "png",
  "raw-window-handle",
  "rustls",
  "serde_json",
  "servo",
  "tokio",
+ "tungstenite",
  "url",
  "webpki-roots",
 ]

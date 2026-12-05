@@ -20,15 +20,15 @@ use std::time::{Duration, Instant};
 const SKIP_DIRS: [&str; 8] = ["support", "resources", "tools", "reference", "references", "common", "crashtests", ".git"];
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind {
+pub(crate) enum Kind {
     Harness,
     Reftest,
 }
 
 /// A test: its path under the root (as served), and what it is.
-struct Test {
-    path: String,
-    kind: Kind,
+pub(crate) struct Test {
+    pub path: String,
+    pub kind: Kind,
 }
 
 fn walk(root: &Path, dir: &Path, filter: &str, out: &mut Vec<Test>) {
@@ -222,7 +222,7 @@ fn percent_decode(s: &str) -> String {
 }
 
 /// Serves `root` on 127.0.0.1 (a port of the system's choosing), each request in its own thread.
-fn serve(root: PathBuf) -> std::io::Result<u16> {
+pub(crate) fn serve(root: PathBuf) -> std::io::Result<u16> {
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     std::thread::spawn(move || {
@@ -264,28 +264,60 @@ fn serve(root: PathBuf) -> std::io::Result<u16> {
 
 // ---------------------------------------------------------------- running
 
-/// Asks the page `js` and waits up to `limit` for its answer.
-fn ask(page: &mut crate::page::Page, js: &str, limit: Duration) -> Option<String> {
-    let got: Rc<RefCell<Option<String>>> = Default::default();
-    let g = got.clone();
-    page.eval(js, move |s| *g.borrow_mut() = Some(s));
-    let start = Instant::now();
-    while got.borrow().is_none() && start.elapsed() < limit {
-        page.tick();
-        std::thread::sleep(Duration::from_millis(2));
+/// A browser tab the tests run in: Phai Browser's own page, or Chrome's (chrome.rs) to compare.
+pub(crate) trait Tab {
+    /// Asks the page `js` and waits up to `limit` for its answer (a string).
+    fn ask(&mut self, js: &str, limit: Duration) -> Option<String>;
+    /// Starts loading `url`.
+    fn go(&mut self, url: &url::Url);
+    /// Lets the browser work a moment.
+    fn idle(&mut self);
+    /// The page as drawn in a frame after now.
+    fn drawn(&mut self) -> Option<crate::page::Picture>;
+}
+
+impl Tab for crate::page::Page {
+    fn ask(&mut self, js: &str, limit: Duration) -> Option<String> {
+        let got: Rc<RefCell<Option<String>>> = Default::default();
+        let g = got.clone();
+        self.eval(js, move |s| *g.borrow_mut() = Some(s));
+        let start = Instant::now();
+        while got.borrow().is_none() && start.elapsed() < limit {
+            self.tick();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let answer = got.borrow_mut().take();
+        answer
     }
-    let answer = got.borrow_mut().take();
-    answer
+    fn go(&mut self, url: &url::Url) {
+        self.load(url.clone());
+    }
+    fn idle(&mut self) {
+        self.tick();
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    fn drawn(&mut self) -> Option<crate::page::Picture> {
+        let before = self.frames;
+        let start = Instant::now();
+        while self.frames <= before + 1 && start.elapsed() < Duration::from_millis(400) {
+            self.tick();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        self.picture.as_ref().map(|p| crate::page::Picture { width: p.width, height: p.height, rgba: p.rgba.clone() })
+    }
+}
+
+fn ask<T: Tab>(page: &mut T, js: &str, limit: Duration) -> Option<String> {
+    page.ask(js, limit)
 }
 
 /// Loads `url` and waits until the page is it (not the one before) and has loaded.
-fn load(page: &mut crate::page::Page, url: &str, limit: Duration) -> bool {
+fn load<T: Tab>(page: &mut T, url: &str, limit: Duration) -> bool {
     let Ok(u) = url::Url::parse(url) else { return false };
-    page.load(u);
+    page.go(&u);
     let start = Instant::now();
     while start.elapsed() < limit {
-        page.tick();
-        std::thread::sleep(Duration::from_millis(3));
+        page.idle();
         if let Some(a) = ask(page, "location.href + '|' + document.readyState", Duration::from_secs(2)) {
             if a.starts_with(url) && a.ends_with("|complete") {
                 return true;
@@ -296,7 +328,7 @@ fn load(page: &mut crate::page::Page, url: &str, limit: Duration) -> bool {
 }
 
 /// A testharness test: its subtests' results, or why there are none.
-fn harness(page: &mut crate::page::Page, url: &str) -> serde_json::Value {
+pub(crate) fn harness<T: Tab>(page: &mut T, url: &str) -> serde_json::Value {
     if !load(page, url, Duration::from_secs(30)) {
         return serde_json::json!({"status": "TIMEOUT", "passed": 0, "total": 1, "message": "did not load"});
     }
@@ -312,14 +344,13 @@ fn harness(page: &mut crate::page::Page, url: &str) -> serde_json::Value {
                 return serde_json::json!({"status": status, "passed": passed, "total": tests.len().max(1), "message": format!("{} {}", v["message"].as_str().unwrap_or(""), failed.join(" | ")).trim().chars().take(400).collect::<String>()});
             }
         }
-        page.tick();
-        std::thread::sleep(Duration::from_millis(5));
+        page.idle();
     }
     serde_json::json!({"status": "TIMEOUT", "passed": 0, "total": 1, "message": "no result in 30 s"})
 }
 
 /// The page drawn once it is ready (no `reftest-wait`, fonts loaded) and a frame after that.
-fn screenshot(page: &mut crate::page::Page, url: &str) -> Option<crate::page::Picture> {
+fn screenshot<T: Tab>(page: &mut T, url: &str) -> Option<crate::page::Picture> {
     if !load(page, url, Duration::from_secs(30)) {
         return None;
     }
@@ -332,17 +363,10 @@ fn screenshot(page: &mut crate::page::Page, url: &str) -> Option<crate::page::Pi
         if start.elapsed() > Duration::from_secs(20) {
             return None;
         }
-        page.tick();
-        std::thread::sleep(Duration::from_millis(5));
+        page.idle();
     }
     // a frame drawn after it was ready
-    let before = page.frames;
-    let start = Instant::now();
-    while page.frames <= before + 1 && start.elapsed() < Duration::from_millis(400) {
-        page.tick();
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    page.picture.as_ref().map(|p| crate::page::Picture { width: p.width, height: p.height, rgba: p.rgba.clone() })
+    page.drawn()
 }
 
 /// The test's `fuzzy` allowance for `reference` (largest channel difference, pixels that may
@@ -426,7 +450,7 @@ fn references(source: &str, test_url: &str) -> Vec<(String, bool)> {
     out
 }
 
-fn reftest(page: &mut crate::page::Page, root: &Path, test: &Test, url: &str) -> serde_json::Value {
+pub(crate) fn reftest<T: Tab>(page: &mut T, root: &Path, test: &Test, url: &str) -> serde_json::Value {
     let source = std::fs::read_to_string(root.join(&test.path)).unwrap_or_default();
     let refs = references(&source, url);
     if refs.is_empty() {
