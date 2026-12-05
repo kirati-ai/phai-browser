@@ -438,3 +438,10 @@ tried: the same card sharp, a card tilted 35 degrees still tilted.
 - A card tilted under the pointer (3D, a few degrees) was soft: WebRender drew pictures with
   perspective at a scale of 1. patches/webrender/0002 draws them at the screen's scale.
 - Next: smooth scrolling (monrak.net's `scroll-behavior: smooth`; Servo ignores the behaviour).
+
+## 2026-12-05: smooth scrolling (the owner: monrak.net's menu jumps, Chrome glides)
+
+patches/servo/0005: the viewport scrolls smoothly when `scroll-behavior: smooth` or script asks;
+a test page logging scrollY every 50 ms after clicking an anchor: 3, 36, 97, 271 ... 3089 in
+about 700 ms. Next (the owner): say which CSS / JavaScript Phai Browser supports, measured:
+Test262 downloaded to servo-deps/test262 (the owner's yes), WPT is in servo/tests/wpt.
