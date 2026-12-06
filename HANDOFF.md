@@ -809,3 +809,32 @@ phai-browser --wpt-chrome servo\tests\wpt\tests servo-deps\wpt-results\phai-css.
   text), Mongolian, baselines of orthogonal boxes, tables in vertical writing modes.
 - Real sites: Pantip, Phai ERP, Thai Wikipedia and asahi.com open and draw right.
 - Not pushed.
+
+## 2026-12-06: absolutely positioned boxes in vertical writing (the owner: "absolute แนวตั้งต่อ")
+
+- **Orthogonal abspos** (patches/servo/0014, positioned.rs): a box whose writing mode is
+  orthogonal to its containing block's has its inline size solved in the containing block's
+  block axis (`fit-content` in the inset-modified containing block, or stretched) and its block
+  size, from its contents, in the inline axis; margins and position by the same axis solvers.
+- **The bigger cause was a bidi bug older than vertical writing** (line.rs): in a line, an
+  absolutely positioned box or a float took the bidi level of the text before it, so after
+  left-to-right digits in a right-to-left line ("1 2 34" with `direction: rtl`) it was placed
+  inside the digits' run, at the wrong end. It now takes the level of the text on both sides
+  when they agree, else the paragraph's (UAX #9, N1). The tests had passed before only because
+  Stylo kept their vertical box horizontal.
+- css-writing-modes' abs-pos tests 59.3 % to 88.2 % (76 better, none worse).
+- Measured:
+
+  | module | before | now |
+  |---|---|---|
+  | css-writing-modes | 65.2 % | **72.9 %** (35.9 % this morning) |
+  | css-grid | 53.3 % | **54.6 %** (82.6 % without grid-lanes) |
+  | css-align | 83.1 % | **85.2 %** |
+  | css-flexbox | 86.2 % | 86.3 % |
+  | CSS2 normal-flow, abspos, positioning, bidi-text; css-position | | unchanged (css-position: one sticky-in-columns test worse, from the columns of patch 0010) |
+
+- Real sites: Pantip, Phai ERP, Thai Wikipedia and Arabic Wikipedia (right to left) draw right.
+- Phai Studio's session added `crates/phai-web-runtime` to this repository (commits e6f553d,
+  2643ce8: Phai Web Runtime, the engine for Studio's programs); its uncommitted
+  `crates/phai-browser/examples/make_installer.rs` is that session's, left as it is.
+- Not pushed.

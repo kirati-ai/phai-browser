@@ -120,6 +120,9 @@ Each fix is re-measured on its modules (the same runner, the same rules) against
 
 | date | fix | module | before | after |
 |---|---|---|---|---|
+| 2026-12-06 | Absolutely positioned boxes in orthogonal flows; abspos and floats take neutral bidi levels in a line (patches/servo/0014) | css-writing-modes | 65.2 % | 72.9 % |
+| | | css-grid | 53.3 % (80.2 % without grid-lanes) | 54.6 % (82.6 %) |
+| | | css-align | 83.1 % | 85.2 % |
 | 2026-12-06 | Vertical text (upright and sideways glyphs, vertical shaping) and orthogonal flows in block layout (patches/servo/0013, stylo/0006) | css-writing-modes | 37.8 % | 65.2 % |
 | | | css-align | 73.7 % | 83.1 % |
 | | | css-flexbox | 82.3 % | 86.2 % |

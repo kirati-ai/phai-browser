@@ -1,0 +1,228 @@
+diff --git a/components/layout/flow/inline/line.rs b/components/layout/flow/inline/line.rs
+index ca37ad053..6c2cf07b2 100644
+--- a/components/layout/flow/inline/line.rs
++++ b/components/layout/flow/inline/line.rs
+@@ -257,7 +257,7 @@ impl LineItemLayout<'_, '_> {
+         }
+ 
+         let mut last_level = Level::ltr();
+-        let levels: Vec<_> = line_items
++        let mut levels: Vec<_> = line_items
+             .iter()
+             .map(|item| {
+                 let level = match item {
+@@ -282,6 +282,36 @@ impl LineItemLayout<'_, '_> {
+             })
+             .collect();
+ 
++        // An absolutely positioned box or a float marks a place in the text, as a neutral
++        // character would: it takes the level of the text on both sides when they agree, and
++        // otherwise (or at the end of the line) the paragraph's level, so that one after
++        // left-to-right digits in a right-to-left line is placed after them, not inside them.
++        // <https://www.unicode.org/reports/tr9/#N1>
++        let paragraph_level = if self.containing_block().style.writing_mode.is_bidi_ltr() {
++            Level::ltr()
++        } else {
++            Level::rtl()
++        };
++        let is_marker = |item: &LineItem| {
++            matches!(item, LineItem::AbsolutelyPositioned(..) | LineItem::Float(..))
++        };
++        for index in 0..line_items.len() {
++            if !is_marker(&line_items[index]) {
++                continue;
++            }
++            let before = (0..index)
++                .rev()
++                .find(|i| !is_marker(&line_items[*i]))
++                .map(|i| levels[i]);
++            let after = (index + 1..line_items.len())
++                .find(|i| !is_marker(&line_items[*i]))
++                .map(|i| levels[i]);
++            levels[index] = match (before, after) {
++                (Some(before), Some(after)) if before == after => before,
++                _ => paragraph_level,
++            };
++        }
++
+         sort_by_indices_in_place(&mut line_items, BidiInfo::reorder_visual(&levels));
+         iterator(line_items)
+     }
+diff --git a/components/layout/positioned.rs b/components/layout/positioned.rs
+index fe1b31fc9..dcce64586 100644
+--- a/components/layout/positioned.rs
++++ b/components/layout/positioned.rs
+@@ -26,8 +26,8 @@ use crate::context::LayoutContext;
+ use crate::dom_traversal::{Contents, NodeAndStyleInfo};
+ use crate::formatting_contexts::IndependentFormattingContext;
+ use crate::fragment_tree::{
+-    BoxFragment, Fragment, FragmentFlags, HoistedSharedFragment, LayoutRootFragment,
+-    PhysicalBoxSides, WithLogicalRect,
++    BoxFragment, Fragment, FragmentChildren, FragmentFlags, HoistedSharedFragment,
++    LayoutRootFragment, PhysicalBoxSides, SpecificLayoutInfo, WithLogicalRect,
+ };
+ use crate::geom::{
+     AuOrAuto, LogicalRect, LogicalSides, LogicalSides1D, LogicalVec2, PhysicalPoint, PhysicalRect,
+@@ -35,7 +35,9 @@ use crate::geom::{
+ };
+ use crate::layout_box_base::{IndependentFormattingContextLayoutResult, LayoutBoxBase};
+ use crate::sizing::{LazySize, Size, SizeConstraint, Sizes, compute_ratio_dependent_block_size};
+-use crate::style_ext::{Clamp, ComputedValuesExt, ContentBoxSizesAndPBM, DisplayInside};
++use crate::style_ext::{
++    Clamp, ComputedValuesExt, ContentBoxSizesAndPBM, DisplayInside, PaddingBorderMargin,
++};
+ 
+ #[derive(Debug, MallocSizeOf)]
+ pub(crate) struct AbsolutelyPositionedBox {
+@@ -734,6 +736,78 @@ impl IndependentFormattingContext {
+             is_table_or_replaced,
+         };
+ 
++        // A box in an orthogonal flow (vertical in a horizontal containing block, or the other
++        // way): its own inline axis is the containing block's block axis. Its inline size is
++        // solved there (`fit-content` in the inset-modified containing block, or stretched),
++        // its block size in the containing block's inline axis, from its contents unless given.
++        // <https://drafts.csswg.org/css-writing-modes/#orthogonal-flows>
++        if self.is_orthogonal_to(containing_block.style) {
++            let own_inline_stretch_size = Some(block_axis_solver.stretch_size());
++            let own_block_stretch_size = Some(inline_axis_solver.stretch_size());
++            let own_inline_size = block_axis_solver.computed_sizes.resolve(
++                LogicalAxis::Inline,
++                block_axis_solver.automatic_size(),
++                Au::zero,
++                own_inline_stretch_size,
++                || {
++                    let constraint_space = ConstraintSpace::new(
++                        SizeConstraint::default(),
++                        &style,
++                        preferred_aspect_ratio,
++                    );
++                    self.inline_content_sizes(layout_context, &constraint_space)
++                        .sizes
++                },
++                is_table,
++                || None,
++            );
++            let own_automatic_block_size = inline_axis_solver.automatic_size();
++            let tentative_own_block_size = inline_axis_solver.computed_sizes.resolve_extrinsic(
++                own_automatic_block_size,
++                Au::zero(),
++                own_block_stretch_size,
++            );
++            let containing_block_for_children = ContainingBlock {
++                size: ContainingBlockSize::new(own_inline_size, tentative_own_block_size),
++                style: &style,
++            };
++            let lazy_own_block_size = LazySize::new(
++                &inline_axis_solver.computed_sizes,
++                LogicalAxis::Block,
++                own_automatic_block_size,
++                Au::zero,
++                own_block_stretch_size,
++                is_table,
++                None,
++            );
++            let mut positioning_context = PositioningContext::default();
++            let layout = self.layout(
++                layout_context,
++                &mut positioning_context,
++                &containing_block_for_children,
++                &containing_block.into(),
++                preferred_aspect_ratio,
++                &lazy_own_block_size,
++            );
++            let content_size = LogicalVec2 {
++                inline: lazy_own_block_size.resolve(|| layout.content_block_size),
++                block: own_inline_size,
++            };
++            return self.place_absolute(
++                layout_context,
++                &inline_axis_solver,
++                &block_axis_solver,
++                content_size,
++                &pbm,
++                style,
++                layout.fragments,
++                layout.specific_layout_info,
++                positioning_context,
++                original_parent_writing_mode,
++                containing_block_writing_mode,
++            );
++        }
++
+         // The block size can depend on layout results, so we only solve it tentatively,
+         // we may have to resolve it properly later on.
+         let block_automatic_size = block_axis_solver.automatic_size();
+@@ -783,7 +857,6 @@ impl IndependentFormattingContext {
+             size: ContainingBlockSize::new(inline_size, tentative_block_size),
+             style: &style,
+         };
+-        // TODO: https://drafts.csswg.org/css-writing-modes/#orthogonal-flows
+ 
+         let mut positioning_context = PositioningContext::default();
+         let lazy_block_size = LazySize::new(
+@@ -882,6 +955,64 @@ impl IndependentFormattingContext {
+         positioning_context.layout_collected_children(layout_context, &mut new_box_fragment);
+         (new_box_fragment.into(), content_rect, positioning_context)
+     }
++
++    /// The end of [`Self::layout_as_absolute`] for a box in an orthogonal flow, whose content
++    /// size (in the containing block's axes) is known: margins, position and fragment.
++    #[expect(clippy::too_many_arguments)]
++    fn place_absolute(
++        &self,
++        layout_context: &LayoutContext,
++        inline_axis_solver: &AbsoluteAxisSolver,
++        block_axis_solver: &AbsoluteAxisSolver,
++        content_size: LogicalVec2<Au>,
++        pbm: &PaddingBorderMargin,
++        style: ServoArc<ComputedValues>,
++        fragments: FragmentChildren,
++        specific_layout_info: Option<SpecificLayoutInfo>,
++        mut positioning_context: PositioningContext,
++        original_parent_writing_mode: WritingMode,
++        containing_block_writing_mode: WritingMode,
++    ) -> (Arc<BoxFragment>, LogicalRect<Au>, PositioningContext) {
++        let inline_margins = inline_axis_solver.solve_margins(content_size.inline);
++        let block_margins = block_axis_solver.solve_margins(content_size.block);
++        let margin = LogicalSides {
++            inline_start: inline_margins.start,
++            inline_end: inline_margins.end,
++            block_start: block_margins.start,
++            block_end: block_margins.end,
++        };
++        let pb = pbm.padding + pbm.border;
++        let margin_rect_size = content_size + pbm.padding_border_sums + margin.sum();
++        let inline_origin = inline_axis_solver.origin_for_margin_box(
++            margin_rect_size.inline,
++            style.writing_mode,
++            original_parent_writing_mode,
++            containing_block_writing_mode,
++        );
++        let block_origin = block_axis_solver.origin_for_margin_box(
++            margin_rect_size.block,
++            style.writing_mode,
++            original_parent_writing_mode,
++            containing_block_writing_mode,
++        );
++        let content_rect = LogicalRect {
++            start_corner: LogicalVec2 {
++                inline: inline_origin + margin.inline_start + pb.inline_start,
++                block: block_origin + margin.block_start + pb.block_start,
++            },
++            size: content_size,
++        };
++        let mut new_box_fragment = BoxFragment::new(
++            self.base_fragment_info(),
++            style,
++            fragments,
++            content_size.to_physical_size(containing_block_writing_mode),
++            PhysicalBoxSides::from_pbm(pbm, margin, containing_block_writing_mode),
++            specific_layout_info,
++        );
++        positioning_context.layout_collected_children(layout_context, &mut new_box_fragment);
++        (new_box_fragment.into(), content_rect, positioning_context)
++    }
+ }
+ 
+ #[derive(Clone, Copy, Debug)]
