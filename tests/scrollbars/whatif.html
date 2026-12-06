@@ -6,5 +6,6 @@
 <div class="box" id="rtl" dir="rtl"></div>
 <div class="box" id="late"></div>
 <iframe id="fr" style="width:260px;height:160px;border:1px solid #888;margin:8px;vertical-align:top" srcdoc="<body style='font:15px sans-serif'><script>for(let i=1;i<=40;i++)document.write('<p>iframe '+i+'</p>')</script>"></iframe>
+<div class="box" id="holder"><p>iframe อยู่ข้างล่าง: เลื่อนกล่องนี้ลงไปหา (แถบของ iframe ต้องไม่โผล่ก่อนเห็น)</p><div style="height:220px"></div><iframe style="width:220px;height:120px;border:1px solid #888" srcdoc="<body style='font:15px sans-serif'><script>for(let i=1;i<=40;i++)document.write('<p>ใน '+i+'</p>')</script>"></iframe></div>
 <script>for(const id of ['inner','rtl','late']){let h='';for(let i=1;i<=30;i++)h+='<p>'+id+' '+i+'</p>';document.getElementById(id).innerHTML=h}
 setTimeout(()=>document.body.classList.add('late'),1500)</script>

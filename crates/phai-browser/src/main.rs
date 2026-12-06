@@ -184,6 +184,13 @@ fn main() {
                             phai_app::click_with(&mut b, x, y, 0x111);
                         }
                     }
+                    // `--wheel X,Y,NOTCHES`: the wheel turned there (down when NOTCHES > 0)
+                    "--wheel" => {
+                        let mut it = w[1].split(',').filter_map(|v| v.trim().parse::<f32>().ok());
+                        if let (Some(x), Some(y), Some(n)) = (it.next(), it.next(), it.next()) {
+                            phai_app::Program::pointer(&mut b, phai_app::Pointer::Wheel(x as i32, y as i32, 0.0, 48.0 * n));
+                        }
+                    }
                     "--type" => {
                         for c in w[1].chars() {
                             phai_app::key(&mut b, Key::Char(c), None);
@@ -233,7 +240,7 @@ fn main() {
             }
         }
         Some(a) if a.starts_with("--") => {
-            eprintln!("usage: phai-browser [URL] | --private [URL] | --window OUT.png URL [SECONDS] [--tab URL] [--click X,Y] [--type WORDS] [--key KEY] | --picture URL OUT.ppm [WIDTH HEIGHT SECONDS]");
+            eprintln!("usage: phai-browser [URL] | --private [URL] | --window OUT.png URL [SECONDS] [--tab URL] [--click X,Y] [--wheel X,Y,NOTCHES] [--type WORDS] [--key KEY] | --picture URL OUT.ppm [WIDTH HEIGHT SECONDS]");
             std::process::exit(2);
         }
         given => {

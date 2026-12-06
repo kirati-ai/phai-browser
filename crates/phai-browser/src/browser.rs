@@ -1860,8 +1860,8 @@ fn own_page_name(url: &str) -> Option<String> {
 enum Scroller {
     /// The page itself (its viewport)
     Page,
-    /// A box inside it, by its id in Servo's scroll tree
-    Box(u64),
+    /// A box inside it, or an iframe's document: its frame and its id in that frame's scroll tree
+    Box((u32, u32), u64),
 }
 
 struct Bar {
@@ -1910,12 +1910,12 @@ fn overlap(a: Rect, b: Rect) -> Rect {
 impl Browser {
     /// The scroll state along one bar: offset, scrolling area, viewport, in CSS pixels.
     fn scroll_along(&self, at: Scroller, vertical: bool) -> (f32, f32, f32) {
-        let (offset, area, port) = match at {
+        let state = match at {
             Scroller::Page => {
                 let s = self.scroll_seen.unwrap_or_default();
                 if vertical { (s[1], s[3], s[5]) } else { (s[0], s[2], s[4]) }
             }
-            Scroller::Box(id) => match self.boxes_seen.iter().find(|b| b.id == id) {
+            Scroller::Box(frame, id) => match self.boxes_seen.iter().find(|b| b.frame == frame && b.id == id) {
                 Some(b) => {
                     let i = vertical as usize;
                     (b.offset[i], b.area[i], b.port[2 + i])
@@ -1923,12 +1923,15 @@ impl Browser {
                 None => (0.0, 0.0, 0.0),
             },
         };
-        // the thumb held is drawn where the pointer puts it, not a frame behind
-        let offset = match self.scroll_drag {
-            Some((a, v, _, _, asked)) if a == at && v == vertical => asked,
-            _ => offset,
-        };
-        (offset, area, port)
+        self.held_at(at, vertical, state)
+    }
+
+    /// A scroll state with the thumb held drawn where the pointer puts it, not a frame behind.
+    fn held_at(&self, at: Scroller, vertical: bool, (offset, area, port): (f32, f32, f32)) -> (f32, f32, f32) {
+        match self.scroll_drag {
+            Some((a, v, _, _, asked)) if a == at && v == vertical => (asked, area, port),
+            _ => (offset, area, port),
+        }
     }
 
     /// The bars' thickness and their arrows' length, in the window's units: the page's own
@@ -1956,23 +1959,28 @@ impl Browser {
             let (thick, arrow) = self.bar_size(&b.look);
             let px = |v: f32| (v * zoom).round() as i32;
             let area = Rect::new(r.x + px(b.port[0]), r.y + px(b.port[1]), px(b.port[2]), px(b.port[3]));
+            // what of it is seen: inside the boxes and frames around it, and the window
+            let seen = overlap(Rect::new(r.x + px(b.seen[0]), r.y + px(b.seen[1]), px(b.seen[2]), px(b.seen[3])), r);
             // too small for a bar, or not seen at all
-            if area.w < thick * 3 || area.h < thick * 3 || overlap(area, r).w == 0 || overlap(area, r).h == 0 {
+            if area.w < thick * 3 || area.h < thick * 3 || seen.w == 0 || seen.h == 0 {
                 continue;
             }
-            self.bars_in(Scroller::Box(b.id), area, b.axes[1], b.axes[0], b.look, &mut bars);
+            // its state straight from it (a page may have thousands of boxes: no search per bar)
+            let states = [(b.offset[0], b.area[0], b.port[2]), (b.offset[1], b.area[1], b.port[3])];
+            self.bars_in(Scroller::Box(b.frame, b.id), area, seen, b.axes[1], b.axes[0], b.look, states, &mut bars);
         }
         if let Some(s) = self.scroll_seen.filter(|_| !self.scroll_look.hidden) {
             let tall = s[3] > s[5] + 1.0 && s[5] > 0.0;
             let wide = s[2] > s[4] + 1.0 && s[4] > 0.0;
-            self.bars_in(Scroller::Page, r, tall, wide, self.scroll_look, &mut bars);
+            let states = [(s[0], s[2], s[4]), (s[1], s[3], s[5])];
+            self.bars_in(Scroller::Page, r, r, tall, wide, self.scroll_look, states, &mut bars);
         }
         bars
     }
 
-    /// The bars of one scroller whose scrollport is `r` in the window.
-    fn bars_in(&self, at: Scroller, r: Rect, tall: bool, wide: bool, look: servo::ScrollbarLook, bars: &mut Vec<Bar>) {
-        let window = self.page_rect();
+    /// The bars of one scroller whose scrollport is `r` in the window, of which `shown` is seen.
+    #[allow(clippy::too_many_arguments)]
+    fn bars_in(&self, at: Scroller, r: Rect, shown: Rect, tall: bool, wide: bool, look: servo::ScrollbarLook, states: [(f32, f32, f32); 2], bars: &mut Vec<Bar>) {
         let (thick, arrow) = self.bar_size(&look);
         for vertical in [true, false] {
             if !(if vertical { tall } else { wide }) {
@@ -1980,10 +1988,16 @@ impl Browser {
             }
             // with both, each leaves the corner to the other
             let corner = if tall && wide { thick } else { 0 };
-            let track = if vertical { Rect::new(r.x + r.w - thick, r.y, thick, r.h - corner) } else { Rect::new(r.x, r.y + r.h - thick, r.w - corner, thick) };
+            // a right-to-left box has its vertical bar on the left, and the corner there
+            let track = match (vertical, look.left) {
+                (true, false) => Rect::new(r.x + r.w - thick, r.y, thick, r.h - corner),
+                (true, true) => Rect::new(r.x, r.y, thick, r.h - corner),
+                (false, false) => Rect::new(r.x, r.y + r.h - thick, r.w - corner, thick),
+                (false, true) => Rect::new(r.x + corner, r.y + r.h - thick, r.w - corner, thick),
+            };
             let length = if vertical { track.h } else { track.w };
             let room_all = (length - 2 * arrow).max(0);
-            let (offset, area, port) = self.scroll_along(at, vertical);
+            let (offset, area, port) = self.held_at(at, vertical, states[vertical as usize]);
             if area <= 0.0 || port <= 0.0 {
                 continue;
             }
@@ -1995,7 +2009,7 @@ impl Browser {
             } else {
                 (Rect::new(track.x + at_px, track.y, size, thick), Rect::new(track.x, track.y, arrow, thick), Rect::new(track.x + track.w - arrow, track.y, arrow, thick))
             };
-            let seen = overlap(track, window);
+            let seen = overlap(track, shown);
             bars.push(Bar { at, vertical, track, thumb, less, more, seen, look });
         }
     }
@@ -2152,8 +2166,8 @@ impl Browser {
         let r = self.page_rect();
         let Some(p) = &self.page else { return };
         match at {
-            Scroller::Box(id) => {
-                if vertical { p.scroll_box_by(id, 0.0, css) } else { p.scroll_box_by(id, css, 0.0) }
+            Scroller::Box(frame, id) => {
+                if vertical { p.scroll_box_by(frame, id, 0.0, css) } else { p.scroll_box_by(frame, id, css, 0.0) }
             }
             Scroller::Page => {
                 let device = css * p.zoom() * p.scale();

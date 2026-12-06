@@ -947,46 +947,44 @@ phai-browser --wpt-chrome servo\tests\wpt\tests servo-deps\wpt-results\phai-css.
   lines Windows is set to (here 8) times 5 % of what is seen (percent-based scrolling); it was a
   fixed 100 px.
 
-## 2026-12-06, evening: scrollbar "what if..." work, stopped half way (the owner: "พอก่อน เขียนไว้ใน handoff")
+## 2026-12-06, evening: scrollbar "what if..." work (the owner: "พอก่อน เขียนไว้ใน handoff", then "อ่าน handoff แล้วทำต่อ", "ทำต่อให้จบเลย")
 
 - New standing rule from the owner, now in D:\Project.Rust\CLAUDE.md, every repository's CLAUDE.md
   and the AGENTS.md copies (all committed in each repository): **Think ahead: "what if..."**:
   list every way it can go and how much it must bear, and write the code for each in the same
   change. This work is that rule applied to the scrollbars.
-- **Not built, not tested, not committed** (the build was stopped on the owner's word). The Servo
-  side is in `servo/` (not in git) and saved as `patches/servo/0020-scrollbar-what-ifs.patch.wip`
-  (on top of 0001-0019; rename it to `.patch` once it builds and passes). The browser side is
-  uncommitted in `crates/phai-browser/src/browser.rs` and `page.rs`. Last build error, fixed but
-  not rebuilt: `LayoutRect` not in scope in `paint/webview_renderer.rs`
-  (`pipeline_to_root_viewport`), now written `webrender_api::units::LayoutRect`.
-- What it covers (each "what if"):
-  1. A script or a late stylesheet changes only the scrollbar rules, no box rebuilt: layout now
-     works the look out again whenever an element is restyled
-     (`layout/traversal.rs` calls `dom_traversal::note_scrollbar_look`), the root's too
-     (kept under `ROOT_SCROLLBAR_LOOK` in the same map; `BoxTree::layout` takes it from there).
-  2. A box inside another scrolled out of view: `ScrollTree::scroll_boxes` gives `seen`, the
-     part inside every scrollport around it (and its frame); the browser clips to it.
-  3. Right-to-left boxes: `ScrollbarLook::left`, the vertical bar on the left (the viewport's stays
-     right, as Chrome's).
-  4. Iframes: `WebViewRenderer::scroll_boxes` walks every pipeline of the frame tree
-     (`pipeline_to_root_viewport`: transform and visible clip through the iframes); an iframe
-     document's own viewport is one of the boxes; `ScrollBox::frame` + `id`, and
-     `WebView::scroll_box_by(frame, id, ...)` scrolls the right document.
-  5. How much it must bear: looks looked up by hash (`scroll_boxes`), no search per bar in the
-     browser (`bars_in` takes the state), and the layout's map of looks pruned to the scroll nodes
-     of each new scroll tree (`layout_impl.rs`, after `StackingContextTree::new`), so a page
-     that keeps making and dropping boxes does not grow it. One lazy cascade per restyled scroll
-     box at most when it has no `::-webkit-scrollbar` width.
-- To finish: build (`tools/build.ps1`), then test with the pages in `tests/scrollbars/`:
-  - `whatif.html`: nested boxes (the inner bar must stay inside the outer box when scrolled away),
-    an `rtl` box (bar on the left), a box whose thumb turns red 1.5 s after load (a class added by
-    script: the look must change), an iframe (its document gets a bar and scrolls by it).
-  - `many.html`: 3000 boxes with their own look, one made and one dropped every 50 ms: the window
-    must stay smooth and memory flat (time a tick; watch the map not grow).
-  - `colors.html`, `boxes.html`: the earlier checks (own colours, hover #00c853, track clicks).
-  - monrak.net still pink (#e7c3d6 on #fbf6f9, #e4007f hovered).
-  Then regenerate the patch (`scratchpad mkpatch.sh` style: diff against HEAD with 0001-0019
-  applied; check every patch applies and nothing is left uncovered), README row, commit.
+- Done, built and tried: patches/servo/0020 (README row), browser.rs and page.rs (`Scroller::Box`
+  carries the frame; `bars_in` takes each box's state, no search per bar; `seen` clips each bar).
+  Each "what if", and how it was checked (`tests/scrollbars/`, off screen with `--window`, a
+  scratch `PHAI_BROWSER_HOME`):
+  1. A script or a late stylesheet changes only the scrollbar rules: layout works the look out
+     again whenever an element is restyled (`traversal.rs` -> `dom_traversal::note_scrollbar_look`);
+     a look that changed (and only one that was there before, so a pruned look does not count as
+     new at every hover) sets `LayoutContext::scrollbar_looks_changed`, which rebuilds the scroll
+     tree, as no box is damaged. The scroll tree takes the looks from the layout's map after it is
+     built (`layout_impl.rs`), not from the fragment tree, which only a relayout makes. Found by
+     the test: before this the thumb stayed grey. whatif.html: the thumb turns red (#d50000)
+     1.5 s after load.
+  2. Boxes inside boxes scrolled out of view: `ScrollBox::seen`, worked out in one pass over the
+     scroll tree (parents come before children: no walk up from every box). Checked: the outer box
+     scrolled to its end, the inner box's bar went with it.
+  3. Right-to-left boxes: `ScrollbarLook::left`, the bar on the left (and its arrows when hovered);
+     the viewport's stays right. Checked, and a track click pages it.
+  4. Iframes: every pipeline of the frame tree (`pipeline_to_root_viewport`), clipped by the
+     iframe's box and by the parent's scroll boxes around it (`ScrollTree::seen_of`: an iframe in
+     a box scrolled away shows no bar). Checked: the iframe's track click pages the iframe's
+     document only; an iframe at the bottom of a box (`#holder`, new in whatif.html) gets its bar
+     only once scrolled into view, cut at the box's edge.
+  5. How much it bears: many.html (3000 boxes with their own look, one made and one dropped every
+     50 ms): memory 332 -> 347 MB over a minute and flat; CPU 1.40 cores, the same as the page
+     without the webkit look (1.48) and with `overflow: hidden` (1.46): the cost is Servo's
+     relayout of 3000 boxes, not the bars.
+  - The earlier checks again: colors.html (green webkit, blue scrollbar-color, none, plain),
+    boxes.html (track clicks page each box, the page stays), monrak.net still #e7c3d6 on #fbf6f9.
+  - All 20 patches apply to Servo's HEAD in order and give exactly the 67 changed files in `servo/`.
+- `--window ... --wheel X,Y,NOTCHES` (main.rs): the wheel turned at a point, for such tests.
 - Not handled yet, to weigh: a box's bar is drawn over the page, so content placed over a scroll
-  box (a fixed header) would have the box's bar on top of it; Chrome draws it in the box's own
-  paint order. Doing it right means Servo drawing the bars in its display list.
+  box (a fixed header, a menu) would have the box's bar on top of it; Chrome draws it in the box's
+  own paint order. Doing it right means Servo drawing the bars in its display list (then the
+  hover look and the clipping come for free, and transformed boxes get their bars turned too:
+  today a rotated scroll box's bar is drawn upright on its bounding box).

@@ -948,9 +948,10 @@ impl Page {
         self.tab().webview.scroll_boxes()
     }
 
-    /// Scrolls a box inside the shown page (from `scroll_boxes`) by CSS pixels.
-    pub fn scroll_box_by(&self, id: u64, across: f32, down: f32) {
-        self.tab().webview.scroll_box_by(id, across, down);
+    /// Scrolls a box inside the shown page or one of its iframes (its frame and id, from
+    /// `scroll_boxes`) by CSS pixels.
+    pub fn scroll_box_by(&self, frame: (u32, u32), id: u64, across: f32, down: f32) {
+        self.tab().webview.scroll_box_by(frame, id, across, down);
     }
 
     /// How the shown page wants its scrollbar drawn (`scrollbar-color`, `scrollbar-width`,

@@ -1,8 +1,23 @@
+diff --git a/components/layout/context.rs b/components/layout/context.rs
+index 5872579..bd59ab4 100644
+--- a/components/layout/context.rs
++++ b/components/layout/context.rs
+@@ -69,6 +69,10 @@ pub(crate) struct LayoutContext<'a> {
+ 
+     /// How each box that scrolls wants its scrollbar drawn (kept by the layout across reflows).
+     pub scrollbar_looks: ScrollbarLooks,
++
++    /// A scrollbar's look changed while restyling (a script or a stylesheet that touched only
++    /// `::-webkit-scrollbar` rules damages no box): the scroll tree is sent again.
++    pub scrollbar_looks_changed: std::sync::atomic::AtomicBool,
+ }
+ 
+ /// How each box that scrolls wants its scrollbar drawn, by its scroll id (its tag's display list
 diff --git a/components/layout/dom_traversal.rs b/components/layout/dom_traversal.rs
-index 9cfe5afb0..7c9d13954 100644
+index 9cfe5af..ba12373 100644
 --- a/components/layout/dom_traversal.rs
 +++ b/components/layout/dom_traversal.rs
-@@ -237,10 +237,23 @@ fn traverse_element<'dom>(
+@@ -237,16 +237,42 @@ fn traverse_element<'dom>(
      }
  }
  
@@ -14,22 +29,42 @@ index 9cfe5afb0..7c9d13954 100644
 -fn note_scrollbar_look(element: ServoLayoutNode<'_>, style: &ComputedValues, context: &LayoutContext) {
 +/// drawn, kept by its scroll id for the scroll tree (an embedder draws them); the root element's
 +/// for the viewport. Called when its box is built and whenever it is restyled, so a script or a
-+/// stylesheet that changes only the scrollbar's colours is seen too.
++/// stylesheet that changes only the scrollbar's colours is seen too. A look that changed sets
++/// `scrollbar_looks_changed`, so the scroll tree is sent again even when no box is damaged.
 +pub(crate) fn note_scrollbar_look(element: ServoLayoutNode<'_>, style: &ComputedValues, context: &LayoutContext) {
 +    use layout_api::LayoutElement;
      use style::values::computed::Overflow;
++    // only a look that was there and is now different: a box that starts or stops scrolling is
++    // damaged anyway, and a look pruned with no scroll node behind it (the body's, when its
++    // overflow goes to the viewport) must not count as new at each restyle
++    let changed = |previous: Option<paint_api::display_list::ScrollbarLook>, now: paint_api::display_list::ScrollbarLook| {
++        if previous.is_some_and(|previous| previous != now) {
++            context
++                .scrollbar_looks_changed
++                .store(true, std::sync::atomic::Ordering::Relaxed);
++        }
++    };
 +    if element.as_element().is_some_and(|e| e.is_root()) {
 +        let mut look = crate::flow::scrollbar_look(context, element, style);
 +        // the viewport's bar stays at the right, whatever the page's direction, as Chrome's
 +        look.left = false;
-+        context.scrollbar_looks.lock().insert(ROOT_SCROLLBAR_LOOK, look);
++        let previous = context.scrollbar_looks.lock().insert(ROOT_SCROLLBAR_LOOK, look);
++        changed(previous, look);
 +        return;
 +    }
      let box_style = style.get_box();
      let scrolls = |o: Overflow| matches!(o, Overflow::Auto | Overflow::Scroll);
      let id = crate::fragment_tree::Tag::from(element).to_display_list_fragment_id();
+     if scrolls(box_style.overflow_x) || scrolls(box_style.overflow_y) {
+         let look = crate::flow::scrollbar_look(context, element, style);
+-        context.scrollbar_looks.lock().insert(id, look);
++        let previous = context.scrollbar_looks.lock().insert(id, look);
++        changed(previous, look);
+     } else {
+         context.scrollbar_looks.lock().remove(&id);
+     }
 diff --git a/components/layout/flow/root.rs b/components/layout/flow/root.rs
-index 198851e15..375a7ed46 100644
+index 198851e..375a7ed 100644
 --- a/components/layout/flow/root.rs
 +++ b/components/layout/flow/root.rs
 @@ -94,7 +94,13 @@ impl BoxTree {
@@ -79,34 +114,67 @@ index 198851e15..375a7ed46 100644
      }
  }
 diff --git a/components/layout/layout_impl.rs b/components/layout/layout_impl.rs
-index 9556f11bf..afae9bebe 100644
+index 9556f11..6210139 100644
 --- a/components/layout/layout_impl.rs
 +++ b/components/layout/layout_impl.rs
-@@ -1648,6 +1648,22 @@ impl LayoutThread {
+@@ -1393,6 +1393,7 @@ impl LayoutThread {
+             device_size: reflow_request.viewport_details.device_size.cast_unit(),
+             counters: Default::default(),
+             scrollbar_looks: self.scrollbar_looks.clone(),
++            scrollbar_looks_changed: Default::default(),
+         };
+ 
+         let restyle = reflow_request
+@@ -1489,6 +1490,15 @@ impl LayoutThread {
+         if damage.contains(LayoutDamage::RebuildStackingContextTree) {
+             self.need_new_stacking_context_tree.set(true);
+         }
++        // only a scrollbar's look changed (no box damaged): the scroll tree that carries the
++        // looks is built and sent again
++        if layout_context
++            .scrollbar_looks_changed
++            .load(std::sync::atomic::Ordering::Relaxed)
++        {
++            self.need_new_stacking_context_tree.set(true);
++            self.need_new_display_list.set(true);
++        }
+         if damage.contains(LayoutDamage::Repaint) {
+             self.need_new_display_list.set(true);
+         }
+@@ -1648,6 +1658,31 @@ impl LayoutThread {
                  .debug_print();
          }
  
 +        // the looks of boxes that no longer scroll, or are gone, go too: a page that keeps making
-+        // and dropping boxes must not keep them all
++        // and dropping boxes must not keep them all. What stays goes with the scroll tree, as it
++        // is now (a look that changed with no relayout is not in the fragment tree)
 +        {
-+            let scrolling: rustc_hash::FxHashSet<u64> = new_stacking_context_tree
-+                .paint_info
-+                .scroll_tree
++            let scroll_tree = &mut new_stacking_context_tree.paint_info.scroll_tree;
++            let scrolling: rustc_hash::FxHashSet<u64> = scroll_tree
 +                .nodes
 +                .iter()
 +                .filter_map(|node| node.external_id())
 +                .map(|id| id.0)
 +                .collect();
-+            self.scrollbar_looks.lock().retain(|id, _| {
++            let mut looks = self.scrollbar_looks.lock();
++            looks.retain(|id, _| {
 +                *id == crate::dom_traversal::ROOT_SCROLLBAR_LOOK || scrolling.contains(id)
 +            });
++            if let Some(root) = looks.get(&crate::dom_traversal::ROOT_SCROLLBAR_LOOK) {
++                scroll_tree.root_scrollbar = *root;
++            }
++            scroll_tree.box_scrollbars = looks
++                .iter()
++                .filter(|(id, _)| **id != crate::dom_traversal::ROOT_SCROLLBAR_LOOK)
++                .map(|(id, look)| (*id, *look))
++                .collect();
 +        }
 +
          *stacking_context_tree = Some(new_stacking_context_tree);
  
          // The stacking context tree is up-to-date again.
 diff --git a/components/layout/traversal.rs b/components/layout/traversal.rs
-index 6066fd16a..49c11e331 100644
+index 6066fd1..49c11e3 100644
 --- a/components/layout/traversal.rs
 +++ b/components/layout/traversal.rs
 @@ -205,6 +205,13 @@ pub(crate) fn compute_damage_and_rebuild_box_tree_below_dirty_root<'dom>(
@@ -124,7 +192,7 @@ index 6066fd16a..49c11e331 100644
          node,
          from_parent: damage_from_parent,
 diff --git a/components/paint/paint.rs b/components/paint/paint.rs
-index 82fd24c49..3c6df87a2 100644
+index 82fd24c..3c6df87 100644
 --- a/components/paint/paint.rs
 +++ b/components/paint/paint.rs
 @@ -875,12 +875,20 @@ impl Paint {
@@ -150,7 +218,7 @@ index 82fd24c49..3c6df87a2 100644
              webrender_api::units::LayoutVector2D::new(across, down),
          );
 diff --git a/components/paint/painter.rs b/components/paint/painter.rs
-index 527700f9b..50a9a2bc2 100644
+index 527700f..50a9a2b 100644
 --- a/components/paint/painter.rs
 +++ b/components/paint/painter.rs
 @@ -1485,11 +1485,17 @@ impl Painter {
@@ -174,10 +242,10 @@ index 527700f9b..50a9a2bc2 100644
              self.maybe_send_scroll_and_dynamic_property_updates_transaction(false, scroll_results);
          }
 diff --git a/components/paint/webview_renderer.rs b/components/paint/webview_renderer.rs
-index eeadf143d..817985df3 100644
+index eeadf14..7d2cde0 100644
 --- a/components/paint/webview_renderer.rs
 +++ b/components/paint/webview_renderer.rs
-@@ -1073,34 +1073,87 @@ impl WebViewRenderer {
+@@ -1073,34 +1073,92 @@ impl WebViewRenderer {
          ])
      }
  
@@ -223,11 +291,16 @@ index eeadf143d..817985df3 100644
 +            let step = FastLayoutTransform::identity()
 +                .then_translate(iframe_rect.top_left().to_vector())
 +                .then(&pipeline_transform);
-+            // what was seen, now in the parent's coordinates, and inside the iframe's box there
++            // what was seen, now in the parent's coordinates, and inside the iframe's box there,
++            // itself inside the parent's scroll boxes around it (scrolled away: nothing seen)
 +            let frame = pipeline_transform
 +                .to_transform()
 +                .outer_transformed_rect(&iframe_rect.to_rect())?
 +                .to_box2d();
++            let frame = match parent_details.scroll_tree.seen_of(*iframe_spatial_node) {
++                Some(around) => frame.intersection(&around).unwrap_or_default(),
++                None => webrender_api::units::LayoutRect::default(),
++            };
 +            clip = Some(match clip {
 +                Some(seen) => step
 +                    .to_transform()
@@ -283,7 +356,7 @@ index eeadf143d..817985df3 100644
                  external_scroll_id,
              },
 diff --git a/components/servo/webview.rs b/components/servo/webview.rs
-index 77c9a006d..7e830d38f 100644
+index 77c9a00..7e830d3 100644
 --- a/components/servo/webview.rs
 +++ b/components/servo/webview.rs
 @@ -631,10 +631,12 @@ impl WebView {
@@ -304,7 +377,7 @@ index 77c9a006d..7e830d38f 100644
  
      /// How the page wants its scrollbar drawn: its `scrollbar-color` and `scrollbar-width`, or
 diff --git a/components/shared/paint/display_list.rs b/components/shared/paint/display_list.rs
-index af9eec952..7c31e0fcd 100644
+index af9eec9..3499521 100644
 --- a/components/shared/paint/display_list.rs
 +++ b/components/shared/paint/display_list.rs
 @@ -508,10 +508,15 @@ pub struct ScrollTree {
@@ -334,7 +407,7 @@ index af9eec952..7c31e0fcd 100644
      /// `scrollbar-width: none`, or `::-webkit-scrollbar` not shown: no scrollbar drawn.
      pub hidden: bool,
  }
-@@ -739,18 +746,35 @@ impl ScrollTree {
+@@ -739,18 +746,49 @@ impl ScrollTree {
          }))
      }
  
@@ -352,18 +425,33 @@ index af9eec952..7c31e0fcd 100644
 +        clip: Option<LayoutRect>,
 +        viewport_too: bool,
 +    ) -> Vec<ScrollBox> {
-+        // a scroll node's scrollport where the page's viewport shows it
-+        let port_of = |parent: ScrollTreeNodeId, info: &ScrollableNodeInfo| {
-+            self.cumulative_node_to_root_transform(parent)
-+                .then(to_root)
-+                .to_transform()
-+                .outer_transformed_rect(&info.clip_rect.to_rect())
-+        };
 +        // looked up once each: a page may have thousands of boxes
 +        let looks: FxHashMap<u64, ScrollbarLook> = self.box_scrollbars.iter().copied().collect();
++        // what of each node is seen, in one pass (parents come before their children), so deep
++        // nesting costs no walk up from every box
++        let everything = euclid::Rect::new(
++            euclid::Point2D::new(-1.0e9, -1.0e9),
++            euclid::Size2D::new(2.0e9, 2.0e9),
++        );
++        let mut seen_in: Vec<Option<euclid::Rect<f32, LayoutPixel>>> =
++            Vec::with_capacity(self.nodes.len());
++        for node in &self.nodes {
++            let around = match node.parent {
++                Some(parent) => seen_in[parent.index],
++                None => Some(clip.map_or(everything, |clip| clip.to_rect())),
++            };
++            seen_in.push(match (&node.info, node.parent, around) {
++                (SpatialTreeNodeInfo::Scroll(info), Some(parent), Some(shown)) => self
++                    .scrollport_through(parent, info, to_root)
++                    .and_then(|port| shown.intersection(&port)),
++                _ => around,
++            });
++        }
          self.nodes
              .iter()
-             .filter_map(|node| {
+-            .filter_map(|node| {
++            .enumerate()
++            .filter_map(|(index, node)| {
                  let SpatialTreeNodeInfo::Scroll(ref info) = node.info else {
                      return None;
                  };
@@ -375,7 +463,7 @@ index af9eec952..7c31e0fcd 100644
                      return None;
                  }
                  let axes = [
-@@ -762,22 +786,37 @@ impl ScrollTree {
+@@ -762,22 +800,23 @@ impl ScrollTree {
                  if !axes[0] && !axes[1] {
                      return None;
                  }
@@ -383,23 +471,9 @@ index af9eec952..7c31e0fcd 100644
 -                    .cumulative_node_to_root_transform(parent)
 -                    .to_transform()
 -                    .outer_transformed_rect(&info.clip_rect.to_rect())?;
-+                let port = port_of(parent, info)?;
++                let port = self.scrollport_through(parent, info, to_root)?;
 +                // what of it is seen: inside the scrollports of the boxes around it, and the clip
-+                let mut seen = Some(port);
-+                let mut up = Some(parent);
-+                while let (Some(id), Some(shown)) = (up, seen) {
-+                    let around = self.get_node(id);
-+                    if let (SpatialTreeNodeInfo::Scroll(outer), Some(outer_parent)) =
-+                        (&around.info, around.parent)
-+                    {
-+                        seen = port_of(outer_parent, outer).and_then(|r| shown.intersection(&r));
-+                    }
-+                    up = around.parent;
-+                }
-+                if let (Some(clip), Some(shown)) = (clip, seen) {
-+                    seen = shown.intersection(&clip.to_rect());
-+                }
-+                let seen = seen?;
++                let seen = seen_in[index]?;
 +                let look = if is_viewport {
 +                    self.root_scrollbar
 +                } else {
@@ -423,10 +497,44 @@ index af9eec952..7c31e0fcd 100644
                  })
              })
              .collect()
-@@ -798,6 +837,8 @@ impl ScrollTree {
+@@ -798,6 +837,42 @@ impl ScrollTree {
          )
      }
  
++    /// A scroll node's scrollport (its parent given) in the coordinates `to_root` takes this
++    /// tree's root to.
++    fn scrollport_through(
++        &self,
++        parent: ScrollTreeNodeId,
++        info: &ScrollableNodeInfo,
++        to_root: &FastLayoutTransform,
++    ) -> Option<euclid::Rect<f32, LayoutPixel>> {
++        self.cumulative_node_to_root_transform(parent)
++            .then(to_root)
++            .to_transform()
++            .outer_transformed_rect(&info.clip_rect.to_rect())
++    }
++
++    /// What of a node's content is seen inside the scrollports of the scroll nodes it is in, the
++    /// node's own included, in this tree's root coordinates: `None` when nothing is (an iframe
++    /// in a box scrolled away), the whole plane when no scrollport is around it.
++    pub fn seen_of(&self, node: ScrollTreeNodeId) -> Option<LayoutRect> {
++        let mut seen = euclid::Rect::new(
++            euclid::Point2D::new(-1.0e9, -1.0e9),
++            euclid::Size2D::new(2.0e9, 2.0e9),
++        );
++        let mut at = Some(node);
++        while let Some(id) = at {
++            let node = self.get_node(id);
++            if let (SpatialTreeNodeInfo::Scroll(info), Some(parent)) = (&node.info, node.parent) {
++                let port = self.scrollport_through(parent, info, &FastLayoutTransform::identity())?;
++                seen = seen.intersection(&port)?;
++            }
++            at = node.parent;
++        }
++        Some(seen.to_box2d())
++    }
++
 +    /// The scrolling node with the given [`ExternalScrollId`]: its scroll offset, scrolling area
 +    /// and scrollport, or `None` when there is no such node.
      pub fn scrollable_node(&self, id: ExternalScrollId) -> Option<&ScrollableNodeInfo> {
