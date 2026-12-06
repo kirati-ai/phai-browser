@@ -866,3 +866,31 @@ phai-browser --wpt-chrome servo\tests\wpt\tests servo-deps\wpt-results\phai-css.
 - asahi.com drew without its logo and photos in three builds alike this afternoon (the site, after
   many loads), Pantip, Phai ERP and Thai Wikipedia right.
 - Not pushed.
+
+## 2026-12-06: what vertical writing had left (the owner: "แก้ที่ ที่ยังค้าง ให้หมดก่อนเลย")
+
+- patches/servo/0017, patches/stylo/0007:
+  - **orthogonal table cells**: a cell whose writing mode differs from the table's gives its column
+    its laid-out block size, takes its own `fit-content` length along the row, is laid out across
+    the column's width; its fragment is built in its own axes (Stylo lets cells keep their own
+    writing mode; rows, columns, captions still take the table's). `vertical-align` in such cells
+    is not done yet.
+  - **baselines in vertical lines**: an inline-table or inline-block exports its central baseline;
+    the line aligned the middle of its box instead (Servo's central formula is for text). Now it
+    aligns the box's own baseline: inline-table-alignment and inline-block-alignment pass.
+  - **`text-combine-upright: digits <n>`**: Stylo parses it (a `calc()` of integers as written;
+    `calc(3 * 1.0)` is invalid) and layout combines runs of at most n ASCII digits. Compressed
+    combined text is drawn at full size into an isolated surface, then scaled (no seams), with
+    bounds as wide as the text (no clipped glyphs).
+  - **vertical scripts** (Mongolian, Phags-pa) and the spaces between their words stay sideways
+    under `text-orientation: upright`.
+- Vertical tables as a whole (row-progression-*, table-column-order-*) lay out right; the tests
+  still differ from their references in glyph edges only (the references are horizontal text
+  drawn with subpixel antialiasing, ours turned glyphs drawn in grey).
+- Measured: css-writing-modes 75.3 % to **76.8 %** (35.9 % this morning), css-tables 87.7 %
+  (85.7 % in the full run), css-inline 31.9 % to 33.8 %; CSS2 linebox, grid, flexbox unchanged.
+  One parsing test (`digits calc(4 / 2)`) fails by its own fault: two rules share one id.
+- Still open: Mongolian lines sit 2-3 px off their reference (Servo's central-baseline formula
+  with two fonts in one line); `vertical-align` in orthogonal cells; form controls' baselines in
+  vertical lines.
+- Real sites: Pantip, Phai ERP, Thai and Japanese Wikipedia right. Not pushed.

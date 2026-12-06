@@ -120,6 +120,9 @@ Each fix is re-measured on its modules (the same runner, the same rules) against
 
 | date | fix | module | before | after |
 |---|---|---|---|---|
+| 2026-12-06 | Orthogonal table cells, central baselines of atomics in vertical lines, `text-combine-upright: digits`, vertical scripts (patches/servo/0017, stylo/0007) | css-writing-modes | 75.3 % | 76.8 % |
+| | | css-tables | 85.7 % | 87.7 % |
+| | | css-inline | 31.9 % | 33.8 % |
 | 2026-12-06 | `text-combine-upright` (patches/servo/0016) | css-writing-modes | 74.5 % | 75.3 % |
 | 2026-12-06 | Orthogonal blocks beside floats; their percentages against the initial containing block (patches/servo/0015) | css-writing-modes | 72.9 % | 74.5 % |
 | 2026-12-06 | Absolutely positioned boxes in orthogonal flows; abspos and floats take neutral bidi levels in a line (patches/servo/0014) | css-writing-modes | 65.2 % | 72.9 % |

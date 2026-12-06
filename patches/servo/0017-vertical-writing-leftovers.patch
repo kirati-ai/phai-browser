@@ -1,0 +1,450 @@
+diff --git a/components/layout/display_list/mod.rs b/components/layout/display_list/mod.rs
+index 26a7b4ad6..03961ad17 100644
+--- a/components/layout/display_list/mod.rs
++++ b/components/layout/display_list/mod.rs
+@@ -1309,7 +1309,10 @@ impl Fragment {
+         // contain the inked portion of the glyphs. We assume that the descent and
+         // ascent are big enough and then just expand the advance-based boundaries by
+         // twice the size of the biggest advance in the advance dimention.
+-        let glyph_bounds = if writing_mode.is_vertical() {
++        let glyph_bounds = if let Some(width) = combined_width {
++            // combined text spreads across its whole width before it is compressed
++            rect.inflate(width, largest_advance)
++        } else if writing_mode.is_vertical() {
+             rect.inflate(largest_advance, largest_advance * 2)
+         } else {
+             rect.inflate(largest_advance * 2, Au::zero())
+@@ -1381,6 +1384,20 @@ impl Fragment {
+                         paired_with_perspective: false,
+                     },
+                 );
++                // drawn at its own size into a surface of its own, which is then compressed as
++                // a whole: glyphs compressed one by one left seams between them
++                builder.wr().push_stacking_context(
++                    spatial_id,
++                    PrimitiveFlags::default(),
++                    None,
++                    TransformStyle::Flat,
++                    MixBlendMode::Normal,
++                    &[],
++                    &[],
++                    RasterSpace::Local(1.0),
++                    StackingContextFlags::FORCED_ISOLATION,
++                    None,
++                );
+                 let scaled = CommonItemProperties {
+                     spatial_id,
+                     ..common
+@@ -1393,6 +1410,7 @@ impl Fragment {
+                     rgba(glyph_fill_color),
+                     None,
+                 );
++                builder.wr().pop_stacking_context();
+                 builder.wr().pop_reference_frame();
+             },
+             _ => builder.webrender_display_list_builder.push_text(
+diff --git a/components/layout/flow/inline/mod.rs b/components/layout/flow/inline/mod.rs
+index 67bb1b46a..079e9864e 100644
+--- a/components/layout/flow/inline/mod.rs
++++ b/components/layout/flow/inline/mod.rs
+@@ -2899,13 +2899,17 @@ impl IndependentFormattingContext {
+         }
+ 
+         let size = pbm_sums.sum() + logical_rect.size;
+-        let baseline_offset = self
+-            .pick_baseline(&fragment.baselines(container_writing_mode))
++        let picked_baseline = self.pick_baseline(&fragment.baselines(container_writing_mode));
++        let baseline_offset = picked_baseline
+             .map(|baseline| pbm_sums.block_start + baseline)
+             .unwrap_or(size.block);
+ 
+-        let (block_sizes, baseline_offset_in_parent) =
+-            self.get_block_sizes_and_baseline_offset(layout, size.block, baseline_offset);
++        let (block_sizes, baseline_offset_in_parent) = self.get_block_sizes_and_baseline_offset(
++            layout,
++            size.block,
++            baseline_offset,
++            picked_baseline.is_some(),
++        );
+ 
+         layout.update_unbreakable_segment_for_new_content(
+             &block_sizes,
+@@ -2957,6 +2961,7 @@ impl IndependentFormattingContext {
+         ifc: &InlineFormattingContextLayout,
+         block_size: Au,
+         baseline_offset_in_content_area: Au,
++        has_baseline: bool,
+     ) -> (LineBlockSizes, Au) {
+         let mut contribution = if !is_baseline_relative(self.style().get_baseline_shift()) {
+             LineBlockSizes {
+@@ -2977,13 +2982,32 @@ impl IndependentFormattingContext {
+         };
+ 
+         let style = self.style();
+-        let baseline_offset = ifc
+-            .current_inline_container_state()
+-            .get_cumulative_baseline_offset_for_child(
+-                *style.get_alignment_baseline(),
+-                style.get_baseline_shift(),
+-                &contribution,
+-            );
++        // In a vertical line the dominant baseline is central: a box with a baseline of its own
++        // exports it as its central baseline (that of its text), so that is what goes on the
++        // line's central baseline, not the middle of its box. Aligning a box symmetric about its
++        // baseline gives just that.
++        // <https://drafts.csswg.org/css-inline/#dominant-baseline-property>
++        let container = ifc.current_inline_container_state();
++        let aligned_by_its_baseline = has_baseline &&
++            container.style.font_metrics_type() != FontMetricsType::Horizontal &&
++            *style.get_alignment_baseline() == AlignmentBaseline::Baseline;
++        let for_alignment = if aligned_by_its_baseline {
++            LineBlockSizes {
++                line_height: block_size,
++                baseline_relative_size_for_line_height: None,
++                size_for_baseline_positioning: BaselineRelativeSize {
++                    ascent: block_size,
++                    descent: block_size,
++                },
++            }
++        } else {
++            contribution.clone()
++        };
++        let baseline_offset = container.get_cumulative_baseline_offset_for_child(
++            *style.get_alignment_baseline(),
++            style.get_baseline_shift(),
++            &for_alignment,
++        );
+         contribution.adjust_for_baseline_offset(baseline_offset);
+ 
+         (contribution, baseline_offset)
+diff --git a/components/layout/flow/inline/text_run.rs b/components/layout/flow/inline/text_run.rs
+index 2fb1c8de7..96e63d901 100644
+--- a/components/layout/flow/inline/text_run.rs
++++ b/components/layout/flow/inline/text_run.rs
+@@ -261,8 +261,12 @@ impl TextRunSegment {
+         new_script: Script,
+         new_bidi_level: Level,
+         new_upright: bool,
++        new_combined: bool,
+     ) -> bool {
+-        if self.info.font_info.bidi_level != new_bidi_level || self.info.upright != new_upright {
++        if self.info.font_info.bidi_level != new_bidi_level ||
++            self.info.upright != new_upright ||
++            self.info.combined != new_combined
++        {
+             return false;
+         }
+         if new_font
+@@ -584,9 +588,10 @@ impl TextRun {
+         // `text-combine-upright: all` combines the text into one upright unit in vertical
+         // lines (not in the sideways writing modes).
+         // <https://drafts.csswg.org/css-writing-modes/#text-combine-upright>
+-        let combined = parent_style.writing_mode.is_vertical() &&
+-            !parent_style.writing_mode.is_sideways() &&
+-            inherited_text_style.text_combine_upright == TextCombineUpright::All;
++        // `digits <n>` combines each run of at most n ASCII digits.
++        let combine_upright = Some(inherited_text_style.text_combine_upright).filter(|_| {
++            parent_style.writing_mode.is_vertical() && !parent_style.writing_mode.is_sideways()
++        });
+ 
+         let mut current: Option<TextRunSegment> = None;
+         let mut results = Vec::new();
+@@ -599,6 +604,8 @@ impl TextRun {
+ 
+         let text_run_text =
+             &formatting_context_text[Utf8CodeUnits::to_usize_range(&self.text_range)];
++        let combined_characters = combined_characters(text_run_text, combine_upright);
++        let mut after_vertical_script = false;
+         let char_iterator = TwoCharsAtATimeIterator::new(text_run_text.chars());
+ 
+         // The next bytes index of the character within the entire inline formatting context's text.
+@@ -664,11 +671,18 @@ impl TextRun {
+                 )
+             };
+ 
+-            let upright = combined || is_upright(character, parent_style.writing_mode);
++            let combined = combined_characters[relative_character_index];
++            // white space between words of a vertical script goes with them, sideways
++            let in_vertical_script = character.is_whitespace() && after_vertical_script;
++            if !character.is_whitespace() {
++                after_vertical_script = is_vertical_script(character);
++            }
++            let upright = combined ||
++                (!in_vertical_script && is_upright(character, parent_style.writing_mode));
+ 
+             // If the existing segment is compatible with the character, just merge the character into it.
+             if let Some(current) = current.as_mut() &&
+-                current.is_compatible(&font, script, bidi_level, upright)
++                current.is_compatible(&font, script, bidi_level, upright, combined)
+             {
+                 current.update(
+                     next_byte_index,
+@@ -825,15 +839,58 @@ impl TextRun {
+     }
+ }
+ 
++/// For each character of `text`, whether it is combined into an upright unit: all of them for
++/// `text-combine-upright: all`; for `digits <n>`, the ASCII digits of each run of at most n
++/// of them. <https://drafts.csswg.org/css-writing-modes/#text-combine-upright>
++fn combined_characters(text: &str, combine_upright: Option<TextCombineUpright>) -> Vec<bool> {
++    let count = text.chars().count();
++    match combine_upright {
++        Some(TextCombineUpright::All) => vec![true; count],
++        Some(mode) if mode.digits().is_some() => {
++            let most = mode.digits().unwrap_or(2);
++            let characters: Vec<char> = text.chars().collect();
++            let mut combined = vec![false; count];
++            let mut start = 0;
++            while start < count {
++                if !characters[start].is_ascii_digit() {
++                    start += 1;
++                    continue;
++                }
++                let end = (start..count)
++                    .find(|&i| !characters[i].is_ascii_digit())
++                    .unwrap_or(count);
++                if end - start <= most {
++                    combined[start..end].fill(true);
++                }
++                start = end;
++            }
++            combined
++        },
++        _ => vec![false; count],
++    }
++}
++
++/// Whether a character belongs to a vertical script, written top to bottom by nature, whose
++/// glyphs fonts hold turned (Mongolian, Phags-pa).
++fn is_vertical_script(character: char) -> bool {
++    matches!(Script::from(character), Script::Mongolian | Script::Phags_Pa)
++}
++
+ /// Whether a character stands upright in a line of this writing mode (it is turned sideways
+ /// otherwise, or the line is horizontal): `text-orientation: mixed` sets upright the characters
+-/// whose Unicode Vertical_Orientation is U or Tu (UAX #50), `upright` all of them, `sideways`
+-/// and the sideways writing modes none.
++/// whose Unicode Vertical_Orientation is U or Tu (UAX #50), `upright` all of them but those of
++/// vertical scripts (Mongolian, Phags-pa), `sideways` and the sideways writing modes none.
+ /// <https://drafts.csswg.org/css-writing-modes/#text-orientation>
+ fn is_upright(character: char, writing_mode: WritingMode) -> bool {
+     if !writing_mode.is_vertical() || writing_mode.is_sideways() {
+         return false;
+     }
++    // Characters of vertical scripts keep their native orientation, set sideways from how
++    // fonts hold them, whatever `text-orientation` says.
++    // <https://drafts.csswg.org/css-writing-modes/#vertical-script>
++    if is_vertical_script(character) {
++        return false;
++    }
+     if writing_mode.is_upright() {
+         return true;
+     }
+diff --git a/components/layout/table/layout.rs b/components/layout/table/layout.rs
+index b51956d04..e5dbf489d 100644
+--- a/components/layout/table/layout.rs
++++ b/components/layout/table/layout.rs
+@@ -32,6 +32,7 @@ use super::{
+ };
+ use crate::containing_block::{
+     ConstraintSpace, ContainingBlock, ContainingBlockSize, IndefiniteContainingBlock,
++    IndefiniteContainingBlockSize,
+ };
+ use crate::context::LayoutContext;
+ use crate::dom::WeakLayoutBox;
+@@ -65,10 +66,24 @@ struct CellLayout {
+     padding: LogicalSides<Au>,
+     border: LogicalSides<Au>,
+     positioning_context: PositioningContext,
++    /// For a cell whose writing mode is orthogonal to the table's, its content size in the
++    /// table's block axis (its own inline size); `layout.content_block_size` is then in the
++    /// table's inline axis.
++    orthogonal_block_size: Option<Au>,
+ }
+ 
+ impl CellLayout {
++    /// The content size in the table's block axis.
++    fn content_block_size(&self) -> Au {
++        self.orthogonal_block_size
++            .unwrap_or(self.layout.content_block_size)
++    }
++
+     fn ascent(&self) -> Au {
++        // an orthogonal cell has no baseline in the table's block axis: its edge stands for it
++        if self.orthogonal_block_size.is_some() {
++            return self.content_block_size();
++        }
+         self.layout
+             .baselines
+             .first
+@@ -77,7 +92,7 @@ impl CellLayout {
+ 
+     /// The block size of this laid out cell including its border and padding.
+     fn outer_block_size(&self) -> Au {
+-        self.layout.content_block_size + self.border.block_sum() + self.padding.block_sum()
++        self.content_block_size() + self.border.block_sum() + self.padding.block_sum()
+     }
+ 
+     /// Whether the cell has no in-flow or out-of-flow contents, other than collapsed whitespace.
+@@ -334,11 +349,28 @@ impl<'a> TableLayout<'a> {
+                         &cell.context.base.style,
+                         cell.context.preferred_aspect_ratio(&padding_border_sums),
+                     );
+-                    let inline_content_sizes = cell
+-                        .context
+-                        .inline_content_sizes(layout_context, &constraint_space)
+-                        .sizes +
+-                        padding_border_sums.inline.into();
++                    // A cell in an orthogonal flow gives, in the table's inline axis, its own
++                    // block size as laid out (`outer_inline_content_sizes` sizes it so).
++                    let inline_content_sizes = if cell.context.is_orthogonal_to(&self.table.style)
++                    {
++                        cell.context
++                            .outer_inline_content_sizes(
++                                layout_context,
++                                &IndefiniteContainingBlock {
++                                    size: IndefiniteContainingBlockSize::new(None, None),
++                                    style: &self.table.style,
++                                },
++                                &LogicalVec2::zero(),
++                                false,
++                                false,
++                            )
++                            .sizes
++                    } else {
++                        cell.context
++                            .inline_content_sizes(layout_context, &constraint_space)
++                            .sizes +
++                            padding_border_sums.inline.into()
++                    };
+                     assert!(
+                         inline_content_sizes.max_content >= inline_content_sizes.min_content,
+                         "the max-content size should never be smaller than the min-content size"
+@@ -1078,6 +1110,7 @@ impl<'a> TableLayout<'a> {
+         layout_context: &LayoutContext,
+         containing_block_for_table: &ContainingBlock,
+     ) {
++        let cell_table_style = self.table.style.clone();
+         let layout_table_slot = |coordinate: TableSlotCoordinates, slot: &TableSlot| {
+             let TableSlot::Cell(cell) = slot else {
+                 return None;
+@@ -1114,6 +1147,61 @@ impl<'a> TableLayout<'a> {
+             total_cell_width = total_cell_width.max(Au::zero());
+ 
+             let preferred_aspect_ratio = cell.context.preferred_aspect_ratio(&padding_border_sums);
++
++            // A cell whose writing mode is orthogonal to the table's: its own inline axis is the
++            // table's block axis, where it takes its `fit-content` size (in the viewport's
++            // size there); its block size is the width of its columns.
++            // <https://drafts.csswg.org/css-writing-modes/#orthogonal-flows>
++            if cell.context.is_orthogonal_to(&cell_table_style) {
++                let style = &cell.context.base.style;
++                let viewport = layout_context
++                    .style_context
++                    .stylist
++                    .device()
++                    .au_viewport_size();
++                let available = if style.writing_mode.is_vertical() {
++                    viewport.height
++                } else {
++                    viewport.width
++                } - padding_border_sums.block;
++                let content_sizes = cell
++                    .context
++                    .inline_content_sizes(
++                        layout_context,
++                        &ConstraintSpace::new(
++                            SizeConstraint::Definite(total_cell_width),
++                            style,
++                            preferred_aspect_ratio,
++                        ),
++                    )
++                    .sizes;
++                let own_inline_size = available
++                    .min(content_sizes.max_content)
++                    .max(content_sizes.min_content);
++                let mut positioning_context = PositioningContext::default();
++                let layout = cell.context.layout(
++                    layout_context,
++                    &mut positioning_context,
++                    &ContainingBlock {
++                        size: ContainingBlockSize::new(
++                            own_inline_size,
++                            SizeConstraint::Definite(total_cell_width),
++                        ),
++                        style,
++                    },
++                    containing_block_for_table,
++                    preferred_aspect_ratio,
++                    &total_cell_width.into(),
++                );
++                return Some(CellLayout {
++                    layout,
++                    padding,
++                    border,
++                    positioning_context,
++                    orthogonal_block_size: Some(own_inline_size),
++                });
++            }
++
+             let containing_block_for_children = ContainingBlock {
+                 size: ContainingBlockSize::new(
+                     total_cell_width,          /* inline_size */
+@@ -1137,6 +1225,7 @@ impl<'a> TableLayout<'a> {
+                 padding,
+                 border,
+                 positioning_context,
++                orthogonal_block_size: None,
+             })
+         };
+ 
+@@ -2875,7 +2964,8 @@ impl TableSlotCell {
+         use style::Zero as StyleZero;
+ 
+         let cell_style = self.context.style();
+-        let content_block_size = layout.layout.content_block_size;
++        let orthogonal = layout.orthogonal_block_size.is_some();
++        let content_block_size = layout.content_block_size();
+         let align_offset = self.content_alignment().resolve_offset(
+             || cell_content_rect.size.block - content_block_size,
+             || {
+@@ -2897,17 +2987,35 @@ impl TableSlotCell {
+             base_fragment_info.flags.insert(FragmentFlags::IS_COLLAPSED);
+         }
+ 
+-        // Create an `AnonymousFragment` to move the cell contents to the cell baseline.
++        // Create an `AnonymousFragment` to move the cell contents to the cell baseline. Its
++        // rectangle is in the cell's own writing mode; an orthogonal cell's content box is in the
++        // table's axes, and its contents are not aligned yet.
+         let mut align_fragment_rect = cell_content_rect;
+         align_fragment_rect.start_corner = LogicalVec2 {
+             inline: Au::zero(),
+             block: align_offset,
+         };
+-        let align_fragment = PositioningFragment::new_anonymous(
+-            cell_style.clone(),
++        let physical_content_size = if orthogonal {
++            cell_content_rect
++                .size
++                .to_physical_size(table_style.writing_mode)
++        } else {
+             cell_content_rect
+                 .size
+-                .to_physical_size(cell_style.writing_mode),
++                .to_physical_size(cell_style.writing_mode)
++        };
++        if orthogonal {
++            align_fragment_rect = LogicalRect {
++                start_corner: LogicalVec2::zero(),
++                size: LogicalVec2::from_physical_size(
++                    &physical_content_size,
++                    cell_style.writing_mode,
++                ),
++            };
++        }
++        let align_fragment = PositioningFragment::new_anonymous(
++            cell_style.clone(),
++            physical_content_size,
+             layout.layout.fragments,
+             false, /* is_line_box */
+         );

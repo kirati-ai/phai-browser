@@ -1,0 +1,141 @@
+diff --git a/style/style_adjuster.rs b/style/style_adjuster.rs
+index 31dffa8cd..dca42ddfe 100644
+--- a/style/style_adjuster.rs
++++ b/style/style_adjuster.rs
+@@ -409,8 +409,8 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
+     }
+ 
+     /// Servo lays out boxes in orthogonal flows (a vertical writing mode in a horizontal parent,
+-    /// or the other way) everywhere but in tables: a table's rows, cells, columns and caption,
+-    /// and what a table or row holds directly, keep the writing mode of their parent there.
++    /// or the other way) everywhere but in a table's structure: its rows, row groups, columns
++    /// and caption keep the writing mode of their parent (table cells may have their own).
+     /// (Servo's own stylesheet used to keep the whole document in the root's or body's writing
+     /// mode, with `writing-mode: inherit !important`.)
+     #[cfg(feature = "servo")]
+@@ -430,10 +430,11 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
+         }
+         let own = self.style.get_box().display;
+         let parent = layout_parent_style.get_box().display.inside();
+-        let in_a_table = matches!(
+-            own.outside(),
+-            DisplayOutside::InternalTable | DisplayOutside::TableCaption
+-        ) || matches!(
++        let in_a_table = own.inside() != DisplayInside::TableCell &&
++            (matches!(
++                own.outside(),
++                DisplayOutside::InternalTable | DisplayOutside::TableCaption
++            ) || matches!(
+             parent,
+             DisplayInside::Table |
+                 DisplayInside::TableRowGroup |
+@@ -442,7 +443,7 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
+                 DisplayInside::TableRow |
+                 DisplayInside::TableColumn |
+                 DisplayInside::TableColumnGroup
+-        );
++            ));
+         if !in_a_table {
+             return;
+         }
+diff --git a/style/values/specified/text.rs b/style/values/specified/text.rs
+index 148181a52..64786958b 100644
+--- a/style/values/specified/text.rs
++++ b/style/values/specified/text.rs
+@@ -1654,12 +1654,9 @@ pub enum RubyAlign {
+     FromPrimitive,
+     Hash,
+     MallocSizeOf,
+-    Parse,
+     PartialEq,
+     Serialize,
+-    SpecifiedValueInfo,
+     ToComputedValue,
+-    ToCss,
+     ToResolvedValue,
+     ToShmem,
+     ToTyped,
+@@ -1668,6 +1665,83 @@ pub enum RubyAlign {
+ pub enum TextCombineUpright {
+     None,
+     All,
++    /// `digits 2`: runs of up to two ASCII digits are combined.
++    Digits2,
++    /// `digits 3`
++    Digits3,
++    /// `digits 4`
++    Digits4,
++}
++
++impl TextCombineUpright {
++    /// For `digits <n>`, the longest run of ASCII digits combined.
++    pub fn digits(&self) -> Option<usize> {
++        match self {
++            Self::Digits2 => Some(2),
++            Self::Digits3 => Some(3),
++            Self::Digits4 => Some(4),
++            Self::None | Self::All => None,
++        }
++    }
++}
++
++/// `none | all | digits <integer [2,4]>?` (the integer may be a `calc()`; it defaults to 2).
++impl Parse for TextCombineUpright {
++    fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
++        if input.try_parse(|i| i.expect_ident_matching("none")).is_ok() {
++            return Ok(Self::None);
++        }
++        if input.try_parse(|i| i.expect_ident_matching("all")).is_ok() {
++            return Ok(Self::All);
++        }
++        input.expect_ident_matching("digits")?;
++        // The integer may be a `calc()`, but only of integers as written: `calc(3 * 1.0)` or
++        // `calc(2e0 * 2)` give a <number>, not an <integer>.
++        let start = input.position();
++        let digits = match input.try_parse(|i| Integer::parse(context, i)) {
++            Ok(integer) => {
++                let written = input.slice_from(start);
++                let has_non_integer = written.contains('.') ||
++                    written
++                        .as_bytes()
++                        .windows(2)
++                        .any(|pair| pair[0].is_ascii_digit() && matches!(pair[1], b'e' | b'E'));
++                if has_non_integer {
++                    None
++                } else {
++                    integer.resolve()
++                }
++            },
++            Err(_) => Some(2),
++        };
++        match digits {
++            Some(2) => Ok(Self::Digits2),
++            Some(3) => Ok(Self::Digits3),
++            Some(4) => Ok(Self::Digits4),
++            _ => Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
++        }
++    }
++}
++
++impl ToCss for TextCombineUpright {
++    fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
++    where
++        W: Write,
++    {
++        match self {
++            Self::None => dest.write_str("none"),
++            Self::All => dest.write_str("all"),
++            Self::Digits2 => dest.write_str("digits 2"),
++            Self::Digits3 => dest.write_str("digits 3"),
++            Self::Digits4 => dest.write_str("digits 4"),
++        }
++    }
++}
++
++impl SpecifiedValueInfo for TextCombineUpright {
++    fn collect_completion_keywords(f: KeywordsCollectFn) {
++        f(&["none", "all", "digits"]);
++    }
+ }
+ 
+ /// https://svgwg.org/svg2-draft/painting.html#TextRenderingProperty
