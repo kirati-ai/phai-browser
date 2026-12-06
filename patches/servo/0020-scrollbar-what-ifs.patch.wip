@@ -1,0 +1,434 @@
+diff --git a/components/layout/dom_traversal.rs b/components/layout/dom_traversal.rs
+index 9cfe5afb0..7c9d13954 100644
+--- a/components/layout/dom_traversal.rs
++++ b/components/layout/dom_traversal.rs
+@@ -237,10 +237,23 @@ fn traverse_element<'dom>(
+     }
+ }
+ 
++/// The key of the root element's look (the viewport's scrollbar) among the boxes' looks.
++pub(crate) const ROOT_SCROLLBAR_LOOK: u64 = u64::MAX;
++
+ /// An element whose box scrolls (`overflow: auto` or `scroll`): how it wants its scrollbars
+-/// drawn, kept by its scroll id for the scroll tree (an embedder draws them).
+-fn note_scrollbar_look(element: ServoLayoutNode<'_>, style: &ComputedValues, context: &LayoutContext) {
++/// drawn, kept by its scroll id for the scroll tree (an embedder draws them); the root element's
++/// for the viewport. Called when its box is built and whenever it is restyled, so a script or a
++/// stylesheet that changes only the scrollbar's colours is seen too.
++pub(crate) fn note_scrollbar_look(element: ServoLayoutNode<'_>, style: &ComputedValues, context: &LayoutContext) {
++    use layout_api::LayoutElement;
+     use style::values::computed::Overflow;
++    if element.as_element().is_some_and(|e| e.is_root()) {
++        let mut look = crate::flow::scrollbar_look(context, element, style);
++        // the viewport's bar stays at the right, whatever the page's direction, as Chrome's
++        look.left = false;
++        context.scrollbar_looks.lock().insert(ROOT_SCROLLBAR_LOOK, look);
++        return;
++    }
+     let box_style = style.get_box();
+     let scrolls = |o: Overflow| matches!(o, Overflow::Auto | Overflow::Scroll);
+     let id = crate::fragment_tree::Tag::from(element).to_display_list_fragment_id();
+diff --git a/components/layout/flow/root.rs b/components/layout/flow/root.rs
+index 198851e15..375a7ed46 100644
+--- a/components/layout/flow/root.rs
++++ b/components/layout/flow/root.rs
+@@ -94,7 +94,13 @@ impl BoxTree {
+     /// `::-webkit-scrollbar-track` styles, as Blink takes them.
+     fn viewport_scrollbar(context: &LayoutContext, root_element: ServoLayoutNode<'_>) -> ScrollbarLook {
+         let root_style = root_element.style(&context.style_context);
+-        scrollbar_look(context, root_element, &root_style)
++        let mut look = scrollbar_look(context, root_element, &root_style);
++        look.left = false;
++        context
++            .scrollbar_looks
++            .lock()
++            .insert(crate::dom_traversal::ROOT_SCROLLBAR_LOOK, look);
++        look
+     }
+ }
+ 
+@@ -116,6 +122,7 @@ pub(crate) fn scrollbar_look(
+             byte(c.alpha) << 24 | byte(c.components.0) << 16 | byte(c.components.1) << 8 | byte(c.components.2)
+         };
+         let mut look = ScrollbarLook::default();
++        look.left = !style.writing_mode.is_bidi_ltr();
+         let root_style = style;
+         match root_style.get_ui().scrollbar_width {
+             ScrollbarWidth::Thin => look.thin = true,
+@@ -436,13 +443,18 @@ impl BoxTree {
+             physical_containing_block,
+             viewport_scroll_sensitivity,
+         );
+-        tree.scrollbar = self.scrollbar;
+-        tree.box_scrollbars = layout_context
+-            .scrollbar_looks
+-            .lock()
++        // the root's look as last restyled, else as when the box tree was built
++        let looks = layout_context.scrollbar_looks.lock();
++        tree.scrollbar = looks
++            .get(&crate::dom_traversal::ROOT_SCROLLBAR_LOOK)
++            .copied()
++            .unwrap_or(self.scrollbar);
++        tree.box_scrollbars = looks
+             .iter()
++            .filter(|(id, _)| **id != crate::dom_traversal::ROOT_SCROLLBAR_LOOK)
+             .map(|(id, look)| (*id, *look))
+             .collect();
++        drop(looks);
+         tree
+     }
+ }
+diff --git a/components/layout/layout_impl.rs b/components/layout/layout_impl.rs
+index 9556f11bf..afae9bebe 100644
+--- a/components/layout/layout_impl.rs
++++ b/components/layout/layout_impl.rs
+@@ -1648,6 +1648,22 @@ impl LayoutThread {
+                 .debug_print();
+         }
+ 
++        // the looks of boxes that no longer scroll, or are gone, go too: a page that keeps making
++        // and dropping boxes must not keep them all
++        {
++            let scrolling: rustc_hash::FxHashSet<u64> = new_stacking_context_tree
++                .paint_info
++                .scroll_tree
++                .nodes
++                .iter()
++                .filter_map(|node| node.external_id())
++                .map(|id| id.0)
++                .collect();
++            self.scrollbar_looks.lock().retain(|id, _| {
++                *id == crate::dom_traversal::ROOT_SCROLLBAR_LOOK || scrolling.contains(id)
++            });
++        }
++
+         *stacking_context_tree = Some(new_stacking_context_tree);
+ 
+         // The stacking context tree is up-to-date again.
+diff --git a/components/layout/traversal.rs b/components/layout/traversal.rs
+index 6066fd16a..49c11e331 100644
+--- a/components/layout/traversal.rs
++++ b/components/layout/traversal.rs
+@@ -205,6 +205,13 @@ pub(crate) fn compute_damage_and_rebuild_box_tree_below_dirty_root<'dom>(
+         return element_damage | damage_from_parent;
+     }
+ 
++    // restyled: its scrollbar's look again, which a box not rebuilt would not tell
++    crate::dom_traversal::note_scrollbar_look(
++        node,
++        &node.style(&layout_context.style_context),
++        layout_context,
++    );
++
+     let mut damage_set = ElementDamageSet {
+         node,
+         from_parent: damage_from_parent,
+diff --git a/components/paint/paint.rs b/components/paint/paint.rs
+index 82fd24c49..3c6df87a2 100644
+--- a/components/paint/paint.rs
++++ b/components/paint/paint.rs
+@@ -875,12 +875,20 @@ impl Paint {
+     }
+ 
+     /// Scrolls one of a web view's page's scroll boxes (see `WebView::scroll_box_by`).
+-    pub fn scroll_box_by(&self, webview_id: WebViewId, id: u64, across: f32, down: f32) {
++    pub fn scroll_box_by(
++        &self,
++        webview_id: WebViewId,
++        frame: (u32, u32),
++        id: u64,
++        across: f32,
++        down: f32,
++    ) {
+         if self.shutdown_state() != ShutdownState::NotShuttingDown {
+             return;
+         }
+         self.painter_mut(webview_id.into()).scroll_box_by(
+             webview_id,
++            frame,
+             id,
+             webrender_api::units::LayoutVector2D::new(across, down),
+         );
+diff --git a/components/paint/painter.rs b/components/paint/painter.rs
+index 527700f9b..50a9a2bc2 100644
+--- a/components/paint/painter.rs
++++ b/components/paint/painter.rs
+@@ -1485,11 +1485,17 @@ impl Painter {
+             .unwrap_or_default()
+     }
+ 
+-    pub(crate) fn scroll_box_by(&mut self, webview_id: WebViewId, id: u64, delta: LayoutVector2D) {
++    pub(crate) fn scroll_box_by(
++        &mut self,
++        webview_id: WebViewId,
++        frame: (u32, u32),
++        id: u64,
++        delta: LayoutVector2D,
++    ) {
+         let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
+             return;
+         };
+-        let scroll_results = webview_renderer.scroll_box_by(id, delta);
++        let scroll_results = webview_renderer.scroll_box_by(frame, id, delta);
+         if !scroll_results.is_empty() {
+             self.maybe_send_scroll_and_dynamic_property_updates_transaction(false, scroll_results);
+         }
+diff --git a/components/paint/webview_renderer.rs b/components/paint/webview_renderer.rs
+index eeadf143d..817985df3 100644
+--- a/components/paint/webview_renderer.rs
++++ b/components/paint/webview_renderer.rs
+@@ -1073,34 +1073,87 @@ impl WebViewRenderer {
+         ])
+     }
+ 
+-    /// The root pipeline's page's scroll boxes (see `ScrollTree::scroll_boxes`).
++    /// The page's scroll boxes, those of its iframes' documents too (and their viewports), in
++    /// the page's viewport's coordinates (see `ScrollTree::scroll_boxes`).
+     pub(crate) fn scroll_boxes(&self) -> Vec<paint_api::display_list::ScrollBox> {
+-        self.root_pipeline_id
+-            .and_then(|id| self.pipelines.get(&id))
+-            .map(|pipeline| pipeline.scroll_tree.scroll_boxes())
+-            .unwrap_or_default()
++        let mut boxes = Vec::new();
++        for (pipeline_id, details) in &self.pipelines {
++            let Some((to_root, clip)) = self.pipeline_to_root_viewport(*pipeline_id) else {
++                continue;
++            };
++            let is_root = Some(*pipeline_id) == self.root_pipeline_id;
++            boxes.extend(details.scroll_tree.scroll_boxes(&to_root, clip, !is_root));
++        }
++        boxes
+     }
+ 
+-    /// Scrolls one of the root pipeline's page's scroll boxes by `delta` CSS pixels, itself
+-    /// only, as its scrollbar does.
+-    pub(crate) fn scroll_box_by(&mut self, id: u64, delta: LayoutVector2D) -> Vec<ScrollResult> {
+-        let Some(root_pipeline_id) = self.root_pipeline_id else {
++    /// How a pipeline's viewport coordinates go to the root pipeline's, through the iframes that
++    /// hold it, and what of it is seen there (`None` for the root pipeline: all of it). `None`
++    /// for a pipeline not in the frame tree.
++    fn pipeline_to_root_viewport(
++        &self,
++        mut pipeline_id: PipelineId,
++    ) -> Option<(FastLayoutTransform, Option<webrender_api::units::LayoutRect>)> {
++        let mut transform = FastLayoutTransform::identity();
++        let mut clip: Option<webrender_api::units::LayoutRect> = None;
++        while Some(pipeline_id) != self.root_pipeline_id {
++            let (parent_pipeline_id, parent_details) = self.parent_pipeline(pipeline_id)?;
++            let (iframe_spatial_node, iframe_rect) =
++                parent_details.iframes.get(&(pipeline_id.into()))?;
++            let pipeline_transform = parent_details
++                .scroll_tree
++                .cumulative_node_to_root_transform(*iframe_spatial_node);
++            let step = FastLayoutTransform::identity()
++                .then_translate(iframe_rect.top_left().to_vector())
++                .then(&pipeline_transform);
++            // what was seen, now in the parent's coordinates, and inside the iframe's box there
++            let frame = pipeline_transform
++                .to_transform()
++                .outer_transformed_rect(&iframe_rect.to_rect())?
++                .to_box2d();
++            clip = Some(match clip {
++                Some(seen) => step
++                    .to_transform()
++                    .outer_transformed_rect(&seen.to_rect())?
++                    .to_box2d()
++                    .intersection(&frame)
++                    .unwrap_or_default(),
++                None => frame,
++            });
++            transform = transform.then(&step);
++            pipeline_id = parent_pipeline_id;
++        }
++        Some((transform, clip))
++    }
++
++    /// Scrolls a box of the page or of one of its iframes' documents by `delta` CSS pixels,
++    /// itself only, as its scrollbar does.
++    pub(crate) fn scroll_box_by(
++        &mut self,
++        frame: (u32, u32),
++        id: u64,
++        delta: LayoutVector2D,
++    ) -> Vec<ScrollResult> {
++        let frame = webrender_api::PipelineId(frame.0, frame.1);
++        let Some(pipeline_id) = self
++            .pipelines
++            .keys()
++            .copied()
++            .find(|pipeline_id| webrender_api::PipelineId::from(*pipeline_id) == frame)
++        else {
+             return vec![];
+         };
+-        let Some(root_pipeline) = self.pipelines.get_mut(&root_pipeline_id) else {
++        let Some(details) = self.pipelines.get_mut(&pipeline_id) else {
+             return vec![];
+         };
+-        let external_scroll_id = ExternalScrollId(id, root_pipeline_id.into());
+-        let Some(offset) = root_pipeline
+-            .scroll_tree
+-            .scroll_box_by(external_scroll_id, delta)
+-        else {
++        let external_scroll_id = ExternalScrollId(id, frame);
++        let Some(offset) = details.scroll_tree.scroll_box_by(external_scroll_id, delta) else {
+             return vec![];
+         };
+-        self.send_scroll_positions_to_layout_for_pipeline(root_pipeline_id, external_scroll_id);
++        self.send_scroll_positions_to_layout_for_pipeline(pipeline_id, external_scroll_id);
+         vec![ScrollResult {
+             hit_test_result: PaintHitTestResult {
+-                pipeline_id: root_pipeline_id,
++                pipeline_id,
+                 point_in_viewport: Default::default(),
+                 external_scroll_id,
+             },
+diff --git a/components/servo/webview.rs b/components/servo/webview.rs
+index 77c9a006d..7e830d38f 100644
+--- a/components/servo/webview.rs
++++ b/components/servo/webview.rs
+@@ -631,10 +631,12 @@ impl WebView {
+         self.servo().paint().scroll_boxes(self.id())
+     }
+ 
+-    /// Scrolls the scroll box `id` (from [`Self::scroll_boxes`]) by `across` and `down` CSS
+-    /// pixels, itself only, as its scrollbar does.
+-    pub fn scroll_box_by(&self, id: u64, across: f32, down: f32) {
+-        self.servo().paint().scroll_box_by(self.id(), id, across, down);
++    /// Scrolls a scroll box (its `frame` and `id`, from [`Self::scroll_boxes`]) by `across` and
++    /// `down` CSS pixels, itself only, as its scrollbar does.
++    pub fn scroll_box_by(&self, frame: (u32, u32), id: u64, across: f32, down: f32) {
++        self.servo()
++            .paint()
++            .scroll_box_by(self.id(), frame, id, across, down);
+     }
+ 
+     /// How the page wants its scrollbar drawn: its `scrollbar-color` and `scrollbar-width`, or
+diff --git a/components/shared/paint/display_list.rs b/components/shared/paint/display_list.rs
+index af9eec952..7c31e0fcd 100644
+--- a/components/shared/paint/display_list.rs
++++ b/components/shared/paint/display_list.rs
+@@ -508,10 +508,15 @@ pub struct ScrollTree {
+ /// embedder that draws its scrollbars: in the viewport's CSS pixels.
+ #[derive(Clone, Copy, Debug, Default, PartialEq)]
+ pub struct ScrollBox {
+-    /// Its id in the page's scroll tree (its `ExternalScrollId`'s first part), to scroll it by.
++    /// The document (the page's or an iframe's: its WebRender pipeline id) whose box it is.
++    pub frame: (u32, u32),
++    /// Its id in that document's scroll tree (its `ExternalScrollId`'s first part); 0 is an
++    /// iframe document's own viewport.
+     pub id: u64,
+-    /// Its scrollport on the viewport: x, y, width, height.
++    /// Its scrollport on the page's viewport: x, y, width, height.
+     pub port: [f32; 4],
++    /// What of the scrollport is seen (inside the boxes and frames around it): x, y, w, h.
++    pub seen: [f32; 4],
+     /// How far it is scrolled, across and down.
+     pub offset: [f32; 2],
+     /// Its scrolling area's width and height.
+@@ -542,6 +547,8 @@ pub struct ScrollbarLook {
+     pub radius: Option<f32>,
+     /// `scrollbar-width: thin`.
+     pub thin: bool,
++    /// The vertical bar on the left: a box whose `direction` is `rtl`, as Chrome puts it.
++    pub left: bool,
+     /// `scrollbar-width: none`, or `::-webkit-scrollbar` not shown: no scrollbar drawn.
+     pub hidden: bool,
+ }
+@@ -739,18 +746,35 @@ impl ScrollTree {
+         }))
+     }
+ 
+-    /// The scrolling node with the given [`ExternalScrollId`]: its scroll offset, scrolling area
+-    /// and scrollport, or `None` when there is no such node.
+-    pub fn scroll_boxes(&self) -> Vec<ScrollBox> {
++    /// The boxes of this tree that scroll, for an embedder that draws their scrollbars: their
++    /// scrollport and what of it is seen (inside every scrollport around it and `clip`), in
++    /// the coordinates `to_root` takes this tree's root to (the page's viewport, for the page
++    /// and for the trees of its iframes). `viewport_too`: the tree's own viewport as one of them
++    /// (an iframe's document).
++    pub fn scroll_boxes(
++        &self,
++        to_root: &FastLayoutTransform,
++        clip: Option<LayoutRect>,
++        viewport_too: bool,
++    ) -> Vec<ScrollBox> {
++        // a scroll node's scrollport where the page's viewport shows it
++        let port_of = |parent: ScrollTreeNodeId, info: &ScrollableNodeInfo| {
++            self.cumulative_node_to_root_transform(parent)
++                .then(to_root)
++                .to_transform()
++                .outer_transformed_rect(&info.clip_rect.to_rect())
++        };
++        // looked up once each: a page may have thousands of boxes
++        let looks: FxHashMap<u64, ScrollbarLook> = self.box_scrollbars.iter().copied().collect();
+         self.nodes
+             .iter()
+             .filter_map(|node| {
+                 let SpatialTreeNodeInfo::Scroll(ref info) = node.info else {
+                     return None;
+                 };
+-                // the viewport's own is the root's, and its parent is the root reference frame
+                 let parent = node.parent?;
+-                if info.external_id.0 == 0 {
++                let is_viewport = info.external_id.0 == 0;
++                if is_viewport && !viewport_too {
+                     return None;
+                 }
+                 let axes = [
+@@ -762,22 +786,37 @@ impl ScrollTree {
+                 if !axes[0] && !axes[1] {
+                     return None;
+                 }
+-                let port = self
+-                    .cumulative_node_to_root_transform(parent)
+-                    .to_transform()
+-                    .outer_transformed_rect(&info.clip_rect.to_rect())?;
++                let port = port_of(parent, info)?;
++                // what of it is seen: inside the scrollports of the boxes around it, and the clip
++                let mut seen = Some(port);
++                let mut up = Some(parent);
++                while let (Some(id), Some(shown)) = (up, seen) {
++                    let around = self.get_node(id);
++                    if let (SpatialTreeNodeInfo::Scroll(outer), Some(outer_parent)) =
++                        (&around.info, around.parent)
++                    {
++                        seen = port_of(outer_parent, outer).and_then(|r| shown.intersection(&r));
++                    }
++                    up = around.parent;
++                }
++                if let (Some(clip), Some(shown)) = (clip, seen) {
++                    seen = shown.intersection(&clip.to_rect());
++                }
++                let seen = seen?;
++                let look = if is_viewport {
++                    self.root_scrollbar
++                } else {
++                    looks.get(&info.external_id.0).copied().unwrap_or_default()
++                };
+                 Some(ScrollBox {
++                    frame: (info.external_id.1.0, info.external_id.1.1),
+                     id: info.external_id.0,
+                     port: [port.origin.x, port.origin.y, port.size.width, port.size.height],
++                    seen: [seen.origin.x, seen.origin.y, seen.size.width, seen.size.height],
+                     offset: [info.offset.x, info.offset.y],
+                     area: [info.content_rect.width(), info.content_rect.height()],
+                     axes,
+-                    look: self
+-                        .box_scrollbars
+-                        .iter()
+-                        .find(|(id, _)| *id == info.external_id.0)
+-                        .map(|(_, look)| *look)
+-                        .unwrap_or_default(),
++                    look,
+                 })
+             })
+             .collect()
+@@ -798,6 +837,8 @@ impl ScrollTree {
+         )
+     }
+ 
++    /// The scrolling node with the given [`ExternalScrollId`]: its scroll offset, scrolling area
++    /// and scrollport, or `None` when there is no such node.
+     pub fn scrollable_node(&self, id: ExternalScrollId) -> Option<&ScrollableNodeInfo> {
+         self.nodes.iter().find_map(|node| match node.info {
+             SpatialTreeNodeInfo::Scroll(ref info) if info.external_id == id => Some(info),

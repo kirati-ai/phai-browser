@@ -1,0 +1,6 @@
+<!doctype html><meta charset="utf-8"><title>3000 กล่อง</title>
+<style>.b{width:60px;height:40px;overflow:auto;display:inline-block;border:1px solid #aaa;margin:1px;font:10px sans-serif}
+.b::-webkit-scrollbar{width:6px}.b::-webkit-scrollbar-thumb{background:#7b1fa2}</style>
+<div id="all"></div>
+<script>let h='';for(let i=0;i<3000;i++)h+='<div class="b">'+'x<br>'.repeat(8)+'</div>';document.getElementById('all').innerHTML=h;
+let n=0;setInterval(()=>{const d=document.createElement('div');d.className='b';d.innerHTML='y<br>'.repeat(8);document.getElementById('all').prepend(d);document.getElementById('all').lastChild.remove();n++},50)</script>

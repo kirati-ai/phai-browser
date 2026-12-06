@@ -1,0 +1,8 @@
+<!doctype html><meta charset="utf-8"><title>สีแถบของกล่อง</title>
+<style>body{font:16px sans-serif;margin:20px} .box{width:300px;height:180px;overflow:auto;border:1px solid #888;margin:12px;padding:8px;display:inline-block;vertical-align:top}
+#g::-webkit-scrollbar{width:10px} #g::-webkit-scrollbar-track{background:#e8f5e9} #g::-webkit-scrollbar-thumb{background:#2e7d32;border-radius:5px} #g::-webkit-scrollbar-thumb:hover{background:#00c853}
+#b{scrollbar-color:#1565c0 #e3f2fd}
+#n{scrollbar-width:none}</style>
+<h3>กล่องสีต่างกัน: เขียว (webkit), น้ำเงิน (scrollbar-color), ไม่มีแถบ, ปกติ</h3>
+<div class="box" id="g"></div><div class="box" id="b"></div><div class="box" id="n"></div><div class="box" id="p"></div>
+<script>for(const id of ['g','b','n','p']){let h='';for(let i=1;i<=30;i++)h+='<p>'+id+' บรรทัด '+i+'</p>';document.getElementById(id).innerHTML=h}</script>

@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><title>ถ้า...</title>
+<style>body{font:15px sans-serif;margin:16px} .box{width:260px;height:160px;overflow:auto;border:1px solid #888;margin:8px;padding:6px;display:inline-block;vertical-align:top}
+#late::-webkit-scrollbar{width:10px}#late::-webkit-scrollbar-thumb{background:#999}
+.late #late::-webkit-scrollbar-thumb{background:#d50000}</style>
+<div class="box" id="outer"><p>นอก</p><div class="box" id="inner" style="width:200px;height:120px"></div><div style="height:300px"></div></div>
+<div class="box" id="rtl" dir="rtl"></div>
+<div class="box" id="late"></div>
+<iframe id="fr" style="width:260px;height:160px;border:1px solid #888;margin:8px;vertical-align:top" srcdoc="<body style='font:15px sans-serif'><script>for(let i=1;i<=40;i++)document.write('<p>iframe '+i+'</p>')</script>"></iframe>
+<script>for(const id of ['inner','rtl','late']){let h='';for(let i=1;i<=30;i++)h+='<p>'+id+' '+i+'</p>';document.getElementById(id).innerHTML=h}
+setTimeout(()=>document.body.classList.add('late'),1500)</script>
