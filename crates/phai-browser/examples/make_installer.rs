@@ -13,6 +13,12 @@
 //! as a browser (Settings > Default apps).
 //!
 //!   cargo run --release -p phai-browser --example make_installer   (tools/build.ps1's environment)
+//!
+//! With `-- runtime`: **Phai Web Runtime**'s setup instead, `dist/PhaiWebRuntime-<version>-setup.exe`
+//! (Phai Studio's plan ว5, docs/webview.md there): phai-web-runtime.exe (tools/build-runtime.ps1
+//! first) with the same libraries, installed once for every Phai program into
+//! `%LOCALAPPDATA%\Phai\WebRuntime` (where phai-webview looks), no shortcuts, its own entry in the
+//! list of apps. A program's setup made by Phai Studio's Publish can carry it and install it first.
 
 use std::path::{Path, PathBuf};
 
@@ -109,13 +115,15 @@ fn main() {
     let servo = root.join("servo");
     let release = servo.join("target/release");
     let gst = servo.join("target/dependencies/gstreamer/1.0/msvc_x86_64");
-    let version = env!("CARGO_PKG_VERSION");
+    let runtime = std::env::args().any(|a| a == "runtime");
+    let version = if runtime { "0.1.0" } else { env!("CARGO_PKG_VERSION") };
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let mut add = |name: &str, from: PathBuf| {
         let data = std::fs::read(&from).unwrap_or_else(|e| panic!("{}: {e}", from.display()));
         files.push((name.to_string(), data));
     };
-    add("phai-browser.exe", release.join("phai-browser.exe"));
+    let exe = if runtime { "phai-web-runtime.exe" } else { "phai-browser.exe" };
+    add(exe, release.join(exe));
     let system = PathBuf::from(std::env::var("SystemRoot").unwrap_or("C:\\Windows".into())).join("System32");
     for dll in ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"] {
         add(dll, system.join(dll));
@@ -143,7 +151,17 @@ fn main() {
     let size: usize = files.iter().map(|f| f.1.len()).sum();
     println!("{} files, {} MB: the program, Visual C++'s runtime, ANGLE, {} GStreamer libraries and {} plugins", files.len(), size >> 20, libs.len(), plugins.len());
 
-    let m = phai_pack::Manifest {
+    let m = if runtime {
+        phai_pack::Manifest {
+            name: "Phai Web Runtime".into(),
+            version: version.into(),
+            publisher: "Monrak Net".into(),
+            exe: exe.into(),
+            folder: "Phai\\WebRuntime".into(),
+            component: true,
+            ..Default::default()
+        }
+    } else { phai_pack::Manifest {
         name: "Phai Browser".into(),
         version: version.into(),
         publisher: "Monrak Net".into(),
@@ -155,7 +173,8 @@ fn main() {
         browser: true,
         // each kind asked in the setup, a box for each (src/kinds.rs, the settings' list too)
         opens: KINDS.iter().map(|(ext, th, _, on)| phai_pack::Opens { ext: ext.to_string(), description: th.to_string(), on: *on }).collect(),
-    };
+        ..Default::default()
+    } };
     let dist = root.join("dist");
     std::fs::create_dir_all(&dist).expect("dist");
     // the setup program with Phai Browser's icon, then the files packed onto it
@@ -166,7 +185,7 @@ fn main() {
     let stub = std::fs::read(&stub_file).expect("the stub");
     let _ = std::fs::remove_file(&stub_file);
     let setup = phai_pack::pack(&stub, &m, &files);
-    let out = dist.join(format!("PhaiBrowser-{version}-setup.exe"));
+    let out = dist.join(if runtime { format!("PhaiWebRuntime-{version}-setup.exe") } else { format!("PhaiBrowser-{version}-setup.exe") });
     std::fs::write(&out, &setup).expect("the setup program");
     println!("{}: {} MB", out.display().to_string().trim_start_matches(r"\\?\"), setup.len() >> 20);
 }
