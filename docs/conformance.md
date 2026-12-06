@@ -120,6 +120,10 @@ Each fix is re-measured on its modules (the same runner, the same rules) against
 
 | date | fix | module | before | after |
 |---|---|---|---|---|
+| 2026-12-06 | Vertical text (upright and sideways glyphs, vertical shaping) and orthogonal flows in block layout (patches/servo/0013, stylo/0006) | css-writing-modes | 37.8 % | 65.2 % |
+| | | css-align | 73.7 % | 83.1 % |
+| | | css-flexbox | 82.3 % | 86.2 % |
+| | | css-grid | 51.5 % (77.6 % without grid-lanes) | 53.3 % (80.2 %) |
 | 2026-12-06 | Grid in vertical writing modes, `writing-mode` parsed again, orthogonal grid and flex items (patches/servo/0011, stylo/0005) | css-grid | 47.8 % | 51.5 % |
 | | | css-grid without grid-lanes | 71.7 % | 77.6 % |
 | | | css-writing-modes | 35.9 % | 37.8 % |

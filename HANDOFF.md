@@ -769,3 +769,43 @@ phai-browser --wpt-chrome servo\tests\wpt\tests servo-deps\wpt-results\phai-css.
   drops it): `Engine::pending`.
 - Not yet: a `<select>`'s list, file pickers and context menus are let go (no program shows them
   yet); TrustHost is recorded, not acted on; Alpine (musl) as phai-browser's step 4.
+
+
+## 2026-12-06: vertical text and orthogonal flows (the owner: "แนวตั้งใน block layout")
+
+- **Vertical text was never drawn vertically.** In a vertical document Servo placed boxes and
+  words right (layout is logical), but painted every glyph run horizontally. Now
+  (patches/servo/0013):
+  - text segments are split by orientation: `text-orientation: mixed` sets upright what Unicode's
+    Vertical_Orientation calls U or Tu (UAX #50, from ICU, already a dependency), `upright` all,
+    `sideways` and the sideways writing modes none;
+  - upright text is shaped top to bottom by HarfRust: the font's vertical forms (、。 in the
+    corner) and vertical advances;
+  - sideways text (Latin, Thai...) is drawn with a font instance WebRender turns a quarter
+    (TRANSPOSE + FLIP_X clockwise, FLIP_Y counter-clockwise for `sideways-lr`, as Gecko does), on
+    whole pixels (subpixel positions left a faint edge: 61 tests);
+  - underline, overline, line-through run down the line, on the line-under or line-over side.
+- **Orthogonal flows** (a vertical box in a horizontal page, or the other way):
+  - such a block is an independent formatting context (construct.rs);
+  - `IndependentFormattingContext::layout_orthogonal`: inline size `fit-content` in the
+    containing block's block size, or the viewport's when that is indefinite; block size from
+    its contents; used for in-flow blocks (clearance applied, not yet moved beside floats),
+    floats, atomic inlines, and intrinsic contributions (`outer_inline_content_sizes`);
+  - grid no longer swaps axes itself (every parent now gives sizes in the box's own axes).
+  - Stylo (patches/stylo/0006): every box may now take its own writing mode, except inside
+    tables (table layout has no orthogonal flows).
+- Measured (against this morning's commit):
+
+  | module | before | now |
+  |---|---|---|
+  | css-writing-modes | 37.8 % | **65.2 %** (35.9 % this morning) |
+  | css-align | 73.7 % | **83.1 %** |
+  | css-flexbox | 82.3 % | **86.2 %** |
+  | css-grid | 51.5 % | **53.3 %** (80.2 % without grid-lanes) |
+  | CSS2 normal-flow | 98.3 % | 98.3 % |
+
+- Still open: absolutely positioned boxes in orthogonal flows (positioned.rs, ~30 tests),
+  orthogonal floats and blocks beside floats, `text-combine-upright` (drawn as normal upright
+  text), Mongolian, baselines of orthogonal boxes, tables in vertical writing modes.
+- Real sites: Pantip, Phai ERP, Thai Wikipedia and asahi.com open and draw right.
+- Not pushed.

@@ -1,0 +1,56 @@
+diff --git a/style/style_adjuster.rs b/style/style_adjuster.rs
+index 1d8ac7ece..31dffa8cd 100644
+--- a/style/style_adjuster.rs
++++ b/style/style_adjuster.rs
+@@ -408,17 +408,19 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
+         }
+     }
+ 
+-    /// Servo lays out a box whose writing mode is orthogonal to its parent's only in grid and
+-    /// flex layout (a grid container in a block, a grid or flex item): anywhere else a box
+-    /// keeps its parent's writing mode, as the whole document did before (Servo's own stylesheet
+-    /// had `writing-mode: inherit !important` on all but the root and the body). The root and
+-    /// its children (the body) still choose the document's.
++    /// Servo lays out boxes in orthogonal flows (a vertical writing mode in a horizontal parent,
++    /// or the other way) everywhere but in tables: a table's rows, cells, columns and caption,
++    /// and what a table or row holds directly, keep the writing mode of their parent there.
++    /// (Servo's own stylesheet used to keep the whole document in the root's or body's writing
++    /// mode, with `writing-mode: inherit !important`.)
+     #[cfg(feature = "servo")]
+     fn adjust_for_orthogonal_flows(&mut self, layout_parent_style: &ComputedValues) {
+-        use crate::values::specified::box_::DisplayInside;
++        use crate::values::specified::box_::{DisplayInside, DisplayOutside};
+         let ours = *self.style.get_inherited_box().get_writing_mode();
+         let parents = *layout_parent_style.get_inherited_box().get_writing_mode();
+         if ours == parents ||
++            self.style.writing_mode.is_vertical() ==
++                layout_parent_style.writing_mode.is_vertical() ||
+             self.style.is_root_element ||
+             layout_parent_style
+                 .flags
+@@ -426,10 +428,22 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
+         {
+             return;
+         }
+-        let own = self.style.get_box().display.inside();
++        let own = self.style.get_box().display;
+         let parent = layout_parent_style.get_box().display.inside();
+-        if own == DisplayInside::Grid || matches!(parent, DisplayInside::Grid | DisplayInside::Flex)
+-        {
++        let in_a_table = matches!(
++            own.outside(),
++            DisplayOutside::InternalTable | DisplayOutside::TableCaption
++        ) || matches!(
++            parent,
++            DisplayInside::Table |
++                DisplayInside::TableRowGroup |
++                DisplayInside::TableHeaderGroup |
++                DisplayInside::TableFooterGroup |
++                DisplayInside::TableRow |
++                DisplayInside::TableColumn |
++                DisplayInside::TableColumnGroup
++        );
++        if !in_a_table {
+             return;
+         }
+         self.style.mutate_inherited_box().set_writing_mode(parents);

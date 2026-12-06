@@ -1,0 +1,1003 @@
+diff --git a/components/fonts/font.rs b/components/fonts/font.rs
+index d9de8ba07..5d7a2e286 100644
+--- a/components/fonts/font.rs
++++ b/components/fonts/font.rs
+@@ -259,6 +259,9 @@ pub struct Font {
+     shaper: OnceLock<Shaper>,
+     cached_shape_data: RwLock<CachedShapeData>,
+     font_instance_key: RwLock<FxHashMap<PainterId, FontInstanceKey>>,
++    /// Instances of this font whose glyphs are drawn turned a quarter, for text set sideways in
++    /// vertical writing modes: `true` clockwise, `false` counter-clockwise.
++    rotated_font_instance_key: RwLock<FxHashMap<(PainterId, bool), FontInstanceKey>>,
+ 
+     /// If this is a synthesized small caps font, then this font reference is for
+     /// the version of the font used to replace lowercase ASCII letters. It's up
+@@ -384,6 +387,7 @@ impl Font {
+             shaper: OnceLock::new(),
+             cached_shape_data: Default::default(),
+             font_instance_key: Default::default(),
++            rotated_font_instance_key: Default::default(),
+             synthesized_small_caps,
+             has_color_bitmap_or_colr_table: OnceLock::new(),
+             family_name: Default::default(),
+@@ -575,7 +579,41 @@ impl Font {
+             .font_instance_key
+             .write()
+             .entry(painter_id)
+-            .or_insert_with(|| font_context.create_font_instance_key(self, painter_id))
++            .or_insert_with(|| {
++                font_context.create_font_instance_key(self, painter_id, FontInstanceFlags::empty())
++            })
++    }
++
++    /// The key of an instance of this font whose glyphs are turned a quarter, clockwise or
++    /// counter-clockwise, for text set sideways in vertical writing modes: its glyphs are given
++    /// at points along the line, and WebRender turns each about its origin (as Gecko does).
++    /// <https://drafts.csswg.org/css-writing-modes/#text-orientation>
++    pub fn rotated_key(
++        &self,
++        painter_id: PainterId,
++        font_context: &FontContext,
++        clockwise: bool,
++    ) -> FontInstanceKey {
++        if let Some(key) = self
++            .rotated_font_instance_key
++            .read()
++            .get(&(painter_id, clockwise))
++        {
++            return *key;
++        }
++        // TRANSPOSE after FLIP_X maps the glyph's x to y and its y to -x: a quarter turn
++        // clockwise; after FLIP_Y, counter-clockwise.
++        let turn = FontInstanceFlags::TRANSPOSE |
++            if clockwise {
++                FontInstanceFlags::FLIP_X
++            } else {
++                FontInstanceFlags::FLIP_Y
++            };
++        *self
++            .rotated_font_instance_key
++            .write()
++            .entry((painter_id, clockwise))
++            .or_insert_with(|| font_context.create_font_instance_key(self, painter_id, turn))
+     }
+ 
+     /// Return the data for this `Font`. Note that this is currently highly inefficient for system
+@@ -641,6 +679,11 @@ bitflags! {
+         const RTL_FLAG = 1 << 4;
+         /// Set if word-break is set to keep-all.
+         const KEEP_ALL_FLAG = 1 << 5;
++        /// The text stands upright in a vertical line: it is shaped top to bottom, with the
++        /// font's vertical forms and advances. Each glyph's advance is then its vertical
++        /// advance, and its offset places its horizontal origin from the pen, which is on the
++        /// middle of the line (<https://drafts.csswg.org/css-writing-modes/#vertical-layout>).
++        const VERTICAL_UPRIGHT = 1 << 6;
+     }
+ }
+ 
+diff --git a/components/fonts/font_context.rs b/components/fonts/font_context.rs
+index ca629307f..0f619697a 100644
+--- a/components/fonts/font_context.rs
++++ b/components/fonts/font_context.rs
+@@ -481,13 +481,20 @@ impl FontContext {
+         &self,
+         font: &Font,
+         painter_id: PainterId,
++        extra_flags: FontInstanceFlags,
+     ) -> FontInstanceKey {
++        // Turned glyphs are placed on whole pixels across and along the line: WebRender's
++        // subpixel positions follow the turn, and left a faint edge before each run.
++        let mut flags = font.webrender_font_instance_flags() | extra_flags;
++        if extra_flags.contains(FontInstanceFlags::TRANSPOSE) {
++            flags.remove(FontInstanceFlags::SUBPIXEL_POSITION);
++        }
+         let font_template_identifier = font.template.identifier();
+         match &*font_template_identifier {
+             FontIdentifier::Local(_) => self.system_font_service_proxy.get_system_font_instance(
+                 font.template.identifier().to_owned(),
+                 font.descriptor.pt_size,
+-                font.webrender_font_instance_flags(),
++                flags,
+                 font.webrender_font_instance_platform_options(),
+                 font.webrender_variations(),
+                 painter_id,
+@@ -496,7 +503,7 @@ impl FontContext {
+                 .create_web_font_instance(
+                     font.template.clone(),
+                     font.descriptor.pt_size,
+-                    font.webrender_font_instance_flags(),
++                    flags,
+                     font.webrender_font_instance_platform_options(),
+                     font.webrender_variations(),
+                     painter_id,
+diff --git a/components/fonts/shapers/harfrust.rs b/components/fonts/shapers/harfrust.rs
+index 5840b073f..f42695d2e 100644
+--- a/components/fonts/shapers/harfrust.rs
++++ b/components/fonts/shapers/harfrust.rs
+@@ -21,6 +21,8 @@ use crate::{
+ 
+ pub(crate) struct HarfrustGlyphShapingResult {
+     data: Buffer,
++    /// Shaped top to bottom (upright text in a vertical line).
++    vertical: bool,
+ }
+ 
+ struct ShapedGlyphIterator<'a> {
+@@ -50,6 +52,18 @@ impl<'a> Iterator for ShapedGlyphIterator<'a> {
+         let x_advance = Au::from_f64_px(Shaper::fixed_to_float(pos_info_i.x_advance));
+         let y_advance = Au::from_f64_px(Shaper::fixed_to_float(pos_info_i.y_advance));
+ 
++        // Shaped top to bottom: the advance goes down (HarfRust's y goes up), and the offset
++        // takes the glyph's horizontal origin from the pen, which is on the glyph's vertical
++        // origin, in the y-down space of layout.
++        if self.shaped_glyph_data.vertical {
++            return Some(ShapedGlyph {
++                glyph_id: glyph_info_i.glyph_id,
++                string_byte_offset: glyph_info_i.cluster as usize,
++                advance: -y_advance,
++                offset: Some(Point2D::new(x_offset, -y_offset)),
++            });
++        }
++
+         let offset = if x_offset.is_zero() && y_offset.is_zero() && y_advance.is_zero() {
+             None
+         } else {
+@@ -120,7 +134,9 @@ impl Shaper {
+         options: &crate::ShapingOptions,
+         font_features: &[(Tag, u32)],
+     ) -> HarfrustGlyphShapingResult {
+-        let direction = if options.flags.contains(ShapingFlags::RTL_FLAG) {
++        let direction = if options.flags.contains(ShapingFlags::VERTICAL_UPRIGHT) {
++            harfrust::Direction::TopToBottom
++        } else if options.flags.contains(ShapingFlags::RTL_FLAG) {
+             harfrust::Direction::RightToLeft
+         } else {
+             harfrust::Direction::LeftToRight
+@@ -170,7 +186,10 @@ impl Shaper {
+         )
+         .expect("Error shaping text with HarfRust");
+ 
+-        HarfrustGlyphShapingResult { data: buffer }
++        HarfrustGlyphShapingResult {
++            data: buffer,
++            vertical: direction == harfrust::Direction::TopToBottom,
++        }
+     }
+ 
+     #[allow(dead_code)]
+diff --git a/components/layout/display_list/mod.rs b/components/layout/display_list/mod.rs
+index b16e1d41b..ce1e0415e 100644
+--- a/components/layout/display_list/mod.rs
++++ b/components/layout/display_list/mod.rs
+@@ -54,6 +54,7 @@ use webrender_api::{
+ };
+ use wr::units::LayoutVector2D;
+ 
++use crate::flow::inline::line::is_sideways_lr;
+ use crate::context::{ImageResolver, ResolvedImage};
+ use crate::display_list::background::BackgroundPainter;
+ use crate::display_list::conversions::FilterToWebRender;
+@@ -1260,15 +1261,27 @@ impl Fragment {
+         // NB: The order of painting text components (CSS Text Decoration Module Level 3) is:
+         // shadows, underline, overline, text, text-emphasis, and then line-through.
+         let rect = fragment.base.rect().translate(state.origin.to_vector());
+-        let mut baseline_origin = rect.origin;
+-        baseline_origin.y += fragment.font.horizontal_metrics().ascent;
+-
+-        let (largest_advance, entirely_white_space) = collect_glyphs(
+-            &mut builder.glyph_buffer,
+-            &fragment.glyphs,
+-            baseline_origin,
+-            fragment.justification_adjustment,
+-        );
++        let writing_mode = fragment.style().writing_mode;
++        let (largest_advance, entirely_white_space) = if writing_mode.is_vertical() {
++            collect_vertical_glyphs(
++                &mut builder.glyph_buffer,
++                &fragment.glyphs,
++                rect,
++                fragment.font.horizontal_metrics(),
++                fragment.upright,
++                is_sideways_lr(writing_mode),
++                fragment.justification_adjustment,
++            )
++        } else {
++            let mut baseline_origin = rect.origin;
++            baseline_origin.y += fragment.font.horizontal_metrics().ascent;
++            collect_glyphs(
++                &mut builder.glyph_buffer,
++                &fragment.glyphs,
++                baseline_origin,
++                fragment.justification_adjustment,
++            )
++        };
+ 
+         if builder.glyph_buffer.is_empty() && !fragment.is_empty_for_text_cursor {
+             return;
+@@ -1281,7 +1294,12 @@ impl Fragment {
+         // contain the inked portion of the glyphs. We assume that the descent and
+         // ascent are big enough and then just expand the advance-based boundaries by
+         // twice the size of the biggest advance in the advance dimention.
+-        let glyph_bounds = rect.inflate(largest_advance * 2, Au::zero()).to_webrender();
++        let glyph_bounds = if writing_mode.is_vertical() {
++            rect.inflate(largest_advance, largest_advance * 2)
++        } else {
++            rect.inflate(largest_advance * 2, Au::zero())
++        }
++        .to_webrender();
+         let common = builder.common_properties(state, glyph_bounds, &parent_style);
+ 
+         // Shadows. According to CSS-BACKGROUNDS, text shadows render in *reverse* order (front to
+@@ -1478,6 +1496,66 @@ impl Fragment {
+                 continue;
+             }
+ 
++            // In a vertical line the decoration runs down the line, its offset measured from
++            // the line-over side: the right, except in `sideways-lr` (the left).
++            // <https://drafts.csswg.org/css-writing-modes/#line-orientation>
++            let writing_mode = parent_style.writing_mode;
++            if writing_mode.is_vertical() {
++                let over_on_the_right = !is_sideways_lr(writing_mode);
++                let mut line = rect;
++                line.size.width = height;
++                line.origin.x = if over_on_the_right {
++                    rect.max_x() - y_offset - height
++                } else {
++                    rect.origin.x + y_offset
++                };
++                let mut line = line.to_webrender();
++                let wavy_line_thickness = line.width().ceil();
++                if style == ComputedTextDecorationStyle::Wavy {
++                    line = line.inflate(wavy_line_thickness, 0.0);
++                }
++                let common_properties = builder.common_properties(state, line, parent_style);
++                if matches!(
++                    style,
++                    ComputedTextDecorationStyle::Dotted |
++                        ComputedTextDecorationStyle::Dashed |
++                        ComputedTextDecorationStyle::Wavy,
++                ) {
++                    line.min.y = line.min.y.min(0.0);
++                }
++                builder.wr().push_line(
++                    &common_properties,
++                    &line,
++                    wavy_line_thickness,
++                    wr::LineOrientation::Vertical,
++                    &rgba(color),
++                    style.to_webrender(),
++                );
++                if style == ComputedTextDecorationStyle::Double {
++                    let half = (line.width() / 2.0).floor().max(1.0);
++                    let away_from_text = match text_decoration_line {
++                        TextDecorationLine::OVERLINE => line.width() + half,
++                        _ => -line.width() - half,
++                    };
++                    let x_offset = if over_on_the_right {
++                        away_from_text
++                    } else {
++                        -away_from_text
++                    };
++                    let line = line.translate(Vector2D::new(x_offset, 0.0));
++                    let common_properties = builder.common_properties(state, line, parent_style);
++                    builder.wr().push_line(
++                        &common_properties,
++                        &line,
++                        wavy_line_thickness,
++                        wr::LineOrientation::Vertical,
++                        &rgba(color),
++                        style.to_webrender(),
++                    );
++                }
++                continue;
++            }
++
+             let mut rect = rect;
+             rect.origin.y += y_offset;
+             rect.size.height = height;
+@@ -2636,6 +2714,74 @@ fn collect_glyphs(
+     (largest_advance, entirely_white_space)
+ }
+ 
++/// Like [`collect_glyphs`], for a text fragment in a vertical line (`rect` is its physical
++/// box): glyphs follow one another down the line (up it in `sideways-lr`). Glyphs turned
++/// sideways are drawn with a font instance that turns them a quarter (clockwise, or
++/// counter-clockwise in `sideways-lr`), their baseline at the ascent from the line-over side, as
++/// a horizontal line has it from its top. Upright glyphs were shaped top to bottom
++/// (`ShapingFlags::VERTICAL_UPRIGHT`): the pen runs down the middle of the ascent and descent, and
++/// each glyph's offset places its horizontal origin from there.
++/// <https://drafts.csswg.org/css-writing-modes/#vertical-layout>
++fn collect_vertical_glyphs(
++    glyphs: &mut Vec<GlyphInstance>,
++    shaped_text_slices: &[Arc<ShapedTextSlice>],
++    rect: PhysicalRect<Au>,
++    font_metrics: &FontMetrics,
++    upright: bool,
++    sideways_lr: bool,
++    justification_adjustment: Au,
++) -> (Au, bool) {
++    glyphs.clear();
++    let mut largest_advance = Au::zero();
++    let mut entirely_white_space = true;
++    let ascent = font_metrics.ascent.to_f32_px();
++    let descent = font_metrics.descent.to_f32_px();
++    let px = |au: Au| au.to_f32_px();
++
++    // the pen moves down the line, or up it in `sideways-lr`
++    let up = sideways_lr && !upright;
++    let mut pen = if up { px(rect.max_y()) } else { px(rect.origin.y) };
++    // the middle of the ascent and descent, across the line (from the line-over side)
++    let middle = if sideways_lr {
++        px(rect.origin.x) + (ascent + descent) / 2.0
++    } else {
++        px(rect.max_x()) - (ascent + descent) / 2.0
++    };
++
++    for shaped_text_slice in shaped_text_slices {
++        entirely_white_space &= shaped_text_slice.all_white_space();
++        for glyph in shaped_text_slice.glyphs() {
++            let offset = glyph.offset().unwrap_or(Point2D::zero());
++            let (offset_x, offset_y) = (px(offset.x), px(offset.y));
++            let point = if upright {
++                LayoutPoint::new(middle + offset_x, pen + offset_y)
++            } else if !sideways_lr {
++                // turned clockwise: the glyph's up is the right, its advance down
++                LayoutPoint::new(px(rect.max_x()) - ascent - offset_y, pen + offset_x)
++            } else {
++                // turned counter-clockwise: its up is the left, its advance up
++                LayoutPoint::new(px(rect.origin.x) + ascent + offset_y, pen - offset_x)
++            };
++            glyphs.push(GlyphInstance {
++                index: glyph.id(),
++                point,
++            });
++
++            let mut step = glyph.advance();
++            if glyph.char_is_word_separator() {
++                step += justification_adjustment;
++            }
++            if up {
++                pen -= px(step);
++            } else {
++                pen += px(step);
++            }
++            largest_advance.max_assign(glyph.advance());
++        }
++    }
++    (largest_advance, entirely_white_space)
++}
++
+ /// The position of an underline relative to the top of the text fragment box.
+ /// <https://drafts.csswg.org/css-text-decor-4/#text-underline-position-property>
+ /// <https://drafts.csswg.org/css-text-decor-4/#underline-offset>
+diff --git a/components/layout/dom.rs b/components/layout/dom.rs
+index a81ee6b04..9d73711e7 100644
+--- a/components/layout/dom.rs
++++ b/components/layout/dom.rs
+@@ -955,6 +955,7 @@ impl<'dom> NodeExt<'dom> for ServoLayoutNode<'dom> {
+                                 display_inside,
+                                 contents.into_inner().unwrap_or_else(compute_contents),
+                                 independent_formatting_context.propagated_data,
++                                None,
+                             ),
+                             BlockLevelCreator::Independent { .. }
+                         ) {
+diff --git a/components/layout/flow/construct.rs b/components/layout/flow/construct.rs
+index 4c6eecbb8..7fcab590e 100644
+--- a/components/layout/flow/construct.rs
++++ b/components/layout/flow/construct.rs
+@@ -96,12 +96,22 @@ pub(crate) enum BlockLevelCreator {
+ }
+ 
+ impl BlockLevelCreator {
++    /// `parent_style` is the style of the block container it is in, when known: a block whose
++    /// writing mode differs from its parent's establishes an independent formatting context
++    /// (<https://drafts.csswg.org/css-writing-modes/#block-flow>). Without it (incremental box
++    /// tree updates) such a block is not found independent, so the box tree is rebuilt there.
+     pub(crate) fn new_for_inflow_block_level_element<'dom>(
+         info: &NodeAndStyleInfo<'dom>,
+         display_inside: DisplayInside,
+         contents: Contents,
+         propagated_data: PropagatedBoxTreeData,
++        parent_style: Option<&ComputedValues>,
+     ) -> Self {
++        let same_block_flow = parent_style.is_none_or(|parent_style| {
++            let (ours, parents) = (info.style.writing_mode, parent_style.writing_mode);
++            ours.is_vertical() == parents.is_vertical() &&
++                ours.is_vertical_lr() == parents.is_vertical_lr()
++        });
+         match contents {
+             Contents::NonReplaced(contents) => match display_inside {
+                 DisplayInside::Flow { is_list_item }
+@@ -109,7 +119,7 @@ impl BlockLevelCreator {
+                     // and whether it's a body or root propagating its `overflow` to the viewport. We have
+                     // already checked that the former is not the case.
+                     // TODO(#39932): empty flags are wrong when propagating `overflow` to the viewport.
+-                    if !info.style.establishes_block_formatting_context(
++                    if same_block_flow && !info.style.establishes_block_formatting_context(
+                         FragmentFlags::empty()
+                     ) =>
+                 {
+@@ -606,6 +616,7 @@ impl<'dom> BlockContainerBuilder<'dom, '_> {
+             display_inside,
+             contents,
+             propagated_data,
++            Some(&self.info.style),
+         );
+         let job = BlockLevelJob {
+             info: info.clone(),
+diff --git a/components/layout/flow/inline/line.rs b/components/layout/flow/inline/line.rs
+index 81c9eddcb..ca37ad053 100644
+--- a/components/layout/flow/inline/line.rs
++++ b/components/layout/flow/inline/line.rs
+@@ -13,6 +13,7 @@ use itertools::Either;
+ use servo_base::text::Utf32CodeUnits;
+ use style::Zero;
+ use style::computed_values::position::T as Position;
++use style::logical_geometry::WritingMode;
+ use style::values::computed::BaselineShift;
+ use style::values::generics::box_::BaselineShiftKeyword;
+ use style::values::specified::align::AlignFlags;
+@@ -592,10 +593,26 @@ impl LineItemLayout<'_, '_> {
+         };
+ 
+         let font = text_item.info.font_info.font.clone();
+-        let font_key = font.key(
+-            self.layout.layout_context.painter_id,
+-            &self.layout.layout_context.font_context,
+-        );
++        // Glyphs set sideways in a vertical line are drawn with an instance of the font that
++        // turns them a quarter (counter-clockwise in `sideways-lr`, clockwise otherwise).
++        let writing_mode = text_item
++            .text_fragment_run_data
++            .inline_styles
++            .style
++            .borrow()
++            .writing_mode;
++        let font_key = if writing_mode.is_vertical() && !text_item.info.upright {
++            font.rotated_key(
++                self.layout.layout_context.painter_id,
++                &self.layout.layout_context.font_context,
++                !is_sideways_lr(writing_mode),
++            )
++        } else {
++            font.key(
++                self.layout.layout_context.painter_id,
++                &self.layout.layout_context.font_context,
++            )
++        };
+ 
+         self.current_state.inline_advance += inline_advance;
+         self.current_state
+@@ -607,6 +624,7 @@ impl LineItemLayout<'_, '_> {
+                     font,
+                     font_key,
+                     glyphs: text_item.text,
++                    upright: text_item.info.upright,
+                     justification_adjustment: self.justification_adjustment,
+                     character_range_in_dom_node: text_item.character_range_in_dom_node,
+                     is_empty_for_text_cursor: text_item.is_empty_for_text_cursor,
+@@ -986,3 +1004,8 @@ fn sort_by_indices_in_place<T>(data: &mut [T], mut indices: Vec<usize>) {
+         }
+     }
+ }
++
++/// `writing-mode: sideways-lr`, where text runs bottom to top, its glyphs turned counter-clockwise.
++pub(crate) fn is_sideways_lr(writing_mode: WritingMode) -> bool {
++    writing_mode.contains(WritingMode::VERTICAL_SIDEWAYS | WritingMode::VERTICAL_LR)
++}
+diff --git a/components/layout/flow/inline/text_run.rs b/components/layout/flow/inline/text_run.rs
+index 7108710bf..0aded5cbe 100644
+--- a/components/layout/flow/inline/text_run.rs
++++ b/components/layout/flow/inline/text_run.rs
+@@ -13,7 +13,8 @@ use font_types::Tag;
+ use fonts::font_feature_values::ResolvedFontVariantAlternates;
+ use fonts::{FontContext, FontRef, ShapedText, ShapedTextSlice, ShapingFlags, ShapingOptions};
+ use icu_locale_core::LanguageIdentifier;
+-use icu_properties::props::{EnumeratedProperty, LineBreak};
++use icu_properties::CodePointMapData;
++use icu_properties::props::{EnumeratedProperty, LineBreak, VerticalOrientation};
+ use log::warn;
+ use malloc_size_of_derive::MallocSizeOf;
+ use servo_arc::Arc as ServoArc;
+@@ -24,6 +25,7 @@ use style::computed_values::font_variant_position::T as FontVariantPosition;
+ use style::computed_values::text_rendering::T as TextRendering;
+ use style::computed_values::white_space_collapse::T as WhiteSpaceCollapse;
+ use style::font_face::FontLanguageOverride;
++use style::logical_geometry::WritingMode;
+ use style::properties::ComputedValues;
+ use style::values::computed::{
+     FontFeatureSettings, FontVariantEastAsian, FontVariantLigatures, FontVariantNumeric,
+@@ -62,6 +64,10 @@ enum SegmentStartSoftWrapPolicy {
+ pub(crate) struct FontAndScriptInfo {
+     /// The script used when shaping a [`TextRunSegment`].
+     pub script: Script,
++    /// Whether the glyphs of this segment stand upright in a vertical line; otherwise they
++    /// are turned sideways (in a vertical line) or the line is horizontal.
++    /// <https://drafts.csswg.org/css-writing-modes/#text-orientation>
++    pub upright: bool,
+     /// The rest of the font information which is never modified.
+     #[conditional_malloc_size_of]
+     pub font_info: Arc<FontInfo>,
+@@ -74,6 +80,7 @@ impl FontAndScriptInfo {
+     pub(crate) fn simple_for_font(font: FontRef) -> Self {
+         Self {
+             script: Script::Common,
++            upright: false,
+             font_info: Arc::new(FontInfo::simple_for_font(font)),
+         }
+     }
+@@ -146,6 +153,9 @@ impl From<&FontAndScriptInfo> for ShapingOptions {
+         if info.font_info.bidi_level.is_rtl() {
+             flags.insert(ShapingFlags::RTL_FLAG);
+         }
++        if info.upright {
++            flags.insert(ShapingFlags::VERTICAL_UPRIGHT);
++        }
+ 
+         // From https://www.w3.org/TR/css-text-3/#cursive-script:
+         // Cursive scripts do not admit gaps between their letters for either
+@@ -235,8 +245,9 @@ impl TextRunSegment {
+         new_font: &Option<FontRef>,
+         new_script: Script,
+         new_bidi_level: Level,
++        new_upright: bool,
+     ) -> bool {
+-        if self.info.font_info.bidi_level != new_bidi_level {
++        if self.info.font_info.bidi_level != new_bidi_level || self.info.upright != new_upright {
+             return false;
+         }
+         if new_font
+@@ -262,6 +273,7 @@ impl TextRunSegment {
+         if !script_is_specific(self.info.script) && script_is_specific(new_script) {
+             self.info = FontAndScriptInfo {
+                 script: new_script,
++                upright: self.info.upright,
+                 font_info: self.info.font_info.clone(),
+             };
+         }
+@@ -629,9 +641,11 @@ impl TextRun {
+                 )
+             };
+ 
++            let upright = is_upright(character, parent_style.writing_mode);
++
+             // If the existing segment is compatible with the character, just merge the character into it.
+             if let Some(current) = current.as_mut() &&
+-                current.is_compatible(&font, script, bidi_level)
++                current.is_compatible(&font, script, bidi_level, upright)
+             {
+                 current.update(
+                     next_byte_index,
+@@ -654,6 +668,7 @@ impl TextRun {
+                 );
+             let info = FontAndScriptInfo {
+                 script,
++                upright,
+                 font_info: Arc::new(FontInfo {
+                     font,
+                     bidi_level,
+@@ -786,6 +801,24 @@ impl TextRun {
+     }
+ }
+ 
++/// Whether a character stands upright in a line of this writing mode (it is turned sideways
++/// otherwise, or the line is horizontal): `text-orientation: mixed` sets upright the characters
++/// whose Unicode Vertical_Orientation is U or Tu (UAX #50), `upright` all of them, `sideways`
++/// and the sideways writing modes none.
++/// <https://drafts.csswg.org/css-writing-modes/#text-orientation>
++fn is_upright(character: char, writing_mode: WritingMode) -> bool {
++    if !writing_mode.is_vertical() || writing_mode.is_sideways() {
++        return false;
++    }
++    if writing_mode.is_upright() {
++        return true;
++    }
++    matches!(
++        CodePointMapData::<VerticalOrientation>::new().get(character),
++        VerticalOrientation::Upright | VerticalOrientation::TransformedUpright
++    )
++}
++
+ /// From <https://www.w3.org/TR/css-text-3/#cursive-script>:
+ /// Cursive scripts do not admit gaps between their letters for either justification
+ /// or letter-spacing. The following Unicode scripts are included: Arabic, Hanifi
+diff --git a/components/layout/flow/mod.rs b/components/layout/flow/mod.rs
+index 79e7495d7..937956f04 100644
+--- a/components/layout/flow/mod.rs
++++ b/components/layout/flow/mod.rs
+@@ -1351,6 +1351,16 @@ impl IndependentFormattingContext {
+         ignore_block_margins_for_stretch: LogicalSides1D<bool>,
+         has_inline_parent: bool,
+     ) -> WithLogicalRect<BoxFragment> {
++        if self.is_orthogonal_to(containing_block.style) {
++            return self.layout_orthogonal_in_flow_block_level(
++                layout_context,
++                positioning_context,
++                containing_block,
++                sequential_layout_state,
++                ignore_block_margins_for_stretch,
++                has_inline_parent,
++            );
++        }
+         if let Some(sequential_layout_state) = sequential_layout_state {
+             return self.layout_in_flow_block_level_sequentially(
+                 layout_context,
+@@ -1457,6 +1467,93 @@ impl IndependentFormattingContext {
+         WithLogicalRect::new(fragment, content_rect)
+     }
+ 
++    /// Lay out an in-flow block-level box in an orthogonal flow (its writing mode vertical in a
++    /// horizontal block, or the other way): sized by [`Self::layout_orthogonal`], it takes in
++    /// its containing block's inline axis its own block size, and is placed and aligned in it as
++    /// other blocks are. Its margins do not collapse with its contents' (it is an independent
++    /// formatting context). Clearance is applied; it is not yet moved beside floats.
++    /// <https://drafts.csswg.org/css-writing-modes/#orthogonal-flows>
++    fn layout_orthogonal_in_flow_block_level(
++        &self,
++        layout_context: &LayoutContext,
++        positioning_context: &mut PositioningContext,
++        containing_block: &ContainingBlock,
++        sequential_layout_state: Option<&mut SequentialLayoutState>,
++        ignore_block_margins_for_stretch: LogicalSides1D<bool>,
++        has_inline_parent: bool,
++    ) -> WithLogicalRect<BoxFragment> {
++        let ContentBoxSizesAndPBM {
++            content_box_sizes,
++            pbm,
++            depends_on_block_constraints,
++            ..
++        } = self
++            .layout_style()
++            .content_box_sizes_and_padding_border_margin(&containing_block.into());
++        let (content_size, layout) = self.layout_orthogonal(
++            layout_context,
++            positioning_context,
++            containing_block,
++            &content_box_sizes,
++            pbm.sums_auto_is_zero(ignore_block_margins_for_stretch),
++        );
++        let justify_self =
++            resolve_justify_self(self.style(), containing_block.style, has_inline_parent);
++        let ResolvedMargins {
++            margin,
++            effective_margin_inline_start,
++        } = solve_margins(containing_block, &pbm, content_size.inline, justify_self);
++
++        let containing_block_writing_mode = containing_block.style.writing_mode;
++        let mut clearance = Au::zero();
++        if let Some(sequential_layout_state) = sequential_layout_state {
++            let collapsed_margin_block_start = CollapsedMargin::new(margin.block_start);
++            let needed = sequential_layout_state.calculate_clearance(
++                Clear::from_style_and_container_writing_mode(
++                    self.style(),
++                    containing_block_writing_mode,
++                ),
++                &collapsed_margin_block_start,
++            );
++            if needed.is_some() {
++                sequential_layout_state.commit_margin();
++            }
++            sequential_layout_state.adjoin_assign(&collapsed_margin_block_start);
++            sequential_layout_state.commit_margin();
++            clearance = needed.unwrap_or_else(Au::zero);
++            sequential_layout_state.advance_block_position(
++                pbm.padding_border_sums.block + content_size.block + clearance,
++            );
++            sequential_layout_state.adjoin_assign(&CollapsedMargin::new(margin.block_end));
++        }
++
++        let content_rect = LogicalRect {
++            start_corner: LogicalVec2 {
++                block: pbm.padding.block_start + pbm.border.block_start + clearance,
++                inline: pbm.padding.inline_start +
++                    pbm.border.inline_start +
++                    effective_margin_inline_start,
++            },
++            size: content_size,
++        };
++        let mut base_fragment_info = self.base.base_fragment_info;
++        if depends_on_block_constraints {
++            base_fragment_info.flags.insert(
++                FragmentFlags::SIZE_DEPENDS_ON_BLOCK_CONSTRAINTS_AND_CAN_BE_CHILD_OF_FLEX_ITEM,
++            );
++        }
++        let fragment = BoxFragment::new(
++            base_fragment_info,
++            self.base.style.clone(),
++            layout.fragments,
++            content_size.to_physical_size(containing_block_writing_mode),
++            PhysicalBoxSides::from_pbm(&pbm, margin, containing_block_writing_mode),
++            layout.specific_layout_info,
++        )
++        .with_block_level_layout_info(CollapsedBlockMargins::from_margin(&margin), None);
++        WithLogicalRect::new(fragment, content_rect)
++    }
++
+     /// Lay out a normal in flow non-replaced block that establishes an independent
+     /// formatting context in its containing formatting context but handling sequential
+     /// layout concerns, such clearing and placing the content next to floats.
+@@ -2522,6 +2619,44 @@ impl IndependentFormattingContext {
+         let preferred_aspect_ratio = self.preferred_aspect_ratio(&pbm.padding_border_sums);
+         let is_table = self.is_table();
+ 
++        // A float or atomic inline in an orthogonal flow (vertical in a horizontal line, or the
++        // other way): sized by `layout_orthogonal`, with no baseline in the line's block axis
++        // (it is aligned by its margin box).
++        if self.is_orthogonal_to(containing_block.style) {
++            let (logical_content_size, layout) = self.layout_orthogonal(
++                layout_context,
++                child_positioning_context,
++                containing_block,
++                &content_box_sizes_and_pbm.content_box_sizes,
++                pbm_sums.sum(),
++            );
++            let mut base_fragment_info = self.base_fragment_info();
++            if content_box_sizes_and_pbm.depends_on_block_constraints {
++                base_fragment_info.flags.insert(
++                    FragmentFlags::SIZE_DEPENDS_ON_BLOCK_CONSTRAINTS_AND_CAN_BE_CHILD_OF_FLEX_ITEM,
++                );
++            }
++            let fragment = BoxFragment::new(
++                base_fragment_info,
++                style.clone(),
++                layout.fragments,
++                logical_content_size.to_physical_size(container_writing_mode),
++                PhysicalBoxSides::from_pbm(pbm, margin, container_writing_mode),
++                layout.specific_layout_info,
++            );
++            return IndependentFloatOrAtomicLayoutResult {
++                fragment: WithLogicalRect::new(
++                    fragment,
++                    LogicalRect {
++                        start_corner: LogicalVec2::zero(),
++                        size: logical_content_size,
++                    },
++                ),
++                baselines: Baselines::default(),
++                pbm_sums,
++            };
++        }
++
+         let inline_stretch_size = containing_block.inline_stretch_size(pbm_sums.inline_sum());
+         let block_stretch_size = containing_block.block_stretch_size(pbm_sums.block_sum());
+ 
+diff --git a/components/layout/formatting_contexts.rs b/components/layout/formatting_contexts.rs
+index b20183c92..256f8c905 100644
+--- a/components/layout/formatting_contexts.rs
++++ b/components/layout/formatting_contexts.rs
+@@ -25,15 +25,17 @@ use crate::flexbox::FlexContainer;
+ use crate::flow::inline::InlineFormattingContext;
+ use crate::flow::{BlockFormattingContext, BlockFormattingContextKind, ContentAlignment};
+ use crate::fragment_tree::{BaseFragmentInfo, FragmentFlags};
+-use crate::geom::LogicalVec2;
++use crate::geom::{LogicalSides1D, LogicalVec2};
+ use crate::layout_box_base::{IndependentFormattingContextLayoutResult, LayoutBoxBase};
+ use crate::positioned::{LayoutRootLayoutInputs, PositioningContext};
+ use crate::replaced::ReplacedContents;
+ use crate::sizing::{
+-    self, ComputeInlineContentSizes, ContentSizes, InlineContentSizesResult, LazySize,
+-    SizeConstraint,
++    self, ComputeInlineContentSizes, ContentSizes, InlineContentSizesResult, LazySize, Size,
++    SizeConstraint, Sizes, compute_ratio_dependent_block_size,
++};
++use crate::style_ext::{
++    AspectRatio, ComputedValuesExt, ContentBoxSizesAndPBM, Display, DisplayInside, LayoutStyle,
+ };
+-use crate::style_ext::{AspectRatio, ComputedValuesExt, Display, DisplayInside, LayoutStyle};
+ use crate::table::Table;
+ use crate::taffy::TaffyContainer;
+ use crate::{ArcRefCell, PropagatedBoxTreeData};
+@@ -117,6 +119,98 @@ impl Baselines {
+ }
+ 
+ impl IndependentFormattingContext {
++    /// Whether this box is in an orthogonal flow: its writing mode is vertical where its
++    /// containing block's is horizontal, or the other way. Replaced boxes are sized as usual.
++    /// <https://drafts.csswg.org/css-writing-modes/#orthogonal-flows>
++    pub(crate) fn is_orthogonal_to(&self, containing_block_style: &ComputedValues) -> bool {
++        !self.is_replaced() &&
++            self.style().writing_mode.is_vertical() !=
++                containing_block_style.writing_mode.is_vertical()
++    }
++
++    /// Lays out a box in an orthogonal flow (see [`Self::is_orthogonal_to`]). Its inline axis is
++    /// its containing block's block axis: its inline size is `fit-content` in the containing
++    /// block's block size, or, when that is indefinite, in the initial containing block's size
++    /// in that axis (<https://drafts.csswg.org/css-writing-modes/#orthogonal-auto>); its block
++    /// size is that of its contents unless given. `content_box_sizes` and `pbm_sums` (padding,
++    /// border and margins) are in the containing block's axes, as styles resolve them there.
++    /// Returns the content box size in the containing block's axes, and the layout.
++    pub(crate) fn layout_orthogonal(
++        &self,
++        layout_context: &LayoutContext,
++        positioning_context: &mut PositioningContext,
++        containing_block: &ContainingBlock,
++        content_box_sizes: &LogicalVec2<Sizes>,
++        pbm_sums: LogicalVec2<Au>,
++    ) -> (LogicalVec2<Au>, IndependentFormattingContextLayoutResult) {
++        let style = self.style();
++        let preferred_aspect_ratio = self.preferred_aspect_ratio(&LogicalVec2::zero());
++        let is_table = self.is_table();
++
++        let available_inline_size = containing_block.block_size().unwrap_or_else(|| {
++            let viewport = layout_context
++                .style_context
++                .stylist
++                .device()
++                .au_viewport_size();
++            if style.writing_mode.is_vertical() {
++                viewport.height
++            } else {
++                viewport.width
++            }
++        });
++        let stretch_size = (available_inline_size - pbm_sums.block).max(Au::zero());
++        let get_content_size = || {
++            let constraint_space =
++                ConstraintSpace::new(SizeConstraint::default(), style, preferred_aspect_ratio);
++            self.inline_content_sizes(layout_context, &constraint_space)
++                .sizes
++        };
++        let inline_size = content_box_sizes.block.resolve(
++            LogicalAxis::Inline,
++            Size::FitContent,
++            Au::zero,
++            Some(stretch_size),
++            get_content_size,
++            is_table,
++            || None,
++        );
++
++        let tentative_block_size =
++            content_box_sizes
++                .inline
++                .resolve_extrinsic(Size::FitContent, Au::zero(), None);
++        let containing_block_for_children = ContainingBlock {
++            size: ContainingBlockSize::new(inline_size, tentative_block_size),
++            style,
++        };
++        let lazy_block_size = LazySize::new(
++            &content_box_sizes.inline,
++            LogicalAxis::Block,
++            Size::FitContent,
++            Au::zero,
++            None,
++            is_table,
++            compute_ratio_dependent_block_size(preferred_aspect_ratio, inline_size),
++        );
++        let layout = self.layout(
++            layout_context,
++            positioning_context,
++            &containing_block_for_children,
++            containing_block,
++            preferred_aspect_ratio,
++            &lazy_block_size,
++        );
++        let block_size = lazy_block_size.resolve(|| layout.content_block_size);
++        (
++            LogicalVec2 {
++                inline: block_size,
++                block: inline_size,
++            },
++            layout,
++        )
++    }
++
+     pub(crate) fn new(
+         base: LayoutBoxBase,
+         contents: IndependentFormattingContextContents,
+@@ -427,6 +521,43 @@ impl IndependentFormattingContext {
+         auto_block_size_stretches_to_containing_block: bool,
+         skippable_for_block_percentage_quirk: bool,
+     ) -> InlineContentSizesResult {
++        // A box in an orthogonal flow contributes, in its containing block's inline axis, its
++        // own block size: what it measures laid out as it would be.
++        // <https://drafts.csswg.org/css-writing-modes/#orthogonal-auto>
++        if self.is_orthogonal_to(containing_block.style) {
++            let ContentBoxSizesAndPBM {
++                content_box_sizes,
++                pbm,
++                ..
++            } = self
++                .layout_style()
++                .content_box_sizes_and_padding_border_margin(containing_block);
++            let pbm_sums = pbm.sums_auto_is_zero(LogicalSides1D::new(false, false));
++            let containing_block = ContainingBlock {
++                size: ContainingBlockSize::new(
++                    Au::zero(),
++                    containing_block
++                        .block_size()
++                        .map_or_else(SizeConstraint::default, SizeConstraint::Definite),
++                ),
++                style: containing_block.style,
++            };
++            let (content_size, _) = self.layout_orthogonal(
++                layout_context,
++                &mut PositioningContext::default(),
++                &containing_block,
++                &content_box_sizes,
++                pbm_sums,
++            );
++            let size = content_size.inline + pbm_sums.inline;
++            return InlineContentSizesResult {
++                sizes: ContentSizes {
++                    min_content: size,
++                    max_content: size,
++                },
++                depends_on_block_constraints: true,
++            };
++        }
+         sizing::outer_inline(
+             &self.base,
+             &self.layout_style(),
+diff --git a/components/layout/fragment_tree/fragment.rs b/components/layout/fragment_tree/fragment.rs
+index b8038c2ca..e075ca092 100644
+--- a/components/layout/fragment_tree/fragment.rs
++++ b/components/layout/fragment_tree/fragment.rs
+@@ -129,6 +129,8 @@ pub(crate) struct TextFragment {
+     pub font_key: FontInstanceKey,
+     #[conditional_malloc_size_of]
+     pub glyphs: Vec<Arc<ShapedTextSlice>>,
++    /// In a vertical line, whether these glyphs stand upright (else they are turned sideways).
++    pub upright: bool,
+     /// Extra space to add for each justification opportunity.
+     pub justification_adjustment: Au,
+     /// The range of characters this [`TextFragment`] represents within the text of its
+diff --git a/components/layout/taffy/layout.rs b/components/layout/taffy/layout.rs
+index b5b932062..8df83e163 100644
+--- a/components/layout/taffy/layout.rs
++++ b/components/layout/taffy/layout.rs
+@@ -522,18 +522,12 @@ impl TaffyContainer {
+         let justify_items = container_style.get_justify_items();
+ 
+         // Taffy lays the grid out in its own logical frame (see `TaffyStyloStyle`): width is the
+-        // inline axis, height the block axis. Flex and grid containers give an orthogonal item
+-        // its sizes in the item's own axes, but block layout does not know orthogonal flows yet
+-        // and gives them in the parent's axes (which is also how it places the box): a grid
+-        // whose writing mode is orthogonal to such a parent's has them swapped.
+-        // <https://drafts.csswg.org/css-writing-modes/#orthogonal-flows>
++        // inline axis, height the block axis. Every parent gives the sizes in the grid's own axes,
++        // an orthogonal grid's too (`IndependentFormattingContext::layout_orthogonal`).
+         let writing_mode = container_style.writing_mode;
+-        let orthogonal = containing_block.style.writing_mode.is_horizontal() !=
+-            writing_mode.is_horizontal() &&
+-            !matches!(
+-                containing_block.style.get_display().inside(),
+-                DisplayInside::Flex | DisplayInside::Grid
+-            );
++        // The containing block's sizes are in its own axes (for percentages).
++        let orthogonal = containing_block.style.writing_mode.is_vertical() !=
++            writing_mode.is_vertical();
+         let in_own_axes = |inline: Option<f32>, block: Option<f32>| {
+             if orthogonal {
+                 taffy::Size {
+@@ -554,10 +548,10 @@ impl TaffyContainer {
+                 containing_block.inline_size(),
+             );
+ 
+-        let content_box_size = in_own_axes(
+-            Some(content_box_size_override.inline_size().to_f32_px()),
+-            content_box_size_override.block_size().map(Au::to_f32_px),
+-        );
++        let content_box_size = taffy::Size {
++            width: Some(content_box_size_override.inline_size().to_f32_px()),
++            height: content_box_size_override.block_size().map(Au::to_f32_px),
++        };
+         let known_dimensions = taffy::Size {
+             width: content_box_size
+                 .width
+@@ -798,12 +792,7 @@ impl TaffyContainer {
+ 
+         IndependentFormattingContextLayoutResult {
+             fragments: FragmentChildren(fragments_and_rects),
+-            // In the parent's block axis.
+-            content_block_size: if orthogonal {
+-                container_content_size.inline
+-            } else {
+-                container_content_size.block
+-            },
++            content_block_size: container_content_size.block,
+             content_inline_size_for_table: None,
+             baselines: Baselines {
+                 first: output.baselines.first.map(|baseline| {
