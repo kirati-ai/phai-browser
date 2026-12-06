@@ -1051,3 +1051,37 @@ the pointer. (Line 924's `scrollbars` / `paint_scrollbar` in browser.rs are gone
       from the bars. (The earlier "332 → 347 flat" was a one-minute window.)
 - **All 21 patches** apply to Servo's HEAD in order and give exactly the 71 changed files in
   `servo/` (method: each file at HEAD, `git apply` 0001..0021 in a scratch repository, compare).
+
+### Where things stand (2026-12-06, end of the day)
+
+- **Pushed** to github kirati-ai/phai-browser at the owner's word ("push ได้เลย"):
+  `4110c59..2ffed53`, the 7 commits from patches/servo/0018 to 0021. `main` here and on github
+  are the same, apart from this HANDOFF note, which is committed locally only.
+- **Scrollbars are done**. Servo draws every bar; the browser handles the pointer. Read the
+  section just above before touching them:
+  - Layout side: `servo/components/layout/display_list/scrollbars.rs` and `paint_traversal.rs`
+    (`Positioned`, `settle_scrollers`).
+  - Painter side: `paint/webview_renderer.rs` (`scrollbar_properties`, `light_scrollbar`) and
+    `paint/painter.rs` (`add_dynamic_properties_to_transaction`, `scrollbar_at`).
+  - Browser side: browser.rs, the block after `type Scroller`.
+  - Rule for anyone sending WebRender property values: always after `reset_dynamic_properties`,
+    never appended on their own (they pile up until the next reset).
+- **To test scrollbars again**:
+  - Build: `tools/build.ps1`, or cargo from this folder with the environment in the section
+    "2026-12-06, evening".
+  - Run: `PHAI_BROWSER_HOME=<scratch> PHAI_NO_UPDATE=1 servo/target/release/phai-browser.exe
+    --window OUT.png URL SECONDS`, followed by `--click X,Y`, `--move X,Y`, `--wheel X,Y,N`,
+    `--drag X1,Y1,X2,Y2` or `--key ctrl+=`.
+  - The pages are in tests/scrollbars: over, whatif, colors, boxes, many.
+  - Window coordinates: the page starts at y = 78; the viewport's bar is at x ≈ 1094.
+- **Next, not started** (the owner said "Not now" to doing it at once): Servo's memory grows
+  slowly when a page is laid out again and again, with or without bars. On many.html it went
+  368 → 448 MB in three and a half minutes with `overflow: hidden`. Find what keeps growing
+  (layout's caches, the fragment tree, WebRender's interning) and clear it, with a test that
+  holds memory flat.
+- **Still open from earlier sections**:
+  - smooth scrolling (`scroll-behavior`);
+  - the CSS suites (css-transforms, then css-break);
+  - downloads to ดาวน์โหลด;
+  - Servo for Alpine (musl);
+  - บ2 (Thai in the engine).
