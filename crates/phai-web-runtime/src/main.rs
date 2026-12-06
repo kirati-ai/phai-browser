@@ -479,6 +479,39 @@ fn page_to_picture(url: &str, out: &str, size: (u32, u32)) -> Result<(), String>
     std::fs::write(out, bmp).map_err(|e| format!("{out}: {e}"))
 }
 
+/// This process's standard output as a file of its own, the process's standard output pointed at
+/// its standard error from now on.
+#[cfg(windows)]
+fn own_stdout() -> std::fs::File {
+    use std::os::windows::io::FromRawHandle;
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(which: u32) -> *mut std::ffi::c_void;
+        fn SetStdHandle(which: u32, handle: *mut std::ffi::c_void) -> i32;
+    }
+    unsafe {
+        let out = GetStdHandle(STD_OUTPUT_HANDLE);
+        SetStdHandle(STD_OUTPUT_HANDLE, GetStdHandle(STD_ERROR_HANDLE));
+        std::fs::File::from_raw_handle(out)
+    }
+}
+
+#[cfg(unix)]
+fn own_stdout() -> std::fs::File {
+    use std::os::fd::FromRawFd;
+    extern "C" {
+        fn dup(fd: i32) -> i32;
+        fn dup2(from: i32, to: i32) -> i32;
+    }
+    unsafe {
+        let out = dup(1);
+        dup2(2, 1);
+        std::fs::File::from_raw_fd(out)
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let size = match args.iter().position(|a| a == "--size").and_then(|i| Some((args.get(i + 1)?.parse().ok()?, args.get(i + 2)?.parse().ok()?))) {
@@ -498,7 +531,11 @@ fn main() {
     }
     let me = std::thread::current();
     let waker = Waker(me.clone());
-    let mut host = Host::stdio(move || me.unpark());
+    // the messages go on the real standard output, kept for them alone; what libraries print there
+    // (surfman's word about the graphics card) goes to the standard error instead, or it would
+    // break the messages
+    let wire = own_stdout();
+    let mut host = Host::over(std::io::stdin(), wire, move || me.unpark());
     let profile = arg(&args, "--profile");
     let mut engine = match Engine::new(waker, profile.as_deref(), size) {
         Ok(e) => e,
