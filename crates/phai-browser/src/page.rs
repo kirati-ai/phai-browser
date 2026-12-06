@@ -943,6 +943,16 @@ impl Page {
         self.tab().webview.root_scroll()
     }
 
+    /// The boxes inside the shown page that scroll, with their place and scroll state.
+    pub fn scroll_boxes(&self) -> Vec<servo::ScrollBox> {
+        self.tab().webview.scroll_boxes()
+    }
+
+    /// Scrolls a box inside the shown page (from `scroll_boxes`) by CSS pixels.
+    pub fn scroll_box_by(&self, id: u64, across: f32, down: f32) {
+        self.tab().webview.scroll_box_by(id, across, down);
+    }
+
     /// How the shown page wants its scrollbar drawn (`scrollbar-color`, `scrollbar-width`,
     /// `::-webkit-scrollbar`).
     pub fn scrollbar_look(&self) -> servo::ScrollbarLook {

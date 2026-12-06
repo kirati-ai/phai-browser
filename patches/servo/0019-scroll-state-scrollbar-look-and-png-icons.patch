@@ -179,10 +179,10 @@ index bb4d02e73..63ed5504d 100644
      }
  
 diff --git a/components/paint/paint.rs b/components/paint/paint.rs
-index 8605c127b..1df5903bd 100644
+index 8605c127b..82fd24c49 100644
 --- a/components/paint/paint.rs
 +++ b/components/paint/paint.rs
-@@ -861,6 +861,19 @@ impl Paint {
+@@ -861,6 +861,38 @@ impl Paint {
              .notify_input_event(webview_id, event)
      }
  
@@ -190,6 +190,25 @@ index 8605c127b..1df5903bd 100644
 +    pub fn root_scroll(&self, webview_id: WebViewId) -> Option<[f32; 6]> {
 +        self.maybe_painter(webview_id.into())?
 +            .root_scroll(webview_id)
++    }
++
++    /// A web view's page's scroll boxes (see `WebView::scroll_boxes`).
++    pub fn scroll_boxes(&self, webview_id: WebViewId) -> Vec<paint_api::display_list::ScrollBox> {
++        self.maybe_painter(webview_id.into())
++            .map(|painter| painter.scroll_boxes(webview_id))
++            .unwrap_or_default()
++    }
++
++    /// Scrolls one of a web view's page's scroll boxes (see `WebView::scroll_box_by`).
++    pub fn scroll_box_by(&self, webview_id: WebViewId, id: u64, across: f32, down: f32) {
++        if self.shutdown_state() != ShutdownState::NotShuttingDown {
++            return;
++        }
++        self.painter_mut(webview_id.into()).scroll_box_by(
++            webview_id,
++            id,
++            webrender_api::units::LayoutVector2D::new(across, down),
++        );
 +    }
 +
 +    /// How a web view's page wants its scrollbar drawn (see `WebView::root_scrollbar`).
@@ -203,15 +222,32 @@ index 8605c127b..1df5903bd 100644
          if self.shutdown_state() != ShutdownState::NotShuttingDown {
              return;
 diff --git a/components/paint/painter.rs b/components/paint/painter.rs
-index 5715c14a6..65e9290ec 100644
+index 5715c14a6..527700f9b 100644
 --- a/components/paint/painter.rs
 +++ b/components/paint/painter.rs
-@@ -1474,6 +1474,17 @@ impl Painter {
+@@ -1474,6 +1474,34 @@ impl Painter {
              })
      }
  
 +    pub(crate) fn root_scroll(&self, webview_id: WebViewId) -> Option<[f32; 6]> {
 +        self.webview_renderers.get(&webview_id)?.root_scroll()
++    }
++
++    pub(crate) fn scroll_boxes(&self, webview_id: WebViewId) -> Vec<paint_api::display_list::ScrollBox> {
++        self.webview_renderers
++            .get(&webview_id)
++            .map(|renderer| renderer.scroll_boxes())
++            .unwrap_or_default()
++    }
++
++    pub(crate) fn scroll_box_by(&mut self, webview_id: WebViewId, id: u64, delta: LayoutVector2D) {
++        let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
++            return;
++        };
++        let scroll_results = webview_renderer.scroll_box_by(id, delta);
++        if !scroll_results.is_empty() {
++            self.maybe_send_scroll_and_dynamic_property_updates_transaction(false, scroll_results);
++        }
 +    }
 +
 +    pub(crate) fn root_scrollbar(&self, webview_id: WebViewId) -> paint_api::display_list::ScrollbarLook {
@@ -225,10 +261,10 @@ index 5715c14a6..65e9290ec 100644
          &mut self,
          webview_id: WebViewId,
 diff --git a/components/paint/webview_renderer.rs b/components/paint/webview_renderer.rs
-index a7b7aa926..4248efbd7 100644
+index a7b7aa926..eeadf143d 100644
 --- a/components/paint/webview_renderer.rs
 +++ b/components/paint/webview_renderer.rs
-@@ -1054,6 +1054,33 @@ impl WebViewRenderer {
+@@ -1054,6 +1054,69 @@ impl WebViewRenderer {
          );
      }
  
@@ -249,6 +285,42 @@ index a7b7aa926..4248efbd7 100644
 +            node.clip_rect.width(),
 +            node.clip_rect.height(),
 +        ])
++    }
++
++    /// The root pipeline's page's scroll boxes (see `ScrollTree::scroll_boxes`).
++    pub(crate) fn scroll_boxes(&self) -> Vec<paint_api::display_list::ScrollBox> {
++        self.root_pipeline_id
++            .and_then(|id| self.pipelines.get(&id))
++            .map(|pipeline| pipeline.scroll_tree.scroll_boxes())
++            .unwrap_or_default()
++    }
++
++    /// Scrolls one of the root pipeline's page's scroll boxes by `delta` CSS pixels, itself
++    /// only, as its scrollbar does.
++    pub(crate) fn scroll_box_by(&mut self, id: u64, delta: LayoutVector2D) -> Vec<ScrollResult> {
++        let Some(root_pipeline_id) = self.root_pipeline_id else {
++            return vec![];
++        };
++        let Some(root_pipeline) = self.pipelines.get_mut(&root_pipeline_id) else {
++            return vec![];
++        };
++        let external_scroll_id = ExternalScrollId(id, root_pipeline_id.into());
++        let Some(offset) = root_pipeline
++            .scroll_tree
++            .scroll_box_by(external_scroll_id, delta)
++        else {
++            return vec![];
++        };
++        self.send_scroll_positions_to_layout_for_pipeline(root_pipeline_id, external_scroll_id);
++        vec![ScrollResult {
++            hit_test_result: PaintHitTestResult {
++                pipeline_id: root_pipeline_id,
++                point_in_viewport: Default::default(),
++                external_scroll_id,
++            },
++            external_scroll_id,
++            offset,
++        }]
 +    }
 +
 +    /// How the root pipeline's page wants its scrollbar drawn.
@@ -311,22 +383,22 @@ index 70097839c..204a68d27 100644
 +        .map(|(_, picture)| picture)
 +}
 diff --git a/components/servo/lib.rs b/components/servo/lib.rs
-index 4a824043e..6f70153f4 100644
+index 4a824043e..bbcb538be 100644
 --- a/components/servo/lib.rs
 +++ b/components/servo/lib.rs
 @@ -79,6 +79,7 @@ pub use net_traits::CookieSource;
  // fleshed out public domains API if we want to expose it.
  pub use net_traits::pub_domains::is_reg_domain;
  pub use paint::WebRenderDebugOption;
-+pub use paint_api::display_list::ScrollbarLook;
++pub use paint_api::display_list::{ScrollBox, ScrollbarLook};
  pub use paint_api::rendering_context::{
      OffscreenRenderingContext, RenderingContext, SoftwareRenderingContext, WindowRenderingContext,
  };
 diff --git a/components/servo/webview.rs b/components/servo/webview.rs
-index 22432b6c3..8617de2a4 100644
+index 22432b6c3..77c9a006d 100644
 --- a/components/servo/webview.rs
 +++ b/components/servo/webview.rs
-@@ -617,6 +617,20 @@ impl WebView {
+@@ -617,6 +617,32 @@ impl WebView {
          traversal_id
      }
  
@@ -336,6 +408,18 @@ index 22432b6c3..8617de2a4 100644
 +    /// embedder draws scrollbars from it (Servo draws none).
 +    pub fn root_scroll(&self) -> Option<[f32; 6]> {
 +        self.servo().paint().root_scroll(self.id())
++    }
++
++    /// The boxes inside the page that scroll (not the viewport), with their place on the page's
++    /// viewport and their scroll state, in CSS pixels: an embedder draws their scrollbars.
++    pub fn scroll_boxes(&self) -> Vec<crate::ScrollBox> {
++        self.servo().paint().scroll_boxes(self.id())
++    }
++
++    /// Scrolls the scroll box `id` (from [`Self::scroll_boxes`]) by `across` and `down` CSS
++    /// pixels, itself only, as its scrollbar does.
++    pub fn scroll_box_by(&self, id: u64, across: f32, down: f32) {
++        self.servo().paint().scroll_box_by(self.id(), id, across, down);
 +    }
 +
 +    /// How the page wants its scrollbar drawn: its `scrollbar-color` and `scrollbar-width`, or
@@ -348,16 +432,32 @@ index 22432b6c3..8617de2a4 100644
      /// given `scroll` destination.
      pub fn notify_scroll_event(&self, scroll: Scroll, point: WebViewPoint) {
 diff --git a/components/shared/paint/display_list.rs b/components/shared/paint/display_list.rs
-index e3528c25f..bdec3323d 100644
+index e3528c25f..4c52aef7d 100644
 --- a/components/shared/paint/display_list.rs
 +++ b/components/shared/paint/display_list.rs
-@@ -495,6 +495,33 @@ pub struct ScrollTree {
+@@ -495,6 +495,49 @@ pub struct ScrollTree {
      /// of WebRender spatial nodes, used by `Paint` to scroll the
      /// contents of the display list.
      pub nodes: Vec<ScrollTreeNode>,
 +
 +    /// How the page wants the viewport's scrollbar drawn, for an embedder that draws it.
 +    pub root_scrollbar: ScrollbarLook,
++}
++
++/// A box inside a page that scrolls (`overflow: auto` or `scroll`, not the viewport), for an
++/// embedder that draws its scrollbars: in the viewport's CSS pixels.
++#[derive(Clone, Copy, Debug, Default, PartialEq)]
++pub struct ScrollBox {
++    /// Its id in the page's scroll tree (its `ExternalScrollId`'s first part), to scroll it by.
++    pub id: u64,
++    /// Its scrollport on the viewport: x, y, width, height.
++    pub port: [f32; 4],
++    /// How far it is scrolled, across and down.
++    pub offset: [f32; 2],
++    /// Its scrolling area's width and height.
++    pub area: [f32; 2],
++    /// Whether an input event may scroll it across, and down.
++    pub axes: [bool; 2],
 +}
 +
 +/// How a page wants a scrollbar drawn: CSS `scrollbar-color` and `scrollbar-width`
@@ -385,12 +485,63 @@ index e3528c25f..bdec3323d 100644
  }
  
  impl ScrollTree {
-@@ -690,6 +717,15 @@ impl ScrollTree {
+@@ -690,6 +733,66 @@ impl ScrollTree {
          }))
      }
  
 +    /// The scrolling node with the given [`ExternalScrollId`]: its scroll offset, scrolling area
 +    /// and scrollport, or `None` when there is no such node.
++    pub fn scroll_boxes(&self) -> Vec<ScrollBox> {
++        self.nodes
++            .iter()
++            .filter_map(|node| {
++                let SpatialTreeNodeInfo::Scroll(ref info) = node.info else {
++                    return None;
++                };
++                // the viewport's own is the root's, and its parent is the root reference frame
++                let parent = node.parent?;
++                if info.external_id.0 == 0 {
++                    return None;
++                }
++                let axes = [
++                    info.scroll_sensitivity.x.contains(ScrollType::InputEvents) &&
++                        info.content_rect.width() > info.clip_rect.width() + 0.5,
++                    info.scroll_sensitivity.y.contains(ScrollType::InputEvents) &&
++                        info.content_rect.height() > info.clip_rect.height() + 0.5,
++                ];
++                if !axes[0] && !axes[1] {
++                    return None;
++                }
++                let port = self
++                    .cumulative_node_to_root_transform(parent)
++                    .to_transform()
++                    .outer_transformed_rect(&info.clip_rect.to_rect())?;
++                Some(ScrollBox {
++                    id: info.external_id.0,
++                    port: [port.origin.x, port.origin.y, port.size.width, port.size.height],
++                    offset: [info.offset.x, info.offset.y],
++                    area: [info.content_rect.width(), info.content_rect.height()],
++                    axes,
++                })
++            })
++            .collect()
++    }
++
++    /// Scrolls the box with the given id by `delta`, as an input event would, itself only (not
++    /// its ancestors): its new offset, if it moved.
++    pub fn scroll_box_by(
++        &mut self,
++        id: ExternalScrollId,
++        delta: LayoutVector2D,
++    ) -> Option<LayoutVector2D> {
++        let offset = self.scroll_offset(id)?;
++        self.set_scroll_offset_for_node_with_external_scroll_id(
++            id,
++            offset + delta,
++            ScrollType::InputEvents,
++        )
++    }
++
 +    pub fn scrollable_node(&self, id: ExternalScrollId) -> Option<&ScrollableNodeInfo> {
 +        self.nodes.iter().find_map(|node| match node.info {
 +            SpatialTreeNodeInfo::Scroll(ref info) if info.external_id == id => Some(info),

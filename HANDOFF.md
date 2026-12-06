@@ -935,7 +935,11 @@ phai-browser --wpt-chrome servo\tests\wpt\tests servo-deps\wpt-results\phai-css.
   patches/servo/0019). The page's own bar is drawn as Chrome draws it: its width, its colours, its
   thumb's corner, its track always, no arrows. The thumb hovered or held takes
   `::-webkit-scrollbar-thumb:hover` / `:active` (monrak.net's `--pink`, checked: #e4007f).
-  Not yet: scrollbars of boxes inside the page.
+- "ทำ scrollbar ของกล่องในหน้าด้วย": boxes inside the page that scroll have their bars too, at
+  their scrollport's edges (`WebView::scroll_boxes`), over the page's, clipped to the window; a
+  bar scrolls its box only (`WebView::scroll_box_by`). Checked on a test page: a track click
+  pages a vertical box and a horizontal one, the page stays. Their look is the page's (the root
+  element's `::-webkit-scrollbar` or `scrollbar-color`), not each box's own yet.
 - "scroll mouse ช้ากว่า chrome": a wheel notch now goes as far as Chrome on Windows takes it, the
   lines Windows is set to (here 8) times 5 % of what is seen (percent-based scrolling); it was a
   fixed 100 px.
