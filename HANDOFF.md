@@ -938,8 +938,11 @@ phai-browser --wpt-chrome servo\tests\wpt\tests servo-deps\wpt-results\phai-css.
 - "ทำ scrollbar ของกล่องในหน้าด้วย": boxes inside the page that scroll have their bars too, at
   their scrollport's edges (`WebView::scroll_boxes`), over the page's, clipped to the window; a
   bar scrolls its box only (`WebView::scroll_box_by`). Checked on a test page: a track click
-  pages a vertical box and a horizontal one, the page stays. Their look is the page's (the root
-  element's `::-webkit-scrollbar` or `scrollbar-color`), not each box's own yet.
+  pages a vertical box and a horizontal one, the page stays. - "ทำสีแถบของแต่ละกล่องให้ตรงด้วย": each box has its own look, from its own element
+  (`scrollbar-color`, `scrollbar-width`, `::-webkit-scrollbar` and its `:hover`), worked out by
+  layout when the box is built. Checked: a green webkit box (and its hover #00c853), a blue
+  `scrollbar-color` box, a `scrollbar-width: none` box without a bar, a plain one; monrak.net
+  unchanged. A change of only the scrollbar rules, with no box rebuilt, is not seen until one is.
 - "scroll mouse ช้ากว่า chrome": a wheel notch now goes as far as Chrome on Windows takes it, the
   lines Windows is set to (here 8) times 5 % of what is seen (percent-based scrolling); it was a
   fixed 100 px.

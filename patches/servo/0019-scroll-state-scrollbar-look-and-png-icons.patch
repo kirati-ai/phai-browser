@@ -1,5 +1,26 @@
+diff --git a/components/layout/context.rs b/components/layout/context.rs
+index 572922a94..587257970 100644
+--- a/components/layout/context.rs
++++ b/components/layout/context.rs
+@@ -66,8 +66,16 @@ pub(crate) struct LayoutContext<'a> {
+ 
+     /// The text of CSS counters, worked out once in a layout by the first box that needs it.
+     pub counters: crate::counters::Counters,
++
++    /// How each box that scrolls wants its scrollbar drawn (kept by the layout across reflows).
++    pub scrollbar_looks: ScrollbarLooks,
+ }
+ 
++/// How each box that scrolls wants its scrollbar drawn, by its scroll id (its tag's display list
++/// fragment id), for an embedder that draws scrollbars.
++pub(crate) type ScrollbarLooks =
++    Arc<Mutex<std::collections::HashMap<u64, paint_api::display_list::ScrollbarLook>>>;
++
+ impl LayoutContext<'_> {
+     pub(crate) fn should_parallelize(&self, number_of_jobs: usize) -> bool {
+         self.allow_parallel_layout && number_of_jobs >= self.parallelism_job_count_minimum
 diff --git a/components/layout/display_list/stacking_context.rs b/components/layout/display_list/stacking_context.rs
-index 63e327304..0efe9f423 100644
+index 63e327304..e90114737 100644
 --- a/components/layout/display_list/stacking_context.rs
 +++ b/components/layout/display_list/stacking_context.rs
 @@ -239,7 +239,7 @@ impl StackingContextTree {
@@ -11,16 +32,63 @@ index 63e327304..0efe9f423 100644
              viewport_details,
              scroll_area,
              pipeline_id,
-@@ -249,6 +249,7 @@ impl StackingContextTree {
+@@ -249,6 +249,8 @@ impl StackingContextTree {
              first_reflow,
          );
  
 +        paint_info.scroll_tree.root_scrollbar = fragment_tree.scrollbar;
++        paint_info.scroll_tree.box_scrollbars = fragment_tree.box_scrollbars.clone();
          let root_scroll_node_id = paint_info.root_scroll_node_id;
          let cb_for_non_fixed_descendants = ContainingBlock::new(
              fragment_tree.initial_containing_block,
+diff --git a/components/layout/dom_traversal.rs b/components/layout/dom_traversal.rs
+index c6d520f38..9cfe5afb0 100644
+--- a/components/layout/dom_traversal.rs
++++ b/components/layout/dom_traversal.rs
+@@ -205,6 +205,7 @@ fn traverse_element<'dom>(
+ ) {
+     let style = element.style(&context.style_context);
+     let info = NodeAndStyleInfo::new(element, style);
++    note_scrollbar_look(element, &info.style, context);
+ 
+     match Display::from(info.style.get_box().display) {
+         Display::None => {},
+@@ -236,6 +237,21 @@ fn traverse_element<'dom>(
+     }
+ }
+ 
++/// An element whose box scrolls (`overflow: auto` or `scroll`): how it wants its scrollbars
++/// drawn, kept by its scroll id for the scroll tree (an embedder draws them).
++fn note_scrollbar_look(element: ServoLayoutNode<'_>, style: &ComputedValues, context: &LayoutContext) {
++    use style::values::computed::Overflow;
++    let box_style = style.get_box();
++    let scrolls = |o: Overflow| matches!(o, Overflow::Auto | Overflow::Scroll);
++    let id = crate::fragment_tree::Tag::from(element).to_display_list_fragment_id();
++    if scrolls(box_style.overflow_x) || scrolls(box_style.overflow_y) {
++        let look = crate::flow::scrollbar_look(context, element, style);
++        context.scrollbar_looks.lock().insert(id, look);
++    } else {
++        context.scrollbar_looks.lock().remove(&id);
++    }
++}
++
+ fn traverse_eager_pseudo_element<'dom>(
+     pseudo_element_type: PseudoElement,
+     node_info: &NodeAndStyleInfo<'dom>,
+diff --git a/components/layout/flow/mod.rs b/components/layout/flow/mod.rs
+index c4be82e31..9f5dd89f7 100644
+--- a/components/layout/flow/mod.rs
++++ b/components/layout/flow/mod.rs
+@@ -59,6 +59,7 @@ pub mod float;
+ pub mod inline;
+ pub(crate) mod multicol;
+ mod root;
++pub(crate) use root::scrollbar_look;
+ mod same_formatting_context_block;
+ 
+ pub(crate) use construct::{BlockContainerBuilder, BlockLevelCreator};
 diff --git a/components/layout/flow/root.rs b/components/layout/flow/root.rs
-index 4f42c178a..3190f3534 100644
+index 4f42c178a..198851e15 100644
 --- a/components/layout/flow/root.rs
 +++ b/components/layout/flow/root.rs
 @@ -7,13 +7,17 @@ use euclid::Rect;
@@ -61,7 +129,7 @@ index 4f42c178a..3190f3534 100644
          let contents = BlockContainer::BlockLevelBoxes(boxes);
          Self {
              root: BlockFormattingContext::from_block_container(
-@@ -76,9 +84,79 @@ impl BoxTree {
+@@ -76,9 +84,97 @@ impl BoxTree {
              // > If clip is applied to the viewport, it must be interpreted as hidden.
              viewport_overflow: viewport_overflow.to_scrollable(),
              initial_containing_block_style,
@@ -74,14 +142,30 @@ index 4f42c178a..3190f3534 100644
 +    /// `auto`, its `::-webkit-scrollbar`, `::-webkit-scrollbar-thumb` and
 +    /// `::-webkit-scrollbar-track` styles, as Blink takes them.
 +    fn viewport_scrollbar(context: &LayoutContext, root_element: ServoLayoutNode<'_>) -> ScrollbarLook {
++        let root_style = root_element.style(&context.style_context);
++        scrollbar_look(context, root_element, &root_style)
++    }
++}
++
++/// How the element `node` (of style `style`) wants its scrollbars drawn: its `scrollbar-color`
++/// and `scrollbar-width` (<https://drafts.csswg.org/css-scrollbars-1/>), or, while both are
++/// `auto`, its `::-webkit-scrollbar`, `::-webkit-scrollbar-thumb` and `::-webkit-scrollbar-track`
++/// styles, as Blink takes them.
++pub(crate) fn scrollbar_look(
++    context: &LayoutContext,
++    node: ServoLayoutNode<'_>,
++    style: &ComputedValues,
++) -> ScrollbarLook {
++    {
 +        let shared = &context.style_context;
++        let root_element = node;
 +        let packed = |color: AbsoluteColor| {
 +            let c = color.to_color_space(ColorSpace::Srgb);
 +            let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
 +            byte(c.alpha) << 24 | byte(c.components.0) << 16 | byte(c.components.1) << 8 | byte(c.components.2)
 +        };
 +        let mut look = ScrollbarLook::default();
-+        let root_style = root_element.style(shared);
++        let root_style = style;
 +        match root_style.get_ui().scrollbar_width {
 +            ScrollbarWidth::Thin => look.thin = true,
 +            ScrollbarWidth::None => look.hidden = true,
@@ -137,11 +221,13 @@ index 4f42c178a..3190f3534 100644
 +            .or_else(|| background(&bar));
 +        look
 +    }
++}
 +
++impl BoxTree {
      /// From <https://drafts.csswg.org/css-writing-modes/#principal-flow>:
      ///
      /// > The principal writing mode of the document is determined by the used
-@@ -335,10 +413,12 @@ impl BoxTree {
+@@ -335,10 +431,18 @@ impl BoxTree {
              y: self.viewport_overflow.y.into(),
          };
  
@@ -153,31 +239,72 @@ index 4f42c178a..3190f3534 100644
 -        )
 +        );
 +        tree.scrollbar = self.scrollbar;
++        tree.box_scrollbars = layout_context
++            .scrollbar_looks
++            .lock()
++            .iter()
++            .map(|(id, look)| (*id, *look))
++            .collect();
 +        tree
      }
  }
 diff --git a/components/layout/fragment_tree/fragment_tree.rs b/components/layout/fragment_tree/fragment_tree.rs
-index bb4d02e73..63ed5504d 100644
+index bb4d02e73..ba6da85d1 100644
 --- a/components/layout/fragment_tree/fragment_tree.rs
 +++ b/components/layout/fragment_tree/fragment_tree.rs
-@@ -36,6 +36,9 @@ pub struct FragmentTree {
+@@ -36,6 +36,12 @@ pub struct FragmentTree {
  
      /// Whether or not the viewport is sensitive to scroll input events.
      pub viewport_scroll_sensitivity: AxesScrollSensitivity,
 +
 +    /// How the page wants the viewport's scrollbar drawn, for an embedder that draws it.
 +    pub scrollbar: paint_api::display_list::ScrollbarLook,
++
++    /// How each box that scrolls wants its scrollbars drawn, by its scroll id.
++    pub box_scrollbars: Vec<(u64, paint_api::display_list::ScrollbarLook)>,
  }
  
  impl FragmentTree {
-@@ -49,6 +52,7 @@ impl FragmentTree {
+@@ -49,6 +55,8 @@ impl FragmentTree {
              scrollable_overflow: Cell::default(),
              initial_containing_block,
              viewport_scroll_sensitivity,
 +            scrollbar: Default::default(),
++            box_scrollbars: Vec::new(),
          }
      }
  
+diff --git a/components/layout/layout_impl.rs b/components/layout/layout_impl.rs
+index 26a2594f6..9556f11bf 100644
+--- a/components/layout/layout_impl.rs
++++ b/components/layout/layout_impl.rs
+@@ -199,6 +199,10 @@ pub struct LayoutThread {
+     /// to preserve scroll offsets from the old tree to the new one.
+     need_new_stacking_context_tree: Cell<bool>,
+ 
++    /// How each box that scrolls wants its scrollbar drawn, by its scroll id: worked out when
++    /// its box is built, kept while it is not rebuilt.
++    scrollbar_looks: crate::context::ScrollbarLooks,
++
+     /// The box tree.
+     box_tree: RefCell<Option<Arc<BoxTree>>>,
+ 
+@@ -930,6 +934,7 @@ impl LayoutThread {
+             need_containing_block_calculation: Cell::new(false),
+             need_new_display_list: Cell::new(false),
+             need_new_stacking_context_tree: Cell::new(false),
++            scrollbar_looks: Default::default(),
+             box_tree: Default::default(),
+             counters: Default::default(),
+             fragment_tree: Default::default(),
+@@ -1387,6 +1392,7 @@ impl LayoutThread {
+             parallelism_job_size_minimum: pref!(layout_parallelism_job_size_minimum) as usize,
+             device_size: reflow_request.viewport_details.device_size.cast_unit(),
+             counters: Default::default(),
++            scrollbar_looks: self.scrollbar_looks.clone(),
+         };
+ 
+         let restyle = reflow_request
 diff --git a/components/paint/paint.rs b/components/paint/paint.rs
 index 8605c127b..82fd24c49 100644
 --- a/components/paint/paint.rs
@@ -432,16 +559,20 @@ index 22432b6c3..77c9a006d 100644
      /// given `scroll` destination.
      pub fn notify_scroll_event(&self, scroll: Scroll, point: WebViewPoint) {
 diff --git a/components/shared/paint/display_list.rs b/components/shared/paint/display_list.rs
-index e3528c25f..4c52aef7d 100644
+index e3528c25f..af9eec952 100644
 --- a/components/shared/paint/display_list.rs
 +++ b/components/shared/paint/display_list.rs
-@@ -495,6 +495,49 @@ pub struct ScrollTree {
+@@ -495,6 +495,55 @@ pub struct ScrollTree {
      /// of WebRender spatial nodes, used by `Paint` to scroll the
      /// contents of the display list.
      pub nodes: Vec<ScrollTreeNode>,
 +
 +    /// How the page wants the viewport's scrollbar drawn, for an embedder that draws it.
 +    pub root_scrollbar: ScrollbarLook,
++
++    /// How each box inside the page that scrolls wants its scrollbars drawn, by its
++    /// `ExternalScrollId`'s first part.
++    pub box_scrollbars: Vec<(u64, ScrollbarLook)>,
 +}
 +
 +/// A box inside a page that scrolls (`overflow: auto` or `scroll`, not the viewport), for an
@@ -458,6 +589,8 @@ index e3528c25f..4c52aef7d 100644
 +    pub area: [f32; 2],
 +    /// Whether an input event may scroll it across, and down.
 +    pub axes: [bool; 2],
++    /// How it wants its scrollbars drawn (its own `scrollbar-color`, `::-webkit-scrollbar`...).
++    pub look: ScrollbarLook,
 +}
 +
 +/// How a page wants a scrollbar drawn: CSS `scrollbar-color` and `scrollbar-width`
@@ -485,7 +618,7 @@ index e3528c25f..4c52aef7d 100644
  }
  
  impl ScrollTree {
-@@ -690,6 +733,66 @@ impl ScrollTree {
+@@ -690,6 +739,72 @@ impl ScrollTree {
          }))
      }
  
@@ -522,6 +655,12 @@ index e3528c25f..4c52aef7d 100644
 +                    offset: [info.offset.x, info.offset.y],
 +                    area: [info.content_rect.width(), info.content_rect.height()],
 +                    axes,
++                    look: self
++                        .box_scrollbars
++                        .iter()
++                        .find(|(id, _)| *id == info.external_id.0)
++                        .map(|(_, look)| *look)
++                        .unwrap_or_default(),
 +                })
 +            })
 +            .collect()

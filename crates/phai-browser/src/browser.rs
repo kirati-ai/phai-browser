@@ -1874,6 +1874,8 @@ struct Bar {
     more: Rect,
     /// What of the track is seen in the page's window (a box may be partly scrolled away)
     seen: Rect,
+    /// How its page or box wants it drawn
+    look: servo::ScrollbarLook,
 }
 
 /// A scrollbar's thickness and its arrows' length, in the window's units.
@@ -1932,44 +1934,46 @@ impl Browser {
     /// The bars' thickness and their arrows' length, in the window's units: the page's own
     /// (`::-webkit-scrollbar`'s width, no arrows, as Chrome draws it without
     /// `::-webkit-scrollbar-button`), thin, or Chrome's.
-    fn bar_size(&self) -> (i32, i32) {
+    fn bar_size(&self, look: &servo::ScrollbarLook) -> (i32, i32) {
         let zoom = self.page.as_ref().map(Page::zoom).unwrap_or(1.0);
-        match self.scroll_look.thickness {
+        match look.thickness {
             Some(css) => (((css * zoom).round() as i32).max(2), 0),
-            None if self.scroll_look.thin => (10, 10),
+            None if look.thin => (10, 10),
             None => (BAR, BAR),
         }
     }
 
     /// The bars needed now, the boxes' first (they are over the page's), each vertical first.
     fn scrollbars(&self) -> Vec<Bar> {
-        if self.scroll_look.hidden {
-            return Vec::new();
-        }
-        let (thick, arrow) = self.bar_size();
         let r = self.page_rect();
         let zoom = self.page.as_ref().map(Page::zoom).unwrap_or(1.0);
         let mut bars = Vec::new();
         for b in &self.boxes_seen {
+            // each box as it wants its own drawn
+            if b.look.hidden {
+                continue;
+            }
+            let (thick, arrow) = self.bar_size(&b.look);
             let px = |v: f32| (v * zoom).round() as i32;
             let area = Rect::new(r.x + px(b.port[0]), r.y + px(b.port[1]), px(b.port[2]), px(b.port[3]));
             // too small for a bar, or not seen at all
             if area.w < thick * 3 || area.h < thick * 3 || overlap(area, r).w == 0 || overlap(area, r).h == 0 {
                 continue;
             }
-            self.bars_in(Scroller::Box(b.id), area, b.axes[1], b.axes[0], (thick, arrow), &mut bars);
+            self.bars_in(Scroller::Box(b.id), area, b.axes[1], b.axes[0], b.look, &mut bars);
         }
-        if let Some(s) = self.scroll_seen {
+        if let Some(s) = self.scroll_seen.filter(|_| !self.scroll_look.hidden) {
             let tall = s[3] > s[5] + 1.0 && s[5] > 0.0;
             let wide = s[2] > s[4] + 1.0 && s[4] > 0.0;
-            self.bars_in(Scroller::Page, r, tall, wide, (thick, arrow), &mut bars);
+            self.bars_in(Scroller::Page, r, tall, wide, self.scroll_look, &mut bars);
         }
         bars
     }
 
     /// The bars of one scroller whose scrollport is `r` in the window.
-    fn bars_in(&self, at: Scroller, r: Rect, tall: bool, wide: bool, (thick, arrow): (i32, i32), bars: &mut Vec<Bar>) {
+    fn bars_in(&self, at: Scroller, r: Rect, tall: bool, wide: bool, look: servo::ScrollbarLook, bars: &mut Vec<Bar>) {
         let window = self.page_rect();
+        let (thick, arrow) = self.bar_size(&look);
         for vertical in [true, false] {
             if !(if vertical { tall } else { wide }) {
                 continue;
@@ -1992,13 +1996,12 @@ impl Browser {
                 (Rect::new(track.x + at_px, track.y, size, thick), Rect::new(track.x, track.y, arrow, thick), Rect::new(track.x + track.w - arrow, track.y, arrow, thick))
             };
             let seen = overlap(track, window);
-            bars.push(Bar { at, vertical, track, thumb, less, more, seen });
+            bars.push(Bar { at, vertical, track, thumb, less, more, seen, look });
         }
     }
 
     fn paint_scrollbar(&self, p: &mut dyn Painter) {
         let dark = self.live.theme.name != "light";
-        let look = self.scroll_look;
         let window = self.page_rect();
         let zoom = self.page.as_ref().map(Page::zoom).unwrap_or(1.0);
         // a thumb, rounded where it is seen whole, else what is seen of it
@@ -2011,6 +2014,7 @@ impl Browser {
         };
         // the page's bars first, the boxes' over them
         for bar in self.scrollbars().iter().rev() {
+            let look = bar.look;
             let held = matches!(self.scroll_drag, Some((a, v, ..)) if bar.is(a, v));
             let hovered = matches!(self.scroll_hover, Some((a, v)) if bar.is(a, v));
             if look.thickness.is_some() {
