@@ -31,7 +31,10 @@ Dark words on the light theme are drawn with thinned edges (phai-display), or th
 
 ## Behaviour as Chrome's
 
-- New tab and new window: blank (`about:blank`, named แท็บใหม่).
+- New tab: Phai's new tab page (2026-12-06, the owner: "เพิ่ม short ได้ ... การจัดการกับ short cut คือยังไง"):
+  the logo, a round box to search or type an address, and shortcuts as Chrome's (the sites most
+  visited until the person changes them; + เพิ่มทางลัด; ⋮ on a tile to edit or remove it; at most
+  10; `shortcuts.txt`). The address box is empty on it. A new window: blank (`about:blank`).
 - ⋮ menu: zoom − + keeps it open; everything else closes it.
 - Enter in the address box goes; Ctrl+C/X/V/A work in it and in the page.
 - The pointer: a hand on links, an I-beam on text (the page's CSS `cursor`).
@@ -46,3 +49,13 @@ Dark words on the light theme are drawn with thinned edges (phai-display), or th
 The window is `crates/phai-browser/src/browser.phf` (Studio writes `browser_ui.rs`: never by hand;
 `phai-studio.exe --gen` after a change). What Studio cannot do yet is made in phai-studio (and
 phai-os's phai-app) first, with tests, then used here; all Phai repositories may be changed directly.
+
+## The browser's own pages ("ทำหน้าตาให้มันทันสมัยหน่อย", 2026-12-06)
+
+As Chrome's own pages in 2026 (Material 3): a bar with the logo, the page's name and a round search
+box that filters as one types; a column on the left with icons (history, bookmarks, downloads,
+settings; the settings' sections), the one shown lit as an emerald pill; contents in rounded cards
+(16 px) with soft shadows; rows of 52 px with the site's icon, title, short address and time; the
+history in cards by day (วันนี้, เมื่อวาน, then dates). They follow the theme (light, dark, Phai).
+The address box shows them as `phai://settings`, `phai://history`... Site icons are kept per host
+in the profile's `icons/` (PNG for the pages, R G B A for the bookmarks bar and the tabs).

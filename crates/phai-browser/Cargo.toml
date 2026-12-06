@@ -7,6 +7,8 @@ license = "MIT"
 description = "Phai Browser: Phai's shell on the Servo engine, Thai first (blueprint phai-os 2.8, บ1)"
 
 [dependencies]
+# own pages' icons and kept site icons as PNG, Phai Studio's
+phai-icon = { path = "../../../phai-studio/crates/phai-icon" }
 servo = { path = "../../servo/components/servo" }
 # updates as Chrome's: looked for quietly, offered in the ⋮ menu, downloaded and checked (SHA-256)
 phai-update = { path = "../../../phai-studio/crates/phai-update", default-features = false }
@@ -41,5 +43,4 @@ stylo_static_prefs = { git = "https://github.com/servo/stylo", rev = "9ff55800b1
 
 [dev-dependencies]
 # the icon (examples/make_icon.rs) and the Windows installer (examples/make_installer.rs)
-phai-icon = { path = "../../../phai-studio/crates/phai-icon" }
 phai-pack = { path = "../../../phai-studio/crates/phai-pack" }

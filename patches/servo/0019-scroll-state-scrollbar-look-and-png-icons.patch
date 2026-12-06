@@ -1,0 +1,403 @@
+diff --git a/components/layout/display_list/stacking_context.rs b/components/layout/display_list/stacking_context.rs
+index 63e327304..0efe9f423 100644
+--- a/components/layout/display_list/stacking_context.rs
++++ b/components/layout/display_list/stacking_context.rs
+@@ -239,7 +239,7 @@ impl StackingContextTree {
+         let scroll_area = au_rect_to_f32_rect(scroll_area).to_box2d().cast_unit();
+ 
+         let viewport_size = viewport_details.layout_size();
+-        let paint_info = PaintDisplayListInfo::new(
++        let mut paint_info = PaintDisplayListInfo::new(
+             viewport_details,
+             scroll_area,
+             pipeline_id,
+@@ -249,6 +249,7 @@ impl StackingContextTree {
+             first_reflow,
+         );
+ 
++        paint_info.scroll_tree.root_scrollbar = fragment_tree.scrollbar;
+         let root_scroll_node_id = paint_info.root_scroll_node_id;
+         let cb_for_non_fixed_descendants = ContainingBlock::new(
+             fragment_tree.initial_containing_block,
+diff --git a/components/layout/flow/root.rs b/components/layout/flow/root.rs
+index 4f42c178a..3190f3534 100644
+--- a/components/layout/flow/root.rs
++++ b/components/layout/flow/root.rs
+@@ -7,13 +7,17 @@ use euclid::Rect;
+ use euclid::default::Size2D as UntypedSize2D;
+ use layout_api::{AxesOverflow, LayoutElement, LayoutNode};
+ use malloc_size_of_derive::MallocSizeOf;
+-use paint_api::display_list::AxesScrollSensitivity;
++use paint_api::display_list::{AxesScrollSensitivity, ScrollbarLook};
+ use script::layout_dom::ServoLayoutNode;
+ use servo_arc::Arc as ServoArc;
+ use style::context::SharedStyleContext;
+ use style::logical_geometry::WritingMode;
+ use style::properties::ComputedValues;
+-use style::values::computed::{Display as StyleDisplay, Overflow};
++use style::color::{AbsoluteColor, ColorSpace};
++use style::selector_parser::PseudoElement;
++use style::values::computed::{Display as StyleDisplay, Overflow, Size as StyleSize};
++use style::values::generics::ui::ScrollbarColor;
++use style::values::specified::ui::ScrollbarWidth;
+ use style_traits::CSSPixel;
+ 
+ use crate::style_ext::ComputedValuesExt;
+@@ -42,6 +46,9 @@ pub struct BoxTree {
+     pub(crate) viewport_overflow: AxesOverflow,
+     /// The style to use for the initial containing block.
+     pub(crate) initial_containing_block_style: ServoArc<ComputedValues>,
++    /// How the page wants the viewport's scrollbar drawn, for an embedder that draws it.
++    #[ignore_malloc_size_of = "plain data"]
++    pub(crate) scrollbar: ScrollbarLook,
+ }
+ 
+ impl BoxTree {
+@@ -65,6 +72,7 @@ impl BoxTree {
+         );
+ 
+         let viewport_overflow = Self::viewport_overflow(root_element, boxes.first());
++        let scrollbar = Self::viewport_scrollbar(context, root_element);
+         let contents = BlockContainer::BlockLevelBoxes(boxes);
+         Self {
+             root: BlockFormattingContext::from_block_container(
+@@ -76,9 +84,79 @@ impl BoxTree {
+             // > If clip is applied to the viewport, it must be interpreted as hidden.
+             viewport_overflow: viewport_overflow.to_scrollable(),
+             initial_containing_block_style,
++            scrollbar,
+         }
+     }
+ 
++    /// How the page wants the viewport's scrollbar drawn: the root element's `scrollbar-color`
++    /// and `scrollbar-width` (<https://drafts.csswg.org/css-scrollbars-1/>), or, while both are
++    /// `auto`, its `::-webkit-scrollbar`, `::-webkit-scrollbar-thumb` and
++    /// `::-webkit-scrollbar-track` styles, as Blink takes them.
++    fn viewport_scrollbar(context: &LayoutContext, root_element: ServoLayoutNode<'_>) -> ScrollbarLook {
++        let shared = &context.style_context;
++        let packed = |color: AbsoluteColor| {
++            let c = color.to_color_space(ColorSpace::Srgb);
++            let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
++            byte(c.alpha) << 24 | byte(c.components.0) << 16 | byte(c.components.1) << 8 | byte(c.components.2)
++        };
++        let mut look = ScrollbarLook::default();
++        let root_style = root_element.style(shared);
++        match root_style.get_ui().scrollbar_width {
++            ScrollbarWidth::Thin => look.thin = true,
++            ScrollbarWidth::None => look.hidden = true,
++            ScrollbarWidth::Auto => {},
++        }
++        if let ScrollbarColor::Colors { thumb, track } = root_style.get_inherited_ui().scrollbar_color.clone() {
++            look.thumb = Some(packed(root_style.resolve_color(&thumb)));
++            look.track = Some(packed(root_style.resolve_color(&track)));
++        }
++        // Blink leaves ::-webkit-scrollbar aside where the standard properties are given
++        if look.thumb.is_some() || look.thin || look.hidden {
++            return look;
++        }
++        let Some(element) = root_element.as_element() else {
++            return look;
++        };
++        let style_of = |pseudo| element.with_pseudo(pseudo).map(|e| e.as_node().style(shared));
++        let Some(bar) = style_of(PseudoElement::WebkitScrollbar) else {
++            return look;
++        };
++        // what turns the page's own bar on is a ::-webkit-scrollbar rule: its width, or none
++        if bar.get_box().display == StyleDisplay::None {
++            look.hidden = true;
++            return look;
++        }
++        let StyleSize::LengthPercentage(width) = bar.get_position().width.clone() else {
++            return look;
++        };
++        let Some(width) = width.0.to_length() else {
++            return look;
++        };
++        if width.px() <= 0.0 {
++            look.hidden = true;
++            return look;
++        }
++        look.thickness = Some(width.px());
++        let background = |style: &ComputedValues| {
++            let color = style.resolve_color(&style.get_background().background_color);
++            (color.alpha > 0.0).then(|| packed(color))
++        };
++        if let Some(thumb) = style_of(PseudoElement::WebkitScrollbarThumb) {
++            look.thumb = background(&thumb);
++            look.radius = thumb.get_border().border_top_left_radius.0.width.0.to_length().map(|l| l.px());
++        }
++        // the thumb hovered or held: only the rules with :hover or :active after it
++        style::stylist::PSEUDO_ELEMENT_USER_ACTION.with(|f| f.set(true));
++        let active = style_of(PseudoElement::WebkitScrollbarThumb);
++        style::stylist::PSEUDO_ELEMENT_USER_ACTION.with(|f| f.set(false));
++        look.thumb_active = active.and_then(|thumb| background(&thumb));
++        // the track: its own background, else the bar's
++        look.track = style_of(PseudoElement::WebkitScrollbarTrack)
++            .and_then(|track| background(&track))
++            .or_else(|| background(&bar));
++        look
++    }
++
+     /// From <https://drafts.csswg.org/css-writing-modes/#principal-flow>:
+     ///
+     /// > The principal writing mode of the document is determined by the used
+@@ -335,10 +413,12 @@ impl BoxTree {
+             y: self.viewport_overflow.y.into(),
+         };
+ 
+-        FragmentTree::new(
++        let mut tree = FragmentTree::new(
+             root_fragments,
+             physical_containing_block,
+             viewport_scroll_sensitivity,
+-        )
++        );
++        tree.scrollbar = self.scrollbar;
++        tree
+     }
+ }
+diff --git a/components/layout/fragment_tree/fragment_tree.rs b/components/layout/fragment_tree/fragment_tree.rs
+index bb4d02e73..63ed5504d 100644
+--- a/components/layout/fragment_tree/fragment_tree.rs
++++ b/components/layout/fragment_tree/fragment_tree.rs
+@@ -36,6 +36,9 @@ pub struct FragmentTree {
+ 
+     /// Whether or not the viewport is sensitive to scroll input events.
+     pub viewport_scroll_sensitivity: AxesScrollSensitivity,
++
++    /// How the page wants the viewport's scrollbar drawn, for an embedder that draws it.
++    pub scrollbar: paint_api::display_list::ScrollbarLook,
+ }
+ 
+ impl FragmentTree {
+@@ -49,6 +52,7 @@ impl FragmentTree {
+             scrollable_overflow: Cell::default(),
+             initial_containing_block,
+             viewport_scroll_sensitivity,
++            scrollbar: Default::default(),
+         }
+     }
+ 
+diff --git a/components/paint/paint.rs b/components/paint/paint.rs
+index 8605c127b..1df5903bd 100644
+--- a/components/paint/paint.rs
++++ b/components/paint/paint.rs
+@@ -861,6 +861,19 @@ impl Paint {
+             .notify_input_event(webview_id, event)
+     }
+ 
++    /// The scroll state of a web view's page (see `WebView::root_scroll`).
++    pub fn root_scroll(&self, webview_id: WebViewId) -> Option<[f32; 6]> {
++        self.maybe_painter(webview_id.into())?
++            .root_scroll(webview_id)
++    }
++
++    /// How a web view's page wants its scrollbar drawn (see `WebView::root_scrollbar`).
++    pub fn root_scrollbar(&self, webview_id: WebViewId) -> paint_api::display_list::ScrollbarLook {
++        self.maybe_painter(webview_id.into())
++            .map(|painter| painter.root_scrollbar(webview_id))
++            .unwrap_or_default()
++    }
++
+     pub fn notify_scroll_event(&self, webview_id: WebViewId, scroll: Scroll, point: WebViewPoint) {
+         if self.shutdown_state() != ShutdownState::NotShuttingDown {
+             return;
+diff --git a/components/paint/painter.rs b/components/paint/painter.rs
+index 5715c14a6..65e9290ec 100644
+--- a/components/paint/painter.rs
++++ b/components/paint/painter.rs
+@@ -1474,6 +1474,17 @@ impl Painter {
+             })
+     }
+ 
++    pub(crate) fn root_scroll(&self, webview_id: WebViewId) -> Option<[f32; 6]> {
++        self.webview_renderers.get(&webview_id)?.root_scroll()
++    }
++
++    pub(crate) fn root_scrollbar(&self, webview_id: WebViewId) -> paint_api::display_list::ScrollbarLook {
++        self.webview_renderers
++            .get(&webview_id)
++            .map(|renderer| renderer.root_scrollbar())
++            .unwrap_or_default()
++    }
++
+     pub(crate) fn notify_scroll_event(
+         &mut self,
+         webview_id: WebViewId,
+diff --git a/components/paint/webview_renderer.rs b/components/paint/webview_renderer.rs
+index a7b7aa926..4248efbd7 100644
+--- a/components/paint/webview_renderer.rs
++++ b/components/paint/webview_renderer.rs
+@@ -1054,6 +1054,33 @@ impl WebViewRenderer {
+         );
+     }
+ 
++    /// The scroll state of the page's viewport (its root scroll node): the offset, the size of
++    /// the scrolling area and of the scrollport, in CSS pixels, as
++    /// `[offset x, offset y, area width, area height, port width, port height]`.
++    pub(crate) fn root_scroll(&self) -> Option<[f32; 6]> {
++        let pipeline_id = self.root_pipeline_id?;
++        let pipeline = self.pipelines.get(&pipeline_id)?;
++        let node = pipeline
++            .scroll_tree
++            .scrollable_node(ExternalScrollId(0, pipeline_id.into()))?;
++        Some([
++            node.offset.x,
++            node.offset.y,
++            node.content_rect.width(),
++            node.content_rect.height(),
++            node.clip_rect.width(),
++            node.clip_rect.height(),
++        ])
++    }
++
++    /// How the root pipeline's page wants its scrollbar drawn.
++    pub(crate) fn root_scrollbar(&self) -> paint_api::display_list::ScrollbarLook {
++        self.root_pipeline_id
++            .and_then(|id| self.pipelines.get(&id))
++            .map(|pipeline| pipeline.scroll_tree.root_scrollbar)
++            .unwrap_or_default()
++    }
++
+     pub(crate) fn pinch_zoom(&self) -> PinchZoom {
+         self.pinch_zoom
+     }
+diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
+index 70097839c..204a68d27 100644
+--- a/components/pixels/decoding.rs
++++ b/components/pixels/decoding.rs
+@@ -203,6 +203,14 @@ pub(crate) trait ServoImageDecoder<'a>: Sized + std::fmt::Debug {
+ 
+ impl<'a> ServoImageDecoder<'a> for DefaultImageDecoder<'a> {
+     fn make_decoder(format: ImageFormat, buffer: &'a [u8]) -> ImageResult<Self> {
++        // An icon whose pictures are PNGs: its largest picture, read as a PNG. The `image`
++        // crate's ICO decoder takes only RGBA PNGs, where Windows and other browsers take any
++        // (monrak.net's icon holds RGB ones).
++        if format == ImageFormat::Ico {
++            if let Some(png) = largest_png_in_ico(buffer) {
++                return Self::make_decoder(ImageFormat::Png, png);
++            }
++        }
+         let reader = Cursor::new(buffer);
+         let decoder = match format {
+             ImageFormat::Png => {
+@@ -380,3 +388,28 @@ where
+         loop_count: Some(loop_count),
+     })
+ }
++
++/// The largest picture of an ICO file that is a PNG (the ICO format's PNG entries, Windows Vista
++/// onward), if it has one: its bytes.
++fn largest_png_in_ico(buffer: &[u8]) -> Option<&[u8]> {
++    let u16_at = |i: usize| Some(u16::from_le_bytes(buffer.get(i..i + 2)?.try_into().ok()?));
++    let u32_at = |i: usize| Some(u32::from_le_bytes(buffer.get(i..i + 4)?.try_into().ok()?) as usize);
++    if u16_at(0)? != 0 || u16_at(2)? != 1 {
++        return None;
++    }
++    (0..u16_at(4)? as usize)
++        .filter_map(|n| {
++            let entry = 6 + 16 * n;
++            // a size byte of 0 means 256
++            let width = match *buffer.get(entry)? {
++                0 => 256,
++                w => w as u32,
++            };
++            let size = u32_at(entry + 8)?;
++            let offset = u32_at(entry + 12)?;
++            let picture = buffer.get(offset..offset.checked_add(size)?)?;
++            picture.starts_with(b"\x89PNG\r\n\x1a\n").then_some((width, picture))
++        })
++        .max_by_key(|(width, _)| *width)
++        .map(|(_, picture)| picture)
++}
+diff --git a/components/servo/lib.rs b/components/servo/lib.rs
+index 4a824043e..6f70153f4 100644
+--- a/components/servo/lib.rs
++++ b/components/servo/lib.rs
+@@ -79,6 +79,7 @@ pub use net_traits::CookieSource;
+ // fleshed out public domains API if we want to expose it.
+ pub use net_traits::pub_domains::is_reg_domain;
+ pub use paint::WebRenderDebugOption;
++pub use paint_api::display_list::ScrollbarLook;
+ pub use paint_api::rendering_context::{
+     OffscreenRenderingContext, RenderingContext, SoftwareRenderingContext, WindowRenderingContext,
+ };
+diff --git a/components/servo/webview.rs b/components/servo/webview.rs
+index 22432b6c3..8617de2a4 100644
+--- a/components/servo/webview.rs
++++ b/components/servo/webview.rs
+@@ -617,6 +617,20 @@ impl WebView {
+         traversal_id
+     }
+ 
++    /// The scroll state of the page: how far its viewport is scrolled and how large its
++    /// scrolling area and viewport are, in CSS pixels, as `[offset x, offset y, area width,
++    /// area height, viewport width, viewport height]`; `None` before the page is shown. An
++    /// embedder draws scrollbars from it (Servo draws none).
++    pub fn root_scroll(&self) -> Option<[f32; 6]> {
++        self.servo().paint().root_scroll(self.id())
++    }
++
++    /// How the page wants its scrollbar drawn: its `scrollbar-color` and `scrollbar-width`, or
++    /// its `::-webkit-scrollbar` styles (see [`ScrollbarLook`](crate::ScrollbarLook)).
++    pub fn root_scrollbar(&self) -> crate::ScrollbarLook {
++        self.servo().paint().root_scrollbar(self.id())
++    }
++
+     /// Ask the [`WebView`] to scroll the scrollable area under `point` to the
+     /// given `scroll` destination.
+     pub fn notify_scroll_event(&self, scroll: Scroll, point: WebViewPoint) {
+diff --git a/components/shared/paint/display_list.rs b/components/shared/paint/display_list.rs
+index e3528c25f..bdec3323d 100644
+--- a/components/shared/paint/display_list.rs
++++ b/components/shared/paint/display_list.rs
+@@ -495,6 +495,33 @@ pub struct ScrollTree {
+     /// of WebRender spatial nodes, used by `Paint` to scroll the
+     /// contents of the display list.
+     pub nodes: Vec<ScrollTreeNode>,
++
++    /// How the page wants the viewport's scrollbar drawn, for an embedder that draws it.
++    pub root_scrollbar: ScrollbarLook,
++}
++
++/// How a page wants a scrollbar drawn: CSS `scrollbar-color` and `scrollbar-width`
++/// (<https://drafts.csswg.org/css-scrollbars-1/>), or, when those are `auto`, the
++/// `::-webkit-scrollbar`, `::-webkit-scrollbar-thumb` and `::-webkit-scrollbar-track` styles
++/// that Blink and WebKit take. Servo draws no scrollbars: an embedder that does reads this.
++/// Colours are sRGB, 0xAARRGGBB.
++#[derive(Clone, Copy, Debug, Default, Deserialize, MallocSizeOf, PartialEq, Serialize)]
++pub struct ScrollbarLook {
++    /// The thumb's colour, if the page gives one.
++    pub thumb: Option<u32>,
++    /// The thumb's colour while the pointer is on it or holds it
++    /// (`::-webkit-scrollbar-thumb:hover` or `:active`), if the page gives one.
++    pub thumb_active: Option<u32>,
++    /// The track's colour, if the page gives one.
++    pub track: Option<u32>,
++    /// The bar's thickness in CSS pixels (`::-webkit-scrollbar`'s width), if the page gives one.
++    pub thickness: Option<f32>,
++    /// The thumb's corner radius in CSS pixels, if the page gives one.
++    pub radius: Option<f32>,
++    /// `scrollbar-width: thin`.
++    pub thin: bool,
++    /// `scrollbar-width: none`, or `::-webkit-scrollbar` not shown: no scrollbar drawn.
++    pub hidden: bool,
+ }
+ 
+ impl ScrollTree {
+@@ -690,6 +717,15 @@ impl ScrollTree {
+         }))
+     }
+ 
++    /// The scrolling node with the given [`ExternalScrollId`]: its scroll offset, scrolling area
++    /// and scrollport, or `None` when there is no such node.
++    pub fn scrollable_node(&self, id: ExternalScrollId) -> Option<&ScrollableNodeInfo> {
++        self.nodes.iter().find_map(|node| match node.info {
++            SpatialTreeNodeInfo::Scroll(ref info) if info.external_id == id => Some(info),
++            _ => None,
++        })
++    }
++
+     /// Get the scroll offset for the given [`ExternalScrollId`] or `None` if that node cannot
+     /// be found in the tree.
+     pub fn scroll_offset(&self, id: ExternalScrollId) -> Option<LayoutVector2D> {

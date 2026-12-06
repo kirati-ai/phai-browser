@@ -894,3 +894,48 @@ phai-browser --wpt-chrome servo\tests\wpt\tests servo-deps\wpt-results\phai-css.
   with two fonts in one line); `vertical-align` in orthogonal cells; form controls' baselines in
   vertical lines.
 - Real sites: Pantip, Phai ERP, Thai and Japanese Wikipedia right. Not pushed.
+
+## 2026-12-06, afternoon: the program tried; own pages made modern; shortcuts; site icons
+
+- Pushed to GitHub (the owner: "pushเลย"): main up to 4110c59.
+- The owner tried the build. Found on the demo page: vertical paragraphs in a horizontal flex row
+  were one line wide: patches/servo/0018 measures orthogonal flex items in their own axes. Still
+  open there: a vertical flex item with no height is one character tall; a vertical grid inside a
+  flex row has its box smaller than its tracks; the last word of a `sideways-lr` box can wrap out.
+- "ทำหน้าตาให้มันทันสมัยหน่อย": the history, bookmarks, downloads, settings and about pages
+  rewritten (places.rs `shell`, `list_page`, `settings_page`): Chrome's 2026 look in Phai's
+  emerald, the three themes, a search box that filters, the history by day. The address box shows
+  them as `phai://NAME` (browser.rs `own_page_name`).
+- "favicon ก็ไม่แสดง": site icons now kept per host (`places::keep_icon`, from page.rs when a
+  tab's icon comes) and shown in the bookmarks bar (it showed a globe for every one), the history,
+  the shortcuts, and in tabs until a page gives its own. Phai's own pages use the logo
+  (`icons/phai.png`, drawn by phai-icon, now a run-time dependency).
+- "เพิ่ม short ได้ แล้ว การจัดการกับ short cut คือยังไง": a new tab page with shortcuts
+  (`places::newtab_page`, `shortcuts.txt`): the most visited sites until the person changes them,
+  + to add, ⋮ on a tile to edit or remove; its box searches or goes (`page-nav.html?go=`).
+  All own pages' commands go through `page-nav.html?...` (page.rs takes any `page-*.html` of the
+  profile's folder with a query; browser.rs `own_pages`).
+- "เอา wiki ออกด้วย": the Thai Wikipedia bookmark taken out of the owner's bookmarks (kept in
+  `bookmarks.txt.bak-2026-12-06` beside it). It can still appear among the shortcuts (from the
+  history) until removed with ⋮.
+
+- "ไม่แสดง favicon.ico" (monrak.net): its `monrak.ico` holds PNG pictures without alpha (RGB),
+  which Servo's ICO reader refused; patches/servo/0019 reads the largest PNG in an ICO as a PNG.
+- "ทำไมไม่มี scrollbar": Servo draws no scrollbars. The browser draws the page's own
+  (browser.rs `scrollbars`, `paint_scrollbar`, `scrollbar_pointer`), as Chrome's on Windows 11:
+  thin, wider with a faint track and arrows when the pointer is on it; the thumb drags, the track
+  pages, the arrows scroll 40 px and repeat while held; a horizontal one for wide pages. Servo
+  tells the scroll state (`WebView::root_scroll`, patches/servo/0019) and the bar scrolls it
+  straight in the painter (`WebView::notify_scroll_event`), measured from what was asked last, so
+  the thumb keeps up with the pointer.
+- The page's own scrollbar look: `scrollbar-color` and `scrollbar-width` (Stylo had them behind
+  `layout.css.scrollbar-styling.enabled`, now set), else `::-webkit-scrollbar`, `-thumb`,
+  `-track` (new lazy pseudo-elements, patches/stylo/0008), read by layout from the root element
+  and sent with the scroll tree (`ScrollTree::root_scrollbar`, `WebView::root_scrollbar`,
+  patches/servo/0019). The page's own bar is drawn as Chrome draws it: its width, its colours, its
+  thumb's corner, its track always, no arrows. The thumb hovered or held takes
+  `::-webkit-scrollbar-thumb:hover` / `:active` (monrak.net's `--pink`, checked: #e4007f).
+  Not yet: scrollbars of boxes inside the page.
+- "scroll mouse ช้ากว่า chrome": a wheel notch now goes as far as Chrome on Windows takes it, the
+  lines Windows is set to (here 8) times 5 % of what is seen (percent-based scrolling); it was a
+  fixed 100 px.

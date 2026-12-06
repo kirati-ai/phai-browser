@@ -1,0 +1,70 @@
+diff --git a/components/layout/flexbox/layout.rs b/components/layout/flexbox/layout.rs
+index 438bddd84..5f697126a 100644
+--- a/components/layout/flexbox/layout.rs
++++ b/components/layout/flexbox/layout.rs
+@@ -1867,8 +1867,30 @@ impl FlexItem<'_> {
+             (used_main_size, cross_size)
+         } else {
+             let cross_size = used_cross_size_override.unwrap_or_else(|| {
+-                let stretch_size =
+-                    containing_block.inline_stretch_size(self.pbm_auto_is_zero.cross);
++                // The cross axis is the item's inline axis. For an item whose writing mode is
++                // orthogonal to the container's, it is the container's block axis: the space there
++                // is the container's block size, or the viewport's when that is indefinite.
++                // <https://drafts.csswg.org/css-writing-modes/#orthogonal-auto>
++                let stretch_size = if item_is_horizontal !=
++                    containing_block.style.writing_mode.is_horizontal()
++                {
++                    let available = containing_block.block_size().unwrap_or_else(|| {
++                        let viewport = flex_context
++                            .layout_context
++                            .style_context
++                            .stylist
++                            .device()
++                            .au_viewport_size();
++                        if item_is_horizontal {
++                            viewport.width
++                        } else {
++                            viewport.height
++                        }
++                    });
++                    Some(Au::zero().max(available - self.pbm_auto_is_zero.cross))
++                } else {
++                    containing_block.inline_stretch_size(self.pbm_auto_is_zero.cross)
++                };
+                 self.content_cross_sizes.resolve(
+                     LogicalAxis::Inline,
+                     Size::FitContent,
+@@ -2736,6 +2758,32 @@ impl FlexItemBox {
+     ) -> Au {
+         let mut positioning_context = PositioningContext::default();
+ 
++        // An item whose writing mode is orthogonal to the container's (a vertical item in a row
++        // of a horizontal container): its block size, the container's main size here, is
++        // measured laid out in its own axes, as an orthogonal block is.
++        // <https://drafts.csswg.org/css-writing-modes/#orthogonal-flows>
++        let containing_block = flex_context.containing_block;
++        if self
++            .independent_formatting_context
++            .is_orthogonal_to(containing_block.style)
++        {
++            let pbm_sums = LogicalVec2 {
++                inline: pbm_auto_is_zero.main,
++                block: pbm_auto_is_zero.cross,
++            };
++            let (content_size, _) = self.independent_formatting_context.layout_orthogonal(
++                flex_context.layout_context,
++                &mut positioning_context,
++                containing_block,
++                content_box_sizes,
++                pbm_sums,
++            );
++            return match intrinsic_sizing_mode {
++                IntrinsicSizingMode::Contribution => content_size.inline + pbm_auto_is_zero.main,
++                IntrinsicSizingMode::Size => content_size.inline,
++            };
++        }
++
+         let inline_stretch_size = flex_context
+             .containing_block
+             .inline_stretch_size(pbm_auto_is_zero.cross);

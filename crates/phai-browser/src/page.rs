@@ -98,7 +98,13 @@ impl WebViewDelegate for Heard {
             return;
         }
         // a choice on Phai Browser's own settings or profiles page: taken, not loaded
-        let own = request.url.scheme() == "file" && ["/page-settings.html", "/page-profiles.html", "/page-console.html"].iter().any(|p| request.url.path().ends_with(p));
+        // (any `page-*.html` of the browser's folder: settings, profiles, console, the new tab
+        // page's shortcuts, the column of the history and bookmarks pages)
+        let own = request.url.scheme() == "file" &&
+            request.url.to_file_path().is_ok_and(|f| {
+                f.parent() == Some(crate::places::folder().as_path()) &&
+                    f.file_name().is_some_and(|n| n.to_string_lossy().starts_with("page-"))
+            });
         if own && request.url.query().is_some_and(|q| !q.is_empty()) {
             self.asks.borrow_mut().extend(request.url.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())));
             self.changed.set(true);
@@ -530,6 +536,8 @@ impl Page {
         // SVG inside a page: transform-box and the SVG properties (stop-color, paint-order...), so
         // the page's CSS reaches what resvg draws (patches/servo/0009)
         stylo_static_prefs::set_pref!("layout.css.transform-box.enabled", true);
+        // scrollbar-color and scrollbar-width, which the browser's scrollbar takes
+        stylo_static_prefs::set_pref!("layout.css.scrollbar-styling.enabled", true);
         stylo_static_prefs::set_pref!("layout.css.svg-properties.enabled", true);
         // Vertical writing (writing-mode, text-orientation, text-combine-upright): Servo's
         // preference above does not reach Stylo before the first stylesheets are read, so the
@@ -619,7 +627,16 @@ impl Page {
 
     /// Each tab's site icon (16 x 16 R G B A, empty: none).
     pub fn icons(&self) -> Vec<Vec<u8>> {
-        self.tabs.iter().map(|t| t.icon.clone()).collect()
+        self.tabs
+            .iter()
+            .map(|t| {
+                if !t.icon.is_empty() {
+                    return t.icon.clone();
+                }
+                // until the page gives its own: the one kept for its site
+                t.webview.url().map(|u| crate::places::icon_of(u.as_str())).unwrap_or_default()
+            })
+            .collect()
     }
 
     /// What the shown page asks the browser to show next (its <select>'s list, a right-click
@@ -665,6 +682,10 @@ impl Page {
         for t in &mut self.tabs {
             if t.heard.icon_changed.replace(false) {
                 t.icon = t.webview.favicon().map(|img| icon16(&img)).unwrap_or_default();
+                // kept for the bookmarks bar, the history and the new tab page
+                if let Some(u) = t.webview.url() {
+                    crate::places::keep_icon(u.as_str(), &t.icon);
+                }
                 news = true;
             }
         }
@@ -914,6 +935,25 @@ impl Page {
             self.last_down.set(Some((x, y)));
         }
         self.tab().webview.notify_input_event(InputEvent::MouseButton(MouseButtonEvent::new(action, button, Self::at(x, y))));
+    }
+
+    /// The shown page's scroll state (Servo's `WebView::root_scroll`): offset, scrolling area
+    /// and viewport, in CSS pixels.
+    pub fn root_scroll(&self) -> Option<[f32; 6]> {
+        self.tab().webview.root_scroll()
+    }
+
+    /// How the shown page wants its scrollbar drawn (`scrollbar-color`, `scrollbar-width`,
+    /// `::-webkit-scrollbar`).
+    pub fn scrollbar_look(&self) -> servo::ScrollbarLook {
+        self.tab().webview.root_scrollbar()
+    }
+
+    /// Scrolls the page at (x, y) by `across` and `down` device pixels straight away, in the painter (no
+    /// wheel event through the page first), as a scrollbar's thumb wants.
+    pub fn scroll(&self, x: i32, y: i32, across: f32, down: f32) {
+        let by = servo::WebViewVector::Device(servo::DeviceVector2D::new(across, down));
+        self.tab().webview.notify_scroll_event(servo::Scroll::Delta(by), Self::at(x, y));
     }
 
     /// The wheel at (x, y): `down` pixels, positive to read further down.

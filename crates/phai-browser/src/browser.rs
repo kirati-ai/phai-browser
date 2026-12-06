@@ -128,6 +128,18 @@ pub struct Browser {
     inspect: Option<usize>,
     console_out: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
     console_news: std::rc::Rc<std::cell::Cell<bool>>,
+    /// The page's scrollbars (Servo draws none): its last scroll state as drawn, and the bar the
+    /// pointer is over (true: the vertical one)
+    scroll_seen: Option<[f32; 6]>,
+    /// How the page wants it drawn
+    scroll_look: servo::ScrollbarLook,
+    scroll_hover: Option<bool>,
+    /// The pointer on a thumb
+    scroll_on_thumb: bool,
+    /// A thumb held: which bar, where the pointer took it, the offset then, the offset asked last
+    scroll_drag: Option<(bool, i32, f32, f32)>,
+    /// An arrow held: which bar, its step in CSS pixels, when it scrolls again
+    scroll_hold: Option<(bool, f32, std::time::Instant)>,
 }
 
 /// The whole page captured for printing, a screen at a time.
@@ -153,7 +165,7 @@ impl Browser {
 
     /// The window, opening `url`; `private`: a private window (no history kept).
     pub fn open_as(url: &str, private: bool) -> Browser {
-        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), start: None, later: Vec::new(), glide: Glide::default(), markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default() };
+        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), start: None, later: Vec::new(), glide: Glide::default(), markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default(), scroll_seen: None, scroll_look: Default::default(), scroll_hover: None, scroll_on_thumb: false, scroll_drag: None, scroll_hold: None };
         b.bar_refresh();
         // the find bar hidden until Ctrl+F
         for id in FIND_BAR {
@@ -244,7 +256,7 @@ impl Browser {
             .iter()
             .map(|b| {
                 let words = if b.title.trim().is_empty() { page::readable(&b.url) } else { b.title.clone() };
-                Chip { id: b.url.clone(), words, picture: Vec::new(), icon: "web".into() }
+                Chip { id: b.url.clone(), words, picture: places::icon_of(&b.url), icon: "web".into() }
             })
             .collect();
         self.live.chips.insert("bookmarks_bar".into(), chips);
@@ -275,8 +287,15 @@ impl Browser {
         let url = page::readable(&page::source_of(&p.url()).unwrap_or_else(|| p.url()));
         let url = url.strip_prefix("https://").map(str::to_string).unwrap_or(url);
         let url = url.strip_prefix("www.").map(str::to_string).unwrap_or(url);
-        // a blank page: the address box empty, its hint showing
-        let url = if url == "about:blank" { String::new() } else { url };
+        // a blank page and the new tab page: the address box empty, its hint showing; the
+        // browser's other own pages by their name (as Chrome's chrome://settings)
+        let url = if url == "about:blank" || own_page_name(&p.url()).as_deref() == Some("newtab") {
+            String::new()
+        } else if let Some(name) = own_page_name(&p.url()) {
+            format!("phai://{name}")
+        } else {
+            url
+        };
         // the chip over the page's corner, as Chrome's: a link's address under the pointer, else
         // loading, else a download going; nothing at all when there is nothing to say
         let going = self.downloads.iter().rev().find(|d| d.going()).map(|d| d.words());
@@ -584,6 +603,44 @@ impl Browser {
         if c.spawn().is_ok() && self.page.as_ref().is_some_and(|p| p.urls().len() == 1 && p.url().ends_with("/page-profiles.html")) {
             self.orders.push(Order::Close);
         }
+    }
+
+    /// What the new tab page and the column of the browser's own pages ask (`page-nav.html?...`):
+    /// a page of the column opened, a search or address from the new tab page's box, a shortcut
+    /// added, edited or removed (the page then made again). False when it was none of these.
+    fn own_pages(&mut self, asks: &[(String, String)]) -> bool {
+        let get = |k: &str| asks.iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str());
+        if let Some(what) = get("open") {
+            match what {
+                "settings" => self.settings_page(),
+                "history" | "bookmarks" | "downloads" => self.choose(what),
+                _ => {}
+            }
+            return true;
+        }
+        if let Some(typed) = get("go") {
+            self.live.edits.insert("address".into(), Edit::new(typed));
+            self.go();
+            return true;
+        }
+        let name = get("name").unwrap_or("");
+        let changed = if let Some(url) = get("add") {
+            places::change_shortcuts(Some((name, url)), None, None);
+            true
+        } else if let Some(from) = get("edit") {
+            places::change_shortcuts(None, Some((from, name, get("url").unwrap_or(""))), None);
+            true
+        } else if let Some(url) = get("remove") {
+            places::change_shortcuts(None, None, Some(url));
+            true
+        } else {
+            false
+        };
+        if changed {
+            let html = places::newtab_page(self.live.english.is_some());
+            self.own_page("newtab", &html);
+        }
+        changed
     }
 
     /// A choice made on the settings or profiles page (`key=value`), kept and put to use.
@@ -920,15 +977,15 @@ input{{flex:1;font:12px Consolas,monospace;border:1px solid #cfd8d3;border-radiu
             "new_window" => self.new_window(false),
             "private_window" => self.new_window(true),
             "history" => {
-                let html = places::page(self.w("ประวัติ", "History"), &places::read(&dir.join("history.txt")), 500, self.w("ยังไม่มีประวัติ", "No history yet"));
+                let html = places::list_page(self.live.english.is_some(), places::List::History, &places::read(&dir.join("history.txt")), 1000);
                 self.own_page("history", &html);
             }
             "bookmarks" => {
-                let html = places::page(self.w("ที่คั่นหน้า", "Bookmarks"), &places::read(&dir.join("bookmarks.txt")), 500, self.w("ยังไม่มีที่คั่นหน้า: กดปุ่ม ☆ บนหน้าที่อยากเก็บไว้", "No bookmarks yet: press ☆ on a page to keep it"));
+                let html = places::list_page(self.live.english.is_some(), places::List::Bookmarks, &places::read(&dir.join("bookmarks.txt")), 1000);
                 self.own_page("bookmarks", &html);
             }
             "downloads" => {
-                let html = places::page(self.w("ดาวน์โหลด", "Downloads"), &places::files(&crate::download::folder()), 500, self.w("ยังไม่มีไฟล์ที่ดาวน์โหลด", "No downloads yet"));
+                let html = places::list_page(self.live.english.is_some(), places::List::Downloads, &places::files(&crate::download::folder()), 1000);
                 self.own_page("downloads", &html);
             }
             "clear_history" => {
@@ -1242,6 +1299,9 @@ impl Program for Browser {
     }
 
     fn pointer(&mut self, ev: Pointer) -> bool {
+        if self.scrollbar_pointer(&ev) {
+            return true;
+        }
         let Some(p) = &self.page else { return false };
         match ev {
             Pointer::Move(x, y) => {
@@ -1262,10 +1322,16 @@ impl Program for Browser {
             }
             Pointer::Wheel(x, y, across, down) => {
                 if let Some((x, y)) = self.on_page(x, y) {
-                    // a notch (48 from the window) as far as Chrome takes it, 100 pixels, given
-                    // over the next frames, not at once
-                    let s = p.scale() * 100.0 / 48.0;
-                    self.glide.add(x, y, across * s, down * s);
+                    // a notch (48 from the window) as far as Chrome on Windows takes it: each of
+                    // the lines Windows is set to scroll is 5 % of what is seen of the page (its
+                    // percent-based scrolling), given over the next frames, not at once
+                    let r = self.page_rect();
+                    let (lines_down, lines_across) = wheel_lines();
+                    let notch = |n: f32, lines: f32, seen: i32| {
+                        let seen = seen as f32 * p.scale();
+                        n / 48.0 * if lines <= 0.0 { seen * 0.875 } else { lines * 0.05 * seen }
+                    };
+                    self.glide.add(x, y, notch(across, lines_across, r.w), notch(down, lines_down, r.h));
                     return true;
                 }
             }
@@ -1289,12 +1355,14 @@ impl Program for Browser {
             if page.gpu.is_some() {
                 page.place((r.x as f32 * s).round() as i32, (r.y as f32 * s).round() as i32);
                 p.clear(r);
+                self.paint_scrollbar(p);
                 return;
             }
             if let Some(pic) = &page.picture {
                 let (w, h) = ((pic.width as f32 / s).round() as i32, (pic.height as f32 / s).round() as i32);
                 let dest = Rect::new(r.x, r.y, w.min(r.w), h.min(r.h));
                 p.image(&pic.rgba, pic.width as usize, pic.height as usize, dest);
+                self.paint_scrollbar(p);
                 return;
             }
         }
@@ -1338,7 +1406,9 @@ impl Program for Browser {
                 return;
             }
             TabHit::New => {
-                if let Some(u) = page::address(crate::HOME) {
+                // the new tab page with its shortcuts (as Chrome's), else a blank page
+                let newtab = places::write_page("newtab", &places::newtab_page(self.live.english.is_some())).ok();
+                if let Some(u) = newtab.or_else(|| page::address(crate::HOME)) {
                     p.new_tab(u);
                     // the address box has the keyboard, empty, for where to go
                     self.live.edits.insert("address".into(), Edit::new(""));
@@ -1476,7 +1546,7 @@ impl Program for Browser {
     }
 
     fn tick(&mut self) -> bool {
-        let tested = self.autoscroll();
+        let tested = self.autoscroll() | self.scrollbar_held();
         let printing = self.printing.is_some();
         let Some(p) = &mut self.page else { return false };
         // to print or save a picture the frames are read back, even on the graphics card
@@ -1485,6 +1555,14 @@ impl Program for Browser {
             p.wheel(x, y, across, down);
         }
         let mut news = p.tick() || tested;
+        // the scrollbar follows the page's scrolling
+        let scroll = p.root_scroll();
+        let look = p.scrollbar_look();
+        if scroll != self.scroll_seen || look != self.scroll_look {
+            self.scroll_seen = scroll;
+            self.scroll_look = look;
+            news = true;
+        }
         news |= self.take_control();
         let Some(p) = &mut self.page else { return news };
         for u in p.take_downloads() {
@@ -1567,11 +1645,16 @@ impl Program for Browser {
             }
         }
         self.markdown = still;
-        // choices made on the settings or profiles page
+        // choices made on the settings or profiles page, the new tab page and the column of the
+        // browser's own pages
         let asks = self.page.as_ref().map(Page::take_asks).unwrap_or_default();
-        for (k, v) in asks {
-            self.settle(&k, &v);
+        if !asks.is_empty() && self.own_pages(&asks) {
             news = true;
+        } else {
+            for (k, v) in asks {
+                self.settle(&k, &v);
+                news = true;
+            }
         }
         // the console's answer came back: drawn again
         if self.console_news.replace(false) {
@@ -1749,4 +1832,280 @@ impl Browser {
 enum Later {
     Tab(String),
     Profiles,
+}
+
+/// The name of one of the browser's own pages (`page-NAME.html` in its folder), if `url` is one.
+fn own_page_name(url: &str) -> Option<String> {
+    let file = url::Url::parse(url).ok()?.to_file_path().ok()?;
+    if file.parent()? != places::folder().as_path() {
+        return None;
+    }
+    let name = file.file_name()?.to_string_lossy().into_owned();
+    Some(name.strip_prefix("page-")?.strip_suffix(".html")?.to_string())
+}
+
+/// The page's scrollbars, as Chrome's on Windows 11: a thin rounded thumb at the page's right
+/// (and, for a page wider than its window, bottom) edge that widens, on a faint track with an
+/// arrow at each end, when the pointer comes over it. The thumb drags; a click on the track
+/// pages; an arrow scrolls a line, again and again while held. Servo draws no scrollbars: it
+/// tells the page's scroll state (`WebView::root_scroll`), and the scrolling goes straight to
+/// its painter (`WebView::notify_scroll_event`), not through the page as a wheel would.
+struct Bar {
+    vertical: bool,
+    track: Rect,
+    thumb: Rect,
+    /// The arrows (empty when the page's own bar has none)
+    less: Rect,
+    more: Rect,
+}
+
+/// A scrollbar's thickness and its arrows' length, in the window's units.
+const BAR: i32 = 14;
+/// What an arrow scrolls at a time, in CSS pixels (Chrome's 40).
+const BAR_LINE: f32 = 40.0;
+
+impl Bar {
+    fn has(&self, x: i32, y: i32) -> bool {
+        let t = self.track;
+        x >= t.x && x < t.x + t.w && y >= t.y && y < t.y + t.h
+    }
+    /// Along the bar: y for the vertical one, x for the other.
+    fn along(&self, x: i32, y: i32) -> i32 {
+        if self.vertical { y } else { x }
+    }
+}
+
+fn in_rect(r: Rect, x: i32, y: i32) -> bool {
+    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+
+impl Browser {
+    /// The scroll state along one bar: offset, scrolling area, viewport.
+    fn scroll_along(&self, vertical: bool) -> (f32, f32, f32) {
+        let s = self.scroll_seen.unwrap_or_default();
+        let (offset, area, port) = if vertical { (s[1], s[3], s[5]) } else { (s[0], s[2], s[4]) };
+        // the thumb held is drawn where the pointer puts it, not a frame behind
+        let offset = match self.scroll_drag {
+            Some((v, _, _, asked)) if v == vertical => asked,
+            _ => offset,
+        };
+        (offset, area, port)
+    }
+
+    /// The bars' thickness and their arrows' length, in the window's units: the page's own
+    /// (`::-webkit-scrollbar`'s width, no arrows, as Chrome draws it without
+    /// `::-webkit-scrollbar-button`), thin, or Chrome's.
+    fn bar_size(&self) -> (i32, i32) {
+        let zoom = self.page.as_ref().map(Page::zoom).unwrap_or(1.0);
+        match self.scroll_look.thickness {
+            Some(css) => (((css * zoom).round() as i32).max(2), 0),
+            None if self.scroll_look.thin => (10, 10),
+            None => (BAR, BAR),
+        }
+    }
+
+    /// The bars the page needs now: vertical first.
+    fn scrollbars(&self) -> Vec<Bar> {
+        let Some(s) = self.scroll_seen else { return Vec::new() };
+        if self.scroll_look.hidden {
+            return Vec::new();
+        }
+        let (thick, arrow) = self.bar_size();
+        let tall = s[3] > s[5] + 1.0 && s[5] > 0.0;
+        let wide = s[2] > s[4] + 1.0 && s[4] > 0.0;
+        let r = self.page_rect();
+        let mut bars = Vec::new();
+        for vertical in [true, false] {
+            if !(if vertical { tall } else { wide }) {
+                continue;
+            }
+            // with both, each leaves the corner to the other
+            let corner = if tall && wide { thick } else { 0 };
+            let track = if vertical { Rect::new(r.x + r.w - thick, r.y, thick, r.h - corner) } else { Rect::new(r.x, r.y + r.h - thick, r.w - corner, thick) };
+            let length = if vertical { track.h } else { track.w };
+            let room_all = (length - 2 * arrow).max(0);
+            let (offset, area, port) = self.scroll_along(vertical);
+            let size = ((room_all as f32 * port / area) as i32).clamp(32.min(room_all), room_all);
+            let room = (room_all - size).max(0) as f32;
+            let at = arrow + (room * (offset / (area - port)).clamp(0.0, 1.0)).round() as i32;
+            let (thumb, less, more) = if vertical {
+                (Rect::new(track.x, track.y + at, thick, size), Rect::new(track.x, track.y, thick, arrow), Rect::new(track.x, track.y + track.h - arrow, thick, arrow))
+            } else {
+                (Rect::new(track.x + at, track.y, size, thick), Rect::new(track.x, track.y, arrow, thick), Rect::new(track.x + track.w - arrow, track.y, arrow, thick))
+            };
+            bars.push(Bar { vertical, track, thumb, less, more });
+        }
+        bars
+    }
+
+    fn paint_scrollbar(&self, p: &mut dyn Painter) {
+        let dark = self.live.theme.name != "light";
+        let look = self.scroll_look;
+        if look.thickness.is_some() {
+            // the page's own bar, as Chrome draws ::-webkit-scrollbar: its track always, its thumb
+            // the whole thickness with the page's corners
+            let zoom = self.page.as_ref().map(Page::zoom).unwrap_or(1.0);
+            for bar in self.scrollbars() {
+                if let Some(track) = look.track {
+                    p.fill(bar.track, track);
+                }
+                // hovered or held: the page's :hover / :active colour, as Chrome takes it
+                let held = matches!(self.scroll_drag, Some((v, ..)) if v == bar.vertical);
+                let on = held || (self.scroll_on_thumb && self.scroll_hover == Some(bar.vertical));
+                let thumb = look.thumb_active.filter(|_| on).or(look.thumb).unwrap_or(if dark { 0x80ffffff } else { 0x70000000 });
+                let t = bar.thumb;
+                let radius = look.radius.map(|r| r * zoom).unwrap_or(0.0).min(t.w.min(t.h) as f32 / 2.0);
+                p.round(t, radius, &mut |_, _, d| if d <= 0.0 { thumb } else { 0 });
+            }
+            return;
+        }
+        for bar in self.scrollbars() {
+            let held = matches!(self.scroll_drag, Some((v, ..)) if v == bar.vertical);
+            let wide = self.scroll_hover == Some(bar.vertical) || held;
+            // scrollbar-color's track is shown always, as Chrome does; Chrome's faint one on hover
+            match look.track {
+                Some(track) => p.fill(bar.track, track),
+                None if wide => p.fill(bar.track, if dark { 0x30ffffff } else { 0x18000000 }),
+                None => {}
+            }
+            let color = look.thumb.unwrap_or(match (dark, wide) {
+                (false, false) => 0x70000000,
+                (false, true) => 0x98000000,
+                (true, false) => 0x80ffffff,
+                (true, true) => 0xb0ffffff,
+            });
+            let w = match (wide, look.thin) {
+                (true, false) => 8,
+                (true, true) | (false, false) => 4,
+                (false, true) => 3,
+            };
+            let t = bar.thumb;
+            let thumb = if bar.vertical { Rect::new(t.x + t.w - w - 3, t.y + 2, w, (t.h - 4).max(8)) } else { Rect::new(t.x + 2, t.y + t.h - w - 3, (t.w - 4).max(8), w) };
+            p.round(thumb, w as f32 / 2.0, &mut |_, _, d| if d <= 0.0 { color } else { 0 });
+            if wide && bar.less.h > 0 && bar.less.w > 0 {
+                // the arrows: small filled triangles, as Chrome's on Windows 11
+                for (r, toward_less) in [(bar.less, true), (bar.more, false)] {
+                    let (cx, cy) = (r.x * 2 + r.w, r.y * 2 + r.h); // the centre, doubled
+                    p.round(r, 0.0, &mut |x, y, _| {
+                        // along: from the tip (0) to the base (6, doubled), across: half the width there
+                        let (a, c) = if bar.vertical { (y * 2 + 1 - cy, x * 2 + 1 - cx) } else { (x * 2 + 1 - cx, y * 2 + 1 - cy) };
+                        let from_tip = if toward_less { a + 3 } else { 3 - a };
+                        if (0..=6).contains(&from_tip) && c.abs() <= from_tip + 1 { color } else { 0 }
+                    });
+                }
+            }
+        }
+    }
+
+    /// The pointer on a scrollbar: taken (true) while it is over one or drags a thumb.
+    fn scrollbar_pointer(&mut self, ev: &Pointer) -> bool {
+        let bars = self.scrollbars();
+        if bars.is_empty() {
+            self.scroll_hover = None;
+            self.scroll_drag = None;
+            self.scroll_hold = None;
+            return false;
+        }
+        let over = |x: i32, y: i32| bars.iter().find(|b| b.has(x, y));
+        match *ev {
+            Pointer::Move(x, y) => {
+                let was = (self.scroll_hover, self.scroll_on_thumb);
+                self.scroll_hover = over(x, y).map(|b| b.vertical);
+                self.scroll_on_thumb = over(x, y).is_some_and(|b| in_rect(b.thumb, x, y));
+                if let Some((vertical, from, from_offset, asked)) = self.scroll_drag {
+                    if let Some(bar) = bars.iter().find(|b| b.vertical == vertical) {
+                        // measured from what was asked last, not from the offset seen, which comes a
+                        // frame or two later: else each move asks again for what is on its way
+                        let (_, area, port) = self.scroll_along(vertical);
+                        let length = if vertical { bar.track.h } else { bar.track.w };
+                        let size = if vertical { bar.thumb.h } else { bar.thumb.w };
+                        let arrow = if vertical { bar.less.h } else { bar.less.w };
+                        let room = (length - 2 * arrow - size).max(1) as f32;
+                        let want = (from_offset + (bar.along(x, y) - from) as f32 * (area - port) / room).clamp(0.0, (area - port).max(0.0));
+                        self.scroll_page_by(vertical, want - asked);
+                        self.scroll_drag = Some((vertical, from, from_offset, want));
+                    }
+                    return true;
+                }
+                self.scroll_hover.is_some() || was != (self.scroll_hover, self.scroll_on_thumb)
+            }
+            Pointer::Down(x, y, _) => {
+                let Some(bar) = over(x, y) else { return false };
+                let vertical = bar.vertical;
+                let (offset, _, port) = self.scroll_along(vertical);
+                if in_rect(bar.less, x, y) || in_rect(bar.more, x, y) {
+                    let step = if in_rect(bar.less, x, y) { -BAR_LINE } else { BAR_LINE };
+                    self.scroll_page_by(vertical, step);
+                    // held, it goes on after a moment, as Windows' arrows do
+                    self.scroll_hold = Some((vertical, step, std::time::Instant::now() + std::time::Duration::from_millis(400)));
+                } else if in_rect(bar.thumb, x, y) {
+                    self.scroll_drag = Some((vertical, bar.along(x, y), offset, offset));
+                } else {
+                    // a click on the track: a page up or down, as Chrome does
+                    let page = port * 0.875;
+                    let before = bar.along(x, y) < if vertical { bar.thumb.y } else { bar.thumb.x };
+                    self.scroll_page_by(vertical, if before { -page } else { page });
+                }
+                true
+            }
+            Pointer::Up(..) if self.scroll_drag.is_some() || self.scroll_hold.is_some() => {
+                self.scroll_drag = None;
+                self.scroll_hold = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// An arrow held: its scrolling again every 50 ms. True when it scrolled.
+    fn scrollbar_held(&mut self) -> bool {
+        let Some((vertical, step, next)) = self.scroll_hold else { return false };
+        let now = std::time::Instant::now();
+        if now < next {
+            return false;
+        }
+        self.scroll_page_by(vertical, step);
+        self.scroll_hold = Some((vertical, step, now + std::time::Duration::from_millis(50)));
+        true
+    }
+
+    /// Scrolls the page by `css` pixels (positive further down or right), straight in the painter.
+    fn scroll_page_by(&mut self, vertical: bool, css: f32) {
+        if css.abs() < 0.5 {
+            return;
+        }
+        let r = self.page_rect();
+        let Some(p) = &self.page else { return };
+        let device = css * p.zoom() * p.scale();
+        if let Some((x, y)) = self.on_page(r.x + r.w / 2, r.y + r.h / 2) {
+            if vertical { p.scroll(x, y, 0.0, device) } else { p.scroll(x, y, device, 0.0) }
+        }
+    }
+}
+
+/// How many lines a wheel notch scrolls, down and across, as Windows is set (Mouse settings);
+/// 0 for a page at a time. Elsewhere Windows' default, 3.
+fn wheel_lines() -> (f32, f32) {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn SystemParametersInfoW(action: u32, param: u32, out: *mut u32, ini: u32) -> i32;
+        }
+        // SPI_GETWHEELSCROLLLINES, SPI_GETWHEELSCROLLCHARS; WHEEL_PAGESCROLL is u32::MAX
+        let get = |action: u32| {
+            let mut n = 3u32;
+            let ok = unsafe { SystemParametersInfoW(action, 0, &mut n, 0) } != 0;
+            match (ok, n) {
+                (false, _) => 3.0,
+                (true, u32::MAX) => 0.0,
+                (true, n) => n as f32,
+            }
+        };
+        (get(0x68), get(0x6C))
+    }
+    #[cfg(not(windows))]
+    {
+        (3.0, 3.0)
+    }
 }

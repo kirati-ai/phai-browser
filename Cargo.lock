@@ -4066,6 +4066,7 @@ name = "phai-install"
 version = "0.1.0"
 dependencies = [
  "phai-fs",
+ "phai-sys",
 ]
 
 [[package]]
