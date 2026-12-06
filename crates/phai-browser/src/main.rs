@@ -155,10 +155,20 @@ fn main() {
             let mut b = browser::Browser::open(&args[2]);
             // the page is laid out at the form's size: draw once so it knows it, then let Servo work
             let _ = phai_app::picture_scaled(&mut b, None);
+            // the frames ticked, and the window drawn when something changed (at most every 100 ms),
+            // as on screen: drawing lays the window out (the page given its size again after a
+            // whole-page capture, for one)
             let wait = |b: &mut browser::Browser| {
                 let start = Instant::now();
+                let mut drawn = Instant::now();
+                let mut news = false;
                 while start.elapsed() < Duration::from_secs(num(3, 15) as u64) {
-                    phai_app::Program::tick(b);
+                    news |= phai_app::Program::tick(b);
+                    if news && drawn.elapsed() > Duration::from_millis(100) {
+                        let _ = phai_app::picture_scaled(b, None);
+                        drawn = Instant::now();
+                        news = false;
+                    }
                     std::thread::sleep(Duration::from_millis(10));
                 }
             };

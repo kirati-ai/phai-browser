@@ -739,9 +739,23 @@ impl Page {
         true
     }
 
-    /// The last place the main button went down on the page (to click again there).
-    pub fn last_down(&self) -> Option<(i32, i32)> {
-        self.last_down.get()
+    /// After the whole page was captured (its drawing as tall as the page, `tall` CSS pixels,
+    /// which scrolls it to the top), tab `i` put back where it was, `was` CSS pixels down, as
+    /// Chrome keeps its place: once the page is the window's size again (frame by frame, up to
+    /// two seconds), and only if it is still at `url` (not gone elsewhere meanwhile). By
+    /// `scrollingElement` (a page's own `scrollTo` may be changed by its scripts).
+    pub fn scroll_back(&self, i: usize, url: &str, was: i32, tall: f32) {
+        if was <= 0 {
+            return;
+        }
+        // the address as a JavaScript string: Rust's quoting (\" \\ \u{..}) is JavaScript's too
+        let script = format!(
+            "(function(){{var n=0;function go(){{if(location.href!=={url:?})return;\
+             var e=document.scrollingElement||document.documentElement;\
+             if(innerHeight<{tall}-1){{e.scrollTop={was};return}}if(++n<120)requestAnimationFrame(go)}}go()}})()",
+            tall = tall.floor()
+        );
+        self.eval_tab(i, &script, |_| {});
     }
 
     /// The screen's scale (1.5 at 150 %): every tab's page laid out in CSS pixels that many device

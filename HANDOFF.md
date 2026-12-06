@@ -1153,3 +1153,39 @@ the pointer. (Line 924's `scrollbars` / `paint_scrollbar` in browser.rs are gone
   `crates/phai-browser/src/browser_ui.rs` as not what this Studio writes. Many other projects'
   forms were reported too, so Studio's generator has likely moved on. That is the browser
   session's (or Studio's) to regenerate; it was not touched here.
+
+## 2026-12-06, late night: the garden check, the warnings, printing keeps the page's place
+
+- **The garden check** reported `crates/phai-browser/src/browser_ui.rs` as not what this Studio
+  writes. Regenerated with `phai-studio --gen crates/phai-browser`: Studio now also writes
+  `THEME_CSS`, `OWN_CSS`, `sheet()` and `menu_named()` (19 lines, nothing removed).
+  - It builds against `phai-studio/crates/phai-surface` (`sheet::layered`).
+  - The check no longer names phai-browser.
+  - What it still reports belongs to others:
+    - 26 forms of phai-desk, phai-shop, admin, game, report, sample and webtest, each for its
+      own session to regenerate;
+    - 2 requests waiting in Studio. One is this repository's "web pages drawn by Phai's
+      engine"; what is left of it is ว7, Servo on Phai Desktop (Alpine, musl).
+- **Warnings**: phai-browser builds with none now.
+  - `Page::last_down` was never called, so it was removed (the field stays, the click-again
+    code reads it).
+  - `Printing`'s `was`, `shots` and `next` were left over from capturing a screen at a time.
+    They were replaced by `tab` and `url` (below).
+  - The other warnings are Servo's and WebRender's own, for example `WebRenderImageHandlerType`
+    in painter.rs, which is not in patch 0021. They are not ours to change.
+- **Printing and "save page as picture" lost the page's place**.
+  - The capture makes the page's drawing as tall as the page, which scrolls it to the top.
+  - Scrolled to block 27, the page came back at block 1 after Ctrl+P.
+  - Now `Page::scroll_back` (page.rs) puts it back where it was, as Chrome does, with
+    `document.scrollingElement.scrollTop`, since a page's scripts may change `scrollTo`.
+  - It does that frame by frame, once `innerHeight` is below the tall size again, for up to
+    120 frames.
+  - It does nothing if that tab has gone to another address meanwhile.
+  - Tested on a 40-block page:
+    - Ctrl+P: block 27 before and after, 6 A4 pages.
+    - Ctrl+Shift+S: block 27 before and after; the picture saved, and removed from Downloads
+      after the test.
+- **The test mode's wait now draws the window** when a tick says something changed, at most
+  every 100 ms, as the screen does. Drawing lays the window out, and without that the page
+  stayed tall after a capture in `--window` tests.
+  - tests/scrollbars/colors.html still gives #00c853 under the pointer.

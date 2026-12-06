@@ -141,12 +141,10 @@ pub struct Browser {
 struct Printing {
     /// The page's height and the screen's, as the page told (0: not yet told).
     told: std::rc::Rc<std::cell::RefCell<Option<(i32, i32, i32)>>>,
-    /// Where the page was scrolled to before (to put it back).
-    was: i32,
-    /// The screens captured: where each starts on the page, and its pixels.
-    shots: Vec<(i32, crate::page::Picture)>,
-    /// The next place to scroll to, and when it was asked (a frame is let come first).
-    next: i32,
+    /// The tab captured and its address: the place on the page is put back there, and only if
+    /// the page is still the same (not gone to another while it was captured).
+    tab: usize,
+    url: String,
     /// One long picture of the whole page into the downloads folder, not A4 pages to print.
     to_image: bool,
     asked: Option<std::time::Instant>,
@@ -489,7 +487,7 @@ impl Browser {
                 *t.borrow_mut() = Some((v[0], v[1], v[2]));
             }
         });
-        self.printing = Some(Printing { told, was: 0, shots: Vec::new(), next: 0, asked: None, to_image });
+        self.printing = Some(Printing { told, tab: p.shown(), url: p.url(), asked: None, to_image });
         self.say(if to_image { self.w("กำลังจับภาพทั้งหน้า…", "Capturing the whole page…") } else { self.w("กำลังเตรียมพิมพ์…", "Preparing to print…") });
     }
 
@@ -499,7 +497,7 @@ impl Browser {
     /// frame cut into A4 pages for the Print dialog, or kept whole as one picture.
     fn print_step(&mut self) -> bool {
         let Some(job) = &mut self.printing else { return false };
-        let Some((total, _screen, _was)) = *job.told.borrow() else { return false };
+        let Some((total, _screen, was)) = *job.told.borrow() else { return false };
         let Some(p) = &mut self.page else { return false };
         let s = p.scale();
         // at most 16 000 pixels down (a taller page is cut there: the drawing has a limit)
@@ -518,6 +516,7 @@ impl Browser {
                 let all = pic.rgba[..w * h * 4].to_vec();
                 let title = p.title();
                 let to_image = job.to_image;
+                p.scroll_back(job.tab, &job.url, was, tall as f32 / s);
                 self.printing = None;
                 // one long picture: into the downloads folder, named after the page
                 if to_image {
@@ -554,6 +553,7 @@ impl Browser {
             }
             // waited long and no tall frame came: given up
             Some(t) if t.elapsed() > std::time::Duration::from_secs(20) => {
+                p.scroll_back(job.tab, &job.url, was, tall as f32 / s);
                 self.printing = None;
                 self.say(self.w("จับภาพทั้งหน้าไม่ได้", "Cannot capture the whole page"));
                 true
