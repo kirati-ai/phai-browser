@@ -4044,7 +4044,7 @@ version = "0.1.0"
 
 [[package]]
 name = "phai-icon"
-version = "0.2.23"
+version = "0.2.24"
 
 [[package]]
 name = "phai-image"
@@ -4082,14 +4082,14 @@ version = "0.1.0"
 
 [[package]]
 name = "phai-pack"
-version = "0.2.23"
+version = "0.2.24"
 dependencies = [
  "miniz_oxide",
 ]
 
 [[package]]
 name = "phai-surface"
-version = "0.2.23"
+version = "0.2.24"
 
 [[package]]
 name = "phai-sys"
@@ -4097,7 +4097,7 @@ version = "0.1.0"
 
 [[package]]
 name = "phai-update"
-version = "0.2.23"
+version = "0.2.24"
 dependencies = [
  "serde_json",
  "sha2 0.10.9",
@@ -4124,7 +4124,7 @@ dependencies = [
 
 [[package]]
 name = "phai-webview"
-version = "0.2.23"
+version = "0.2.24"
 
 [[package]]
 name = "phai-wifi"
