@@ -1,0 +1,20 @@
+[package]
+name = "phai-web-runtime"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+description = "Phai Web Runtime: Phai's web engine (Servo with Phai's patches) for every Phai program, installed once; a program talks to it through phai-webview (Phai Studio docs/webview.md)"
+
+[[bin]]
+name = "phai-web-runtime"
+path = "src/main.rs"
+
+[dependencies]
+servo = { path = "../../servo/components/servo" }
+phai-webview = { path = "../../../phai-studio/crates/phai-webview" }
+url = "2"
+dpi = "0.1"
+euclid = "0.22"
+# Stylo's own switches that Servo's preferences do not reach: CSS counters (as phai-browser's page.rs)
+stylo_static_prefs = { git = "https://github.com/servo/stylo", rev = "9ff55800b10ca9ba9174b81b175a53bf7cf50369" }

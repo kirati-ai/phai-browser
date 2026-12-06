@@ -4111,6 +4111,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "phai-web-runtime"
+version = "0.1.0"
+dependencies = [
+ "dpi",
+ "euclid",
+ "phai-webview",
+ "servo",
+ "stylo_static_prefs",
+ "url",
+]
+
+[[package]]
+name = "phai-webview"
+version = "0.2.23"
+
+[[package]]
 name = "phai-wifi"
 version = "0.1.0"
 dependencies = [

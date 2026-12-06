@@ -751,3 +751,21 @@ phai-browser --wpt-chrome servo\tests\wpt\tests servo-deps\wpt-results\phai-css.
 - Cargo.lock: phai-os's new crates (phai-dbus, phai-wifi, from its own session) came in with the
   build.
 - Not pushed.
+
+## 2026-12-06: Phai Web Runtime (from Phai Studio's session; the owner: "ทำหมดทุก ว เลยจัดมาา")
+
+- `crates/phai-web-runtime`: Phai's web engine for every Phai program, a process of its own that a
+  program talks to through stdin/stdout with Phai Studio's crate `phai-webview` (the wire: Studio's
+  docs/webview.md; the plan: Studio's docs/plan-big-requests.md, ว3). Servo off screen
+  (`SoftwareRenderingContext`), each new frame read back and sent as B G R A; `window.chrome.webview`
+  (postMessage, message events) put into every page so pages made for WebView2 work; alert/confirm/
+  prompt sent to the program and answered; `--profile NAME` keeps a program's cookies in
+  `%LOCALAPPDATA%\Phai\WebRuntime\profiles\NAME`; `--page URL OUT.bmp` draws one page and ends.
+- Build: `.\tools\build-runtime.ps1` (Servo built already: 9-11 s). `phai-web-runtime.exe` 117 MB.
+- Checked 2026-12-06: a page with `list-style-type: thai`, `@counter-style ... extends thai` and
+  upper-roman drawn right (๙. ๑๐. ๑๑., ๑) ๒)), its title and its postMessage("พร้อม") heard;
+  the page's own load 1.0 s after the blank one.
+- An address asked for before the first blank page has loaded waits for it (loaded sooner, Servo
+  drops it): `Engine::pending`.
+- Not yet: a `<select>`'s list, file pickers and context menus are let go (no program shows them
+  yet); TrustHost is recorded, not acted on; Alpine (musl) as phai-browser's step 4.

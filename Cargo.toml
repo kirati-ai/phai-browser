@@ -3,7 +3,7 @@
 # target folder can be shared: tools/build.ps1).
 [workspace]
 resolver = "2"
-members = ["crates/phai-browser"]
+members = ["crates/phai-browser", "crates/phai-web-runtime"]
 exclude = ["servo", "servo-deps"]
 
 [profile.release]
