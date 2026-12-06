@@ -171,6 +171,11 @@ where
     #[allow(clippy::type_complexity)]
     pub pseudo_element_matching_fn: Option<&'a dyn Fn(&Impl::PseudoElement) -> bool>,
 
+    /// Whether, in `MatchingMode::ForStatelessPseudoElement`, user-action states after the
+    /// pseudo-element (`::-webkit-scrollbar-thumb:hover`) hold: an embedder asking for the style
+    /// of a part it draws while the pointer is on it or presses it.
+    pub pseudo_element_user_action: bool,
+
     /// Extra implementation-dependent matching data.
     pub extra_data: Impl::ExtraMatchingData<'a>,
 
@@ -287,6 +292,7 @@ where
             nesting_level: 0,
             in_negation: false,
             pseudo_element_matching_fn: None,
+            pseudo_element_user_action: false,
             extra_data: Default::default(),
             current_relative_selector_anchor: None,
             selector_caches,

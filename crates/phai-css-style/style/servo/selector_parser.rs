@@ -62,6 +62,12 @@ pub enum PseudoElement {
     SliderTrack,
     MozProgressBar,
 
+    // The page's scrollbar as WebKit and Blink let a page style it: never boxes, only styles
+    // an embedder that draws scrollbars reads (for the viewport, the root element's).
+    WebkitScrollbar,
+    WebkitScrollbarThumb,
+    WebkitScrollbarTrack,
+
     // Private, Servo-specific implemented pseudos. Only matchable in UA sheet.
     ServoTextControlInnerContainer,
     ServoTextControlInnerEditor,
@@ -100,6 +106,9 @@ impl ToCss for PseudoElement {
             SliderTrack => "::slider-track",
             SliderThumb => "::slider-thumb",
             MozProgressBar => "::-moz-progress-bar",
+            WebkitScrollbar => "::-webkit-scrollbar",
+            WebkitScrollbarThumb => "::-webkit-scrollbar-thumb",
+            WebkitScrollbarTrack => "::-webkit-scrollbar-track",
             ServoTextControlInnerContainer => "::-servo-text-control-inner-container",
             ServoTextControlInnerEditor => "::-servo-text-control-inner-editor",
             ServoAnonymousBox => "::-servo-anonymous-box",
@@ -115,6 +124,15 @@ impl ToCss for PseudoElement {
 impl ::selectors::parser::PseudoElement for PseudoElement {
     fn parses_as_element_backed(&self) -> bool {
         matches!(self, Self::DetailsContent)
+    }
+
+    // `::-webkit-scrollbar-thumb:hover`: the part's own state, which an embedder that draws it
+    // asks for (`stylist::PSEUDO_ELEMENT_USER_ACTION`)
+    fn accepts_state_pseudo_classes(&self) -> bool {
+        matches!(
+            self,
+            Self::WebkitScrollbar | Self::WebkitScrollbarThumb | Self::WebkitScrollbarTrack
+        )
     }
 }
 
@@ -260,6 +278,9 @@ impl PseudoElement {
             | PseudoElement::SliderThumb
             | PseudoElement::SliderTrack
             | PseudoElement::MozProgressBar
+            | PseudoElement::WebkitScrollbar
+            | PseudoElement::WebkitScrollbarThumb
+            | PseudoElement::WebkitScrollbarTrack
             | PseudoElement::ServoTextControlInnerContainer
             | PseudoElement::ServoTextControlInnerEditor => PseudoElementCascadeType::Lazy,
             PseudoElement::ServoAnonymousBox
@@ -733,6 +754,9 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "slider-thumb" => SliderThumb,
             "slider-track" => SliderTrack,
             "-moz-progress-bar" => MozProgressBar,
+            "-webkit-scrollbar" => WebkitScrollbar,
+            "-webkit-scrollbar-thumb" => WebkitScrollbarThumb,
+            "-webkit-scrollbar-track" => WebkitScrollbarTrack,
             "-servo-anonymous-box" => {
                 if !self.in_user_agent_stylesheet() {
                     return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent))

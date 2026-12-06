@@ -96,9 +96,10 @@ fn parse_counters(
 
         let value = match input.try_parse(|input| Integer::parse(context, input)) {
             Ok(start) => {
-                if start.get() == Some(i32::MIN) {
+                if is_reversed && start.get() == Some(i32::MIN) {
                     // The spec says that values must be clamped to the valid range,
-                    // and we reserve i32::MIN as an internal magic value.
+                    // and we reserve i32::MIN as an internal magic value (for reversed()
+                    // with no value only: other counters keep it, as Chrome does).
                     // https://drafts.csswg.org/css-lists/#auto-numbering
                     Integer::new(i32::MIN + 1)
                 } else {

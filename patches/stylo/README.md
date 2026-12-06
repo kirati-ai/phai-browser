@@ -1,11 +1,22 @@
-# Changes to Stylo
+# Changes to Stylo (now phai-css-style)
 
-Stylo (Servo's style engine, MPL 2.0) comes from Servo's git dependency
+**Since 2026-12-06 Phai's Stylo is in git as `crates/phai-css-style`** (the owner: "เปลี่ยนเป็น
+phai-css-style", "ทำทั้งสองอย่าง"): Stylo at rev 9ff55800b10ca9ba9174b81b175a53bf7cf50369 as it came
+(one commit), then 0001-0008 below applied (the next commit), used through
+`[patch."https://github.com/servo/stylo"]` in the root Cargo.toml. Its `NOTICE.md` says where it comes
+from and lists these changes; its `LICENSE` is MPL 2.0.
+
+These patches are **kept as the record, and retired as the way to work**: no new patch is added here.
+A new change to Stylo is made in `crates/phai-css-style` and committed; to offer changes back to
+Stylo, take `git diff` of `crates/phai-css-style` against the commit that brought it in ("Stylo at
+9ff5580 as it came"). `servo-deps/stylo` (the copy these patches were applied to, not in git) is no
+longer used.
+
+Before 2026-12-06: Stylo (Servo's style engine, MPL 2.0) came from Servo's git dependency
 (`https://github.com/servo/stylo`, rev 9ff55800b10ca9ba9174b81b175a53bf7cf50369). To change it, the
-checkout from the local cargo cache (`CARGO_HOME/git/checkouts/stylo-*/9ff5580`) is copied to
-`servo-deps/stylo` (not in git) and used through `[patch."https://github.com/servo/stylo"]` in the
-root Cargo.toml (root `exclude` names `servo-deps`, so Stylo's own workspace is used). The changes
-are kept here, to apply to a fresh copy (`git apply` from inside it) and to offer back to Stylo.
+checkout from the local cargo cache (`CARGO_HOME/git/checkouts/stylo-*/9ff5580`) was copied to
+`servo-deps/stylo` (not in git) and used through `[patch."https://github.com/servo/stylo"]`, with
+the changes kept here to apply to a fresh copy (`git apply` from inside it).
 
 | Patch | What |
 |---|---|

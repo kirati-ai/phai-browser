@@ -67,7 +67,8 @@ impl ToComputedValue for specified::JustifyItems {
         use crate::values::specified::align;
         let specified = *self;
         let computed = if (self.0).0 != align::AlignFlags::LEGACY {
-            *self
+            // 'flex-start' computes to 'flow-start'
+            specified::JustifyItems(specified::ItemPlacement((self.0).0.computed()))
         } else {
             // If the inherited value of `justify-items` includes the
             // `legacy` keyword, `legacy` computes to the inherited value, but

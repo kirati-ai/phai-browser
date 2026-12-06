@@ -11,6 +11,12 @@ answer in Thai), the standing rules, the garden.
   ("อนุญาติ โหลดเลย และจัดการต่อให้จบ").
 - Changes to Servo itself are made in `servo/` and kept as patches in `patches/servo/` (with a line
   in its README), since `servo/` is not in git; they are to be offered back to Servo.
+- **phai-css-style** is Phai's Stylo (Servo's style engine, MPL 2.0, Servo's and Mozilla's work, never
+  called Phai's): in git at `crates/phai-css-style`, its own Cargo workspace, patched in by
+  `[patch."https://github.com/servo/stylo"]`. Its packages keep Stylo's names (`stylo`, lib `style`):
+  `[patch]` replaces only a package of the same name, so Servo builds on it unchanged. Change it there
+  and commit; every file keeps its MPL header, and each change gets a line in its `NOTICE.md`.
+  `patches/stylo/` is the record of the changes before it came into git (0001-0008).
 - WebRender (from crates.io) is changed in a copy, `servo-deps/webrender` (not in git), used through
   `[patch.crates-io]` in Cargo.toml; its changes are kept in `patches/webrender/` (README there).
 - บ1 done when: a Phai shell on Servo (window, tabs, address bar, bookmarks, downloads, all Thai,

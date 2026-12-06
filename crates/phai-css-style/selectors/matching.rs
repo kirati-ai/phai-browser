@@ -475,7 +475,21 @@ where
             },
         }
 
-        if !iter.matches_for_stateless_pseudo_element() {
+        if context.pseudo_element_user_action {
+            // the part is hovered or pressed: user-action states after it hold, and only them
+            let mut states = iter.clone();
+            let mut any = false;
+            for component in &mut states {
+                match *component {
+                    Component::NonTSPseudoClass(ref pc) if pc.is_user_action_state() => any = true,
+                    _ => return KleeneValue::False,
+                }
+            }
+            if !any {
+                return KleeneValue::False;
+            }
+            iter = states;
+        } else if !iter.matches_for_stateless_pseudo_element() {
             return KleeneValue::False;
         }
 

@@ -1085,3 +1085,71 @@ the pointer. (Line 924's `scrollbars` / `paint_scrollbar` in browser.rs are gone
   - downloads to ดาวน์โหลด;
   - Servo for Alpine (musl);
   - บ2 (Thai in the engine).
+
+## 2026-12-06, night: Stylo becomes phai-css-style, in git (the owner: "เปลี่ยนเป็น phai-css-style ได้ไหม", then "ทำทั้งสองอย่าง"; from Phai Studio's session)
+
+- **`crates/phai-css-style`** is Phai's Stylo, in git. It came in as two commits:
+  - **"Stylo at 9ff5580 as it came"**: Stylo's git tree at the revision Servo's lock names, taken
+    from `servo-deps/stylo`, byte for byte.
+    - Left out: `.github/` and `.cargo-ok`.
+    - Added: `LICENSE` (MPL 2.0's text, Servo's own `LICENSE`).
+  - **The next commit**: patches/stylo 0001-0008 applied, plus `NOTICE.md`.
+    - Applying the patches to the first commit gives exactly these files (checked in a scratch copy).
+    - `NOTICE.md` names the repository, the commit, the licence of each crate (servo_arc and
+      malloc_size_of are MIT OR Apache-2.0), the vendored Python wheels and Phai's changes.
+  - Every file keeps its own licence header. `.gitattributes` keeps the folder `-text` (LF, as
+    Stylo has it), so diffs against Stylo stay clean.
+  - The folder is Stylo's own Cargo workspace. The root `Cargo.toml` excludes it from ours and
+    points `[patch."https://github.com/servo/stylo"]` at it.
+- **The packages keep Stylo's names** (`stylo`, lib `style`, `selectors`...). Only the folder and
+  the description say phai-css-style.
+  - Cargo's `[patch]` replaces a dependency only with a package of the same name. Tried in a
+    scratch crate: `url = { package = "phai-renamed", path = ... }` is reported "not used in the
+    crate graph".
+  - Servo asks for `stylo`, so keeping the names means no Servo source changes.
+  - Renaming the package too would take one line in Servo's workspace `Cargo.toml`, as a
+    patches/servo patch. That is the owner's call; it is not done.
+- **How Stylo is changed now**: edit `crates/phai-css-style`, commit, and add a line to its
+  `NOTICE.md`.
+  - `patches/stylo/` is kept as the record of 0001-0008 and retired as the way to work (its README
+    says so).
+  - To offer changes back to Stylo: `git diff <the "as it came" commit> -- crates/phai-css-style`.
+  - `servo-deps/stylo` is no longer used. It was left in place: ask the owner before deleting.
+- **Built** with `tools/build.ps1`: 14 min 09 s, Stylo and everything above it. Then
+  `tools/build-runtime.ps1`: 24 s. Both exit 0, with no "patch not used" warning.
+  - Cargo.lock also gained `phai-theme`: Phai Studio's crates (phai-surface, phai-ui) now depend on it.
+- **Tests, the old binary against the new one**, the same WPT runner (`--wpt ... 4`) on the modules
+  Stylo's patches touch:
+
+| module | tests | before | after |
+|---|---|---|---|
+| css-counter-styles | 272 | 89.2 % | 89.2 % |
+| CSS2 lists | 156 | 98.1 % | 98.1 % |
+| css-lists | 241 | 81.5 % | 81.5 % |
+| css-align | 309 | 85.4 % | 85.4 % |
+| css-contain | 540 | 68.0 % | 68.6 % |
+| css-multicol | 570 | 45.3 % | 45.3 % |
+
+  - css-contain's change is 4 tests that change from run to run on the same new binary, so it is
+    timing, not Stylo:
+    - content-visibility-025: fail, pass, fail.
+    - contain-size-grid-004: 34, 32, 32 of 48.
+    - content-visibility-022 and 064: passed in the full run, failed three times alone.
+  - **tests/lists/thai.html** (new) shows Thai list numbers, `start`, an alphabetic
+    `@counter-style` of Thai letters, `extends thai` with a prefix, and -2147483648.
+    Its picture (`--window`) is the same pixels before and after.
+  - So is tests/scrollbars/colors.html (stylo/0008).
+- **For Phai Studio's phai-theme ("what does this sheet give this element")**: Stylo has no small
+  call for this. Its API needs a DOM (`TElement`/`TNode` and `selectors::Element`), which is a
+  large adapter, not small.
+  - The small way is through the browser: a `--computed-style PAGE.html OUT.json` mode in
+    phai-browser, beside `--wpt-part`.
+  - It would load the page (the sheet plus elements marked `data-id`) and run
+    `evaluate_javascript` (as page.rs does). That returns `getComputedStyle` of each marked
+    element for the properties asked, as JSON.
+  - Studio's tests would keep that JSON as expected values (fixtures), so Studio never builds
+    Servo. Not built yet.
+- **The garden check** (`phai-studio check Phai.phw`) at the start reported this repository's
+  `crates/phai-browser/src/browser_ui.rs` as not what this Studio writes. Many other projects'
+  forms were reported too, so Studio's generator has likely moved on. That is the browser
+  session's (or Studio's) to regenerate; it was not touched here.

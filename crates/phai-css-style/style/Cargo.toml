@@ -5,7 +5,7 @@ authors = ["The Servo Project Developers"]
 license = "MPL-2.0"
 repository = "https://github.com/servo/stylo"
 edition = "2024"
-description = "The Stylo CSS engine"
+description = "The Stylo CSS engine, as phai-css-style: Servo's Stylo with Phai's changes (NOTICE.md)"
 readme = "../README.md"
 
 build = "build.rs"

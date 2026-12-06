@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<!-- Thai list numbers and @counter-style, drawn by Servo's layout (patches/servo/0006, 0007) on
+     phai-css-style's parsing (patches/stylo/0002). Run: phai-browser --window OUT.png tests/lists/thai.html 3
+     Expected, as Chrome draws it: ๑. ๒. ๓. / ๙๘. ๙๙. ๑๐๐. / ก) ข) ค) / (๑) (๒) / -2147483648 -->
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<title>เลขไทยในรายการ</title>
+<style>
+  body { font: 18px sans-serif; margin: 16px; }
+  ol { margin: 4px 0 12px; }
+  .thai { list-style-type: thai; }
+  @counter-style phai-consonants {
+    system: alphabetic;
+    symbols: ก ข ค ง จ;
+    suffix: ") ";
+  }
+  .consonants { list-style-type: phai-consonants; }
+  @counter-style phai-paren {
+    system: extends thai;
+    prefix: "(";
+    suffix: ") ";
+  }
+  .paren { list-style-type: phai-paren; }
+  .min { counter-reset: n -2147483648; }
+  .min::after { content: counter(n); }
+</style>
+</head>
+<body>
+<ol class="thai"><li>หนึ่ง</li><li>สอง</li><li>สาม</li></ol>
+<ol class="thai" start="98"><li>เก้าสิบแปด</li><li>เก้าสิบเก้า</li><li>หนึ่งร้อย</li></ol>
+<ol class="consonants"><li>ก่อน</li><li>ถัดไป</li><li>สุดท้าย</li></ol>
+<ol class="paren"><li>วงเล็บ</li><li>วงเล็บ</li></ol>
+<div class="min"></div>
+</body>
+</html>

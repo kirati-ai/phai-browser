@@ -2005,6 +2005,29 @@ pub enum BreakBetween {
     Avoid,
     Left,
     Right,
+    /// https://drafts.csswg.org/css-break-3/#valdef-break-before-column
+    Column,
+    AvoidPage,
+    AvoidColumn,
+    Recto,
+    Verso,
+}
+
+impl BreakBetween {
+    /// Whether this value forces a break in a multi-column container
+    /// (https://drafts.csswg.org/css-break-3/#forced-break)
+    pub fn forces_column_break(&self) -> bool {
+        matches!(
+            *self,
+            BreakBetween::Always |
+                BreakBetween::Column |
+                BreakBetween::Page |
+                BreakBetween::Left |
+                BreakBetween::Right |
+                BreakBetween::Recto |
+                BreakBetween::Verso
+        )
+    }
 }
 
 impl BreakBetween {
@@ -2020,7 +2043,12 @@ impl BreakBetween {
             BreakBetween::Auto | BreakBetween::Avoid | BreakBetween::Left | BreakBetween::Right => {
                 Ok(break_value)
             },
-            BreakBetween::Page => Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
+            BreakBetween::Page |
+            BreakBetween::Column |
+            BreakBetween::AvoidPage |
+            BreakBetween::AvoidColumn |
+            BreakBetween::Recto |
+            BreakBetween::Verso => Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
         }
     }
 
@@ -2037,7 +2065,12 @@ impl BreakBetween {
                 self.to_css(dest)
             },
             BreakBetween::Page => dest.write_str("always"),
-            BreakBetween::Always => Ok(()),
+            BreakBetween::Always |
+            BreakBetween::Column |
+            BreakBetween::AvoidPage |
+            BreakBetween::AvoidColumn |
+            BreakBetween::Recto |
+            BreakBetween::Verso => Ok(()),
         }
     }
 }

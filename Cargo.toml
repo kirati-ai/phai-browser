@@ -4,7 +4,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/phai-browser", "crates/phai-web-runtime"]
-exclude = ["servo", "servo-deps"]
+# phai-css-style is Stylo's own workspace (its crates share its versions), patched in below
+exclude = ["servo", "servo-deps", "crates/phai-css-style"]
 
 [profile.release]
 debug = false
@@ -26,14 +27,15 @@ PYTHON3 = "python"
 [patch.crates-io]
 webrender = { path = "servo-deps/webrender" }
 
-# Stylo (Servo's style engine, MPL 2.0) with Phai's changes: a copy of the git checkout from the
-# local cargo cache in servo-deps/stylo (not in git), its changes kept in patches/stylo/
+# phai-css-style: Stylo (Servo's style engine, MPL 2.0) with Phai's changes, in git at
+# crates/phai-css-style (NOTICE.md there: where it comes from, Phai's changes). Its packages keep
+# Stylo's names, since [patch] replaces only a package of the same name: Servo builds on it unchanged.
 [patch."https://github.com/servo/stylo"]
-selectors = { path = "servo-deps/stylo/selectors" }
-servo_arc = { path = "servo-deps/stylo/servo_arc" }
-stylo = { path = "servo-deps/stylo/style" }
-stylo_atoms = { path = "servo-deps/stylo/stylo_atoms" }
-stylo_dom = { path = "servo-deps/stylo/stylo_dom" }
-stylo_malloc_size_of = { path = "servo-deps/stylo/malloc_size_of" }
-stylo_static_prefs = { path = "servo-deps/stylo/stylo_static_prefs" }
-stylo_traits = { path = "servo-deps/stylo/style_traits" }
+selectors = { path = "crates/phai-css-style/selectors" }
+servo_arc = { path = "crates/phai-css-style/servo_arc" }
+stylo = { path = "crates/phai-css-style/style" }
+stylo_atoms = { path = "crates/phai-css-style/stylo_atoms" }
+stylo_dom = { path = "crates/phai-css-style/stylo_dom" }
+stylo_malloc_size_of = { path = "crates/phai-css-style/malloc_size_of" }
+stylo_static_prefs = { path = "crates/phai-css-style/stylo_static_prefs" }
+stylo_traits = { path = "crates/phai-css-style/style_traits" }

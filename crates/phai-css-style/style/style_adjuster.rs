@@ -18,6 +18,8 @@ use crate::properties::longhands::{
     contain::computed_value::T as Contain, container_type::computed_value::T as ContainerType,
     content_visibility::computed_value::T as ContentVisibility,
 };
+#[cfg(not(feature = "gecko"))]
+use crate::properties::longhands::content_visibility::computed_value::T as ContentVisibility;
 use crate::properties::{ComputedValues, LonghandIdSet, StyleBuilder};
 use crate::values::computed::position::{
     PositionTryFallbacksTryTactic, PositionTryFallbacksTryTacticKeyword, TryTacticAdjustment,
@@ -406,6 +408,50 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         }
     }
 
+    /// Servo lays out boxes in orthogonal flows (a vertical writing mode in a horizontal parent,
+    /// or the other way) everywhere but in a table's structure: its rows, row groups, columns
+    /// and caption keep the writing mode of their parent (table cells may have their own).
+    /// (Servo's own stylesheet used to keep the whole document in the root's or body's writing
+    /// mode, with `writing-mode: inherit !important`.)
+    #[cfg(feature = "servo")]
+    fn adjust_for_orthogonal_flows(&mut self, layout_parent_style: &ComputedValues) {
+        use crate::values::specified::box_::{DisplayInside, DisplayOutside};
+        let ours = *self.style.get_inherited_box().get_writing_mode();
+        let parents = *layout_parent_style.get_inherited_box().get_writing_mode();
+        if ours == parents ||
+            self.style.writing_mode.is_vertical() ==
+                layout_parent_style.writing_mode.is_vertical() ||
+            self.style.is_root_element ||
+            layout_parent_style
+                .flags
+                .contains(ComputedValueFlags::IS_ROOT_ELEMENT_STYLE)
+        {
+            return;
+        }
+        let own = self.style.get_box().display;
+        let parent = layout_parent_style.get_box().display.inside();
+        let in_a_table = own.inside() != DisplayInside::TableCell &&
+            (matches!(
+                own.outside(),
+                DisplayOutside::InternalTable | DisplayOutside::TableCaption
+            ) || matches!(
+            parent,
+            DisplayInside::Table |
+                DisplayInside::TableRowGroup |
+                DisplayInside::TableHeaderGroup |
+                DisplayInside::TableFooterGroup |
+                DisplayInside::TableRow |
+                DisplayInside::TableColumn |
+                DisplayInside::TableColumnGroup
+            ));
+        if !in_a_table {
+            return;
+        }
+        self.style.mutate_inherited_box().set_writing_mode(parents);
+        self.style.writing_mode =
+            crate::logical_geometry::WritingMode::new(self.style.get_inherited_box());
+    }
+
     /// CSS overflow-x and overflow-y require some fixup as well in some cases.
     /// https://drafts.csswg.org/css-overflow-3/#overflow-properties
     /// "Computed value: as specified, except with `visible`/`clip` computing to
@@ -479,7 +525,6 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
     /// an auto value
     ///
     /// <https://github.com/w3c/csswg-drafts/issues/8407>
-    #[cfg(feature = "gecko")]
     fn adjust_for_contain_intrinsic_size(&mut self) {
         let content_visibility = *self.style.get_box().get_content_visibility();
         if content_visibility != ContentVisibility::Auto {
@@ -1078,12 +1123,15 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         self.adjust_for_position();
         self.adjust_for_overflow();
         #[cfg(feature = "gecko")]
-        {
-            self.adjust_for_contain();
+        self.adjust_for_contain();
+        // Servo: content-visibility: auto gives contain-intrinsic-size its `auto`
+        if crate::pref!("layout.css.contain.enabled", gecko = true) {
             self.adjust_for_contain_intrinsic_size();
         }
         self.adjust_for_justify_items();
         self.adjust_for_table_text_align();
+        #[cfg(feature = "servo")]
+        self.adjust_for_orthogonal_flows(layout_parent_style);
         self.adjust_for_writing_mode(layout_parent_style);
         #[cfg(feature = "gecko")]
         self.adjust_for_ruby(element);

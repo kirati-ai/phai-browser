@@ -627,6 +627,13 @@ impl StylistStylesheetSet {
     }
 }
 
+thread_local! {
+    /// Set while an embedder asks for the hovered or pressed style of a part it draws
+    /// (`::-webkit-scrollbar-thumb:hover`): lazily computed pseudo-elements then take the rules
+    /// whose user-action states follow the pseudo-element, and only those.
+    pub static PSEUDO_ELEMENT_USER_ACTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// This structure holds all the selectors and device characteristics
 /// for a given document. The selectors are converted into `Rule`s
 /// and sorted into `SelectorMap`s keyed off stylesheet origin and
@@ -1610,6 +1617,7 @@ impl Stylist {
         );
 
         matching_context.pseudo_element_matching_fn = matching_fn;
+        matching_context.pseudo_element_user_action = PSEUDO_ELEMENT_USER_ACTION.with(|f| f.get());
         matching_context.extra_data.originating_element_style = Some(originating_element_style);
 
         self.push_applicable_declarations(
