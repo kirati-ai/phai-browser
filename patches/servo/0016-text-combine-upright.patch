@@ -1,0 +1,378 @@
+diff --git a/components/fonts/font.rs b/components/fonts/font.rs
+index 5d7a2e286..b4ca7ff7a 100644
+--- a/components/fonts/font.rs
++++ b/components/fonts/font.rs
+@@ -684,6 +684,12 @@ bitflags! {
+         /// advance, and its offset places its horizontal origin from the pen, which is on the
+         /// middle of the line (<https://drafts.csswg.org/css-writing-modes/#vertical-layout>).
+         const VERTICAL_UPRIGHT = 1 << 6;
++        /// The text is combined into one upright unit of a vertical line
++        /// (`text-combine-upright: all`): shaped as horizontal text, but taking 1em of the line
++        /// in all. Each glyph's offset then carries its horizontal position from the start of
++        /// the text, the advances are zero but for the last glyph's, which is the font size.
++        /// <https://drafts.csswg.org/css-writing-modes/#text-combine-upright>
++        const COMBINE_UPRIGHT = 1 << 7;
+     }
+ }
+ 
+diff --git a/components/fonts/shapers/harfrust.rs b/components/fonts/shapers/harfrust.rs
+index f42695d2e..e4918fb4e 100644
+--- a/components/fonts/shapers/harfrust.rs
++++ b/components/fonts/shapers/harfrust.rs
+@@ -23,12 +23,16 @@ pub(crate) struct HarfrustGlyphShapingResult {
+     data: Buffer,
+     /// Shaped top to bottom (upright text in a vertical line).
+     vertical: bool,
++    /// For text combined upright: the font size, the length the whole text takes in the line.
++    combine_em: Option<Au>,
+ }
+ 
+ struct ShapedGlyphIterator<'a> {
+     shaped_glyph_data: &'a HarfrustGlyphShapingResult,
+     current_glyph_offset: usize,
+     y_position: Au,
++    /// The pen's horizontal position, for text combined upright.
++    x_position: Au,
+ }
+ 
+ impl<'a> Iterator for ShapedGlyphIterator<'a> {
+@@ -55,6 +59,20 @@ impl<'a> Iterator for ShapedGlyphIterator<'a> {
+         // Shaped top to bottom: the advance goes down (HarfRust's y goes up), and the offset
+         // takes the glyph's horizontal origin from the pen, which is on the glyph's vertical
+         // origin, in the y-down space of layout.
++        // Combined upright: the glyph's horizontal position in the text goes in its offset,
++        // and the text takes 1em of the line, given as the last glyph's advance.
++        if let Some(em) = self.shaped_glyph_data.combine_em {
++            let position = self.x_position + x_offset;
++            self.x_position += x_advance;
++            let is_last = self.current_glyph_offset == self.shaped_glyph_data.len();
++            return Some(ShapedGlyph {
++                glyph_id: glyph_info_i.glyph_id,
++                string_byte_offset: glyph_info_i.cluster as usize,
++                advance: if is_last { em } else { Au::zero() },
++                offset: Some(Point2D::new(position, -y_offset)),
++            });
++        }
++
+         if self.shaped_glyph_data.vertical {
+             return Some(ShapedGlyph {
+                 glyph_id: glyph_info_i.glyph_id,
+@@ -105,6 +123,7 @@ impl GlyphShapingResult for HarfrustGlyphShapingResult {
+             shaped_glyph_data: self,
+             current_glyph_offset: 0,
+             y_position: Au::zero(),
++            x_position: Au::zero(),
+         }
+     }
+ }
+@@ -189,6 +208,10 @@ impl Shaper {
+         HarfrustGlyphShapingResult {
+             data: buffer,
+             vertical: direction == harfrust::Direction::TopToBottom,
++            combine_em: options
++                .flags
++                .contains(ShapingFlags::COMBINE_UPRIGHT)
++                .then_some(font.descriptor.pt_size),
+         }
+     }
+ 
+diff --git a/components/layout/display_list/mod.rs b/components/layout/display_list/mod.rs
+index ce1e0415e..26a7b4ad6 100644
+--- a/components/layout/display_list/mod.rs
++++ b/components/layout/display_list/mod.rs
+@@ -1262,6 +1262,20 @@ impl Fragment {
+         // shadows, underline, overline, text, text-emphasis, and then line-through.
+         let rect = fragment.base.rect().translate(state.origin.to_vector());
+         let writing_mode = fragment.style().writing_mode;
++        // Text combined upright (`text-combine-upright: all`): its width as horizontal text,
++        // to centre it in its 1em of the line, compressed to 1em when wider.
++        // <https://drafts.csswg.org/css-writing-modes/#text-combine-compression>
++        let combined_width = (fragment.combined && writing_mode.is_vertical()).then(|| {
++            fragment
++                .glyphs
++                .iter()
++                .flat_map(|slice| slice.glyphs())
++                .last()
++                .map_or(Au::zero(), |glyph| {
++                    glyph.offset().map_or(Au::zero(), |offset| offset.x) +
++                        Au::from_f64_px(fragment.font.glyph_h_advance(glyph.id()))
++                })
++        });
+         let (largest_advance, entirely_white_space) = if writing_mode.is_vertical() {
+             collect_vertical_glyphs(
+                 &mut builder.glyph_buffer,
+@@ -1270,6 +1284,7 @@ impl Fragment {
+                 fragment.font.horizontal_metrics(),
+                 fragment.upright,
+                 is_sideways_lr(writing_mode),
++                combined_width,
+                 fragment.justification_adjustment,
+             )
+         } else {
+@@ -1343,14 +1358,52 @@ impl Fragment {
+         let glyph_fill_color =
+             parent_style.resolve_color(parent_style.get__webkit_text_fill_color());
+ 
+-        builder.webrender_display_list_builder.push_text(
+-            &common,
+-            glyph_bounds,
+-            &builder.glyph_buffer,
+-            fragment.font_key,
+-            rgba(glyph_fill_color),
+-            None,
+-        );
++        let em = fragment.font.horizontal_metrics().em_size;
++        match combined_width {
++            // Wider than 1em: drawn in a frame that scales it across to 1em about the middle
++            // of the line.
++            Some(width) if width > em => {
++                // the middle of the line, as `collect_vertical_glyphs` centres the text on it
++                let metrics = fragment.font.horizontal_metrics();
++                let middle = (rect.max_x() - (metrics.ascent + metrics.descent) / 2).to_f32_px();
++                let scale = em.to_f32_px() / width.to_f32_px();
++                let transform = units::LayoutTransform::translation(-middle, 0.0, 0.0)
++                    .then(&units::LayoutTransform::scale(scale, 1.0, 1.0))
++                    .then(&units::LayoutTransform::translation(middle, 0.0, 0.0));
++                let spatial_id = builder.wr().push_reference_frame(
++                    LayoutPoint::zero(),
++                    common.spatial_id,
++                    TransformStyle::Flat,
++                    PropertyBinding::Value(transform),
++                    wr::ReferenceFrameKind::Transform {
++                        is_2d_scale_translation: true,
++                        should_snap: false,
++                        paired_with_perspective: false,
++                    },
++                );
++                let scaled = CommonItemProperties {
++                    spatial_id,
++                    ..common
++                };
++                builder.webrender_display_list_builder.push_text(
++                    &scaled,
++                    glyph_bounds,
++                    &builder.glyph_buffer,
++                    fragment.font_key,
++                    rgba(glyph_fill_color),
++                    None,
++                );
++                builder.wr().pop_reference_frame();
++            },
++            _ => builder.webrender_display_list_builder.push_text(
++                &common,
++                glyph_bounds,
++                &builder.glyph_buffer,
++                fragment.font_key,
++                rgba(glyph_fill_color),
++                None,
++            ),
++        }
+ 
+         if builder
+             .paint_timing_handler
+@@ -2729,6 +2782,7 @@ fn collect_vertical_glyphs(
+     font_metrics: &FontMetrics,
+     upright: bool,
+     sideways_lr: bool,
++    combined_width: Option<Au>,
+     justification_adjustment: Au,
+ ) -> (Au, bool) {
+     glyphs.clear();
+@@ -2753,7 +2807,15 @@ fn collect_vertical_glyphs(
+         for glyph in shaped_text_slice.glyphs() {
+             let offset = glyph.offset().unwrap_or(Point2D::zero());
+             let (offset_x, offset_y) = (px(offset.x), px(offset.y));
+-            let point = if upright {
++            let point = if let Some(width) = combined_width {
++                // combined upright: horizontal text centred in its 1em of the line (the last
++                // glyph's advance), its offsets its positions across
++                let em = font_metrics.em_size.to_f32_px();
++                LayoutPoint::new(
++                    middle - px(width) / 2.0 + offset_x,
++                    pen + (em - ascent - descent) / 2.0 + ascent + offset_y,
++                )
++            } else if upright {
+                 LayoutPoint::new(middle + offset_x, pen + offset_y)
+             } else if !sideways_lr {
+                 // turned clockwise: the glyph's up is the right, its advance down
+diff --git a/components/layout/dom_traversal.rs b/components/layout/dom_traversal.rs
+index a121d7b34..c6d520f38 100644
+--- a/components/layout/dom_traversal.rs
++++ b/components/layout/dom_traversal.rs
+@@ -433,7 +433,19 @@ pub(crate) fn generate_pseudo_element_content(
+                         ContentItem::NoOpenQuote | ContentItem::NoCloseQuote => None,
+                     }
+                 })
+-                .collect()
++                // Neighbouring pieces of text are one text, as in an element: so that, for
++                // instance, `content: '(' counter(a) ')'` with `text-combine-upright: all` is
++                // combined into one upright unit, not one per piece.
++                .fold(Vec::new(), |mut items, item| {
++                    match (items.last_mut(), item) {
++                        (
++                            Some(PseudoElementContentItem::Text(previous)),
++                            PseudoElementContentItem::Text(text),
++                        ) => previous.push_str(&text),
++                        (_, item) => items.push(item),
++                    }
++                    items
++                })
+         },
+         Content::Normal | Content::None => unreachable!(),
+     }
+diff --git a/components/layout/flow/inline/line.rs b/components/layout/flow/inline/line.rs
+index 6c2cf07b2..a08c03d39 100644
+--- a/components/layout/flow/inline/line.rs
++++ b/components/layout/flow/inline/line.rs
+@@ -655,6 +655,7 @@ impl LineItemLayout<'_, '_> {
+                     font_key,
+                     glyphs: text_item.text,
+                     upright: text_item.info.upright,
++                    combined: text_item.info.combined,
+                     justification_adjustment: self.justification_adjustment,
+                     character_range_in_dom_node: text_item.character_range_in_dom_node,
+                     is_empty_for_text_cursor: text_item.is_empty_for_text_cursor,
+diff --git a/components/layout/flow/inline/shaping_queue.rs b/components/layout/flow/inline/shaping_queue.rs
+index 9fb88a60f..7ffaaf03b 100644
+--- a/components/layout/flow/inline/shaping_queue.rs
++++ b/components/layout/flow/inline/shaping_queue.rs
+@@ -117,6 +117,13 @@ impl BatchSlicer<'_> {
+ 
+         let mut last_slice_end = segment.byte_range.start;
+         for break_index in linebreak_iter {
++            // Text combined upright is one unit: no line break inside it.
++            if segment.info.combined &&
++                *break_index != segment.byte_range.start &&
++                *break_index != segment.byte_range.end
++            {
++                continue;
++            }
+             if *break_index == segment.byte_range.start &&
+                 !line_break_ignored_for_keep_all(self.text, text_style, *break_index)
+             {
+@@ -422,6 +429,12 @@ impl<'a> ShapingQueue<'a> {
+             return false;
+         }
+ 
++        // Upright and sideways text are shaped differently (top to bottom, or as horizontal
++        // text); text combined upright takes 1em as a whole, so it is shaped alone.
++        if last.info.upright != text.info.upright || last.info.combined || text.info.combined {
++            return false;
++        }
++
+         // The `FontInfo`s of the batch and the new text need to match exactly to shape
+         // together.
+         if !Arc::ptr_eq(&last.info.font_info, &text.info.font_info) &&
+diff --git a/components/layout/flow/inline/text_run.rs b/components/layout/flow/inline/text_run.rs
+index 0aded5cbe..2fb1c8de7 100644
+--- a/components/layout/flow/inline/text_run.rs
++++ b/components/layout/flow/inline/text_run.rs
+@@ -22,6 +22,7 @@ use servo_base::text::{RangeAny, Utf8CodeUnits, Utf32CodeUnits, is_bidi_control}
+ use smallvec::SmallVec;
+ use style::computed_values::font_kerning::T as FontKerning;
+ use style::computed_values::font_variant_position::T as FontVariantPosition;
++use style::computed_values::text_combine_upright::T as TextCombineUpright;
+ use style::computed_values::text_rendering::T as TextRendering;
+ use style::computed_values::white_space_collapse::T as WhiteSpaceCollapse;
+ use style::font_face::FontLanguageOverride;
+@@ -68,6 +69,9 @@ pub(crate) struct FontAndScriptInfo {
+     /// are turned sideways (in a vertical line) or the line is horizontal.
+     /// <https://drafts.csswg.org/css-writing-modes/#text-orientation>
+     pub upright: bool,
++    /// Whether this segment is combined into one upright unit of a vertical line
++    /// (`text-combine-upright: all`).
++    pub combined: bool,
+     /// The rest of the font information which is never modified.
+     #[conditional_malloc_size_of]
+     pub font_info: Arc<FontInfo>,
+@@ -81,6 +85,7 @@ impl FontAndScriptInfo {
+         Self {
+             script: Script::Common,
+             upright: false,
++            combined: false,
+             font_info: Arc::new(FontInfo::simple_for_font(font)),
+         }
+     }
+@@ -153,7 +158,9 @@ impl From<&FontAndScriptInfo> for ShapingOptions {
+         if info.font_info.bidi_level.is_rtl() {
+             flags.insert(ShapingFlags::RTL_FLAG);
+         }
+-        if info.upright {
++        if info.combined {
++            flags.insert(ShapingFlags::COMBINE_UPRIGHT);
++        } else if info.upright {
+             flags.insert(ShapingFlags::VERTICAL_UPRIGHT);
+         }
+ 
+@@ -167,8 +174,16 @@ impl From<&FontAndScriptInfo> for ShapingOptions {
+         if letter_spacing.is_some() {
+             ligatures = FontVariantLigatures::NONE;
+         };
+-        let letter_spacing = letter_spacing.unwrap_or(Au::zero());
+-        let word_spacing = info.font_info.word_spacing.unwrap_or(Au::zero());
++        // Text combined upright takes neither letter nor word spacing.
++        // <https://drafts.csswg.org/css-writing-modes/#text-combine-layout>
++        let letter_spacing = letter_spacing
++            .filter(|_| !info.combined)
++            .unwrap_or(Au::zero());
++        let word_spacing = info
++            .font_info
++            .word_spacing
++            .filter(|_| !info.combined)
++            .unwrap_or(Au::zero());
+         if info.font_info.text_rendering == TextRendering::Optimizespeed {
+             ligatures = FontVariantLigatures::NONE;
+             flags.insert(ShapingFlags::DISABLE_KERNING_SHAPING_FLAG)
+@@ -274,6 +289,7 @@ impl TextRunSegment {
+             self.info = FontAndScriptInfo {
+                 script: new_script,
+                 upright: self.info.upright,
++                combined: self.info.combined,
+                 font_info: self.info.font_info.clone(),
+             };
+         }
+@@ -565,6 +581,13 @@ impl TextRun {
+         };
+         let text_rendering = inherited_text_style.text_rendering;
+ 
++        // `text-combine-upright: all` combines the text into one upright unit in vertical
++        // lines (not in the sideways writing modes).
++        // <https://drafts.csswg.org/css-writing-modes/#text-combine-upright>
++        let combined = parent_style.writing_mode.is_vertical() &&
++            !parent_style.writing_mode.is_sideways() &&
++            inherited_text_style.text_combine_upright == TextCombineUpright::All;
++
+         let mut current: Option<TextRunSegment> = None;
+         let mut results = Vec::new();
+         let finish_current_segment =
+@@ -641,7 +664,7 @@ impl TextRun {
+                 )
+             };
+ 
+-            let upright = is_upright(character, parent_style.writing_mode);
++            let upright = combined || is_upright(character, parent_style.writing_mode);
+ 
+             // If the existing segment is compatible with the character, just merge the character into it.
+             if let Some(current) = current.as_mut() &&
+@@ -669,6 +692,7 @@ impl TextRun {
+             let info = FontAndScriptInfo {
+                 script,
+                 upright,
++                combined,
+                 font_info: Arc::new(FontInfo {
+                     font,
+                     bidi_level,
+diff --git a/components/layout/fragment_tree/fragment.rs b/components/layout/fragment_tree/fragment.rs
+index e075ca092..73123c8e2 100644
+--- a/components/layout/fragment_tree/fragment.rs
++++ b/components/layout/fragment_tree/fragment.rs
+@@ -131,6 +131,9 @@ pub(crate) struct TextFragment {
+     pub glyphs: Vec<Arc<ShapedTextSlice>>,
+     /// In a vertical line, whether these glyphs stand upright (else they are turned sideways).
+     pub upright: bool,
++    /// Whether these glyphs are combined into one upright unit of a vertical line
++    /// (`text-combine-upright: all`, shaped with `ShapingFlags::COMBINE_UPRIGHT`).
++    pub combined: bool,
+     /// Extra space to add for each justification opportunity.
+     pub justification_adjustment: Au,
+     /// The range of characters this [`TextFragment`] represents within the text of its

@@ -851,3 +851,18 @@ phai-browser --wpt-chrome servo\tests\wpt\tests servo-deps\wpt-results\phai-css.
 - css-writing-modes 72.9 % to **74.5 %** (22 better; one `select` form test worse, not layout);
   the other eight suites unchanged. Real sites (Pantip, Phai ERP, Thai Wikipedia, asahi.com) right.
 - Not pushed.
+
+## 2026-12-06: text-combine-upright (the owner: "ทำต่อเลย text-combine-upright")
+
+- patches/servo/0016: `text-combine-upright: all` in vertical lines: shaped as horizontal text
+  but one unit of 1em in the line (no break inside, no letter or word spacing), drawn upright and
+  centred, compressed to 1em by a scaling reference frame when wider (令和8年12月6日, "2026").
+- Found on the way: the shaping queue batched upright and sideways text of one font together
+  (shaped with the first one's direction; from 0013), fixed; and the pieces of a `content` value
+  were separate texts (`'(' '2' ')'` became three combined units), now joined.
+- css-writing-modes 74.5 % to **75.3 %** (the tcy reftests 21 of 37); grid, flexbox,
+  normal-flow, css-text unchanged; CSS2 generated-content 90.3 %, css-lists 82.0 % (81.5 %),
+  css-pseudo 46.0 % (45.1 %). `digits <n>` not done (Stylo does not parse it; Chrome neither).
+- asahi.com drew without its logo and photos in three builds alike this afternoon (the site, after
+  many loads), Pantip, Phai ERP and Thai Wikipedia right.
+- Not pushed.
