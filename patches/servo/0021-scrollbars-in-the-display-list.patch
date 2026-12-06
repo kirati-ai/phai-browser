@@ -1,0 +1,1346 @@
+diff --git a/components/layout/context.rs b/components/layout/context.rs
+index bd59ab4..be4396c 100644
+--- a/components/layout/context.rs
++++ b/components/layout/context.rs
+@@ -73,6 +73,9 @@ pub(crate) struct LayoutContext<'a> {
+     /// A scrollbar's look changed while restyling (a script or a stylesheet that touched only
+     /// `::-webkit-scrollbar` rules damages no box): the scroll tree is sent again.
+     pub scrollbar_looks_changed: std::sync::atomic::AtomicBool,
++
++    /// The page zoom (`ViewportDetails::page_zoom`), passed on to iframes.
++    pub page_zoom: f32,
+ }
+ 
+ /// How each box that scrolls wants its scrollbar drawn, by its scroll id (its tag's display list
+diff --git a/components/layout/display_list/mod.rs b/components/layout/display_list/mod.rs
+index 03961ad..f93b54a 100644
+--- a/components/layout/display_list/mod.rs
++++ b/components/layout/display_list/mod.rs
+@@ -79,6 +79,7 @@ mod hit_test;
+ mod paint_timing_handler;
+ mod paint_traversal;
+ mod painted_region;
++mod scrollbars;
+ mod stacking_context;
+ 
+ pub(crate) use hit_test::{ClosestFragmentSearch, HitTest};
+@@ -155,6 +156,13 @@ pub(crate) struct DisplayListBuilder<'a> {
+     /// Glyphs of the text fragment being built, reused across fragments to avoid
+     /// an allocation per fragment.
+     glyph_buffer: Vec<GlyphInstance>,
++
++    /// How each box that scrolls wants its scrollbars drawn, by scroll id (from the scroll
++    /// tree, looked up once each: a page may have thousands of boxes).
++    scrollbar_looks: rustc_hash::FxHashMap<u64, paint_api::display_list::ScrollbarLook>,
++
++    /// The scrollbars' property bindings made so far in this display list.
++    scrollbar_bindings: u32,
+ }
+ 
+ struct InspectorHighlight {
+@@ -236,6 +244,7 @@ impl DisplayListBuilder<'_> {
+         };
+ 
+         let _span = profile_traits::trace_span!("DisplayListBuilder::build").entered();
++        let scrollbar_looks = paint_info.scroll_tree.box_scrollbars.iter().copied().collect();
+         let mut builder = DisplayListBuilder {
+             fragment_tree,
+             current_reference_frame_scroll_node_id: paint_info.root_reference_frame_id,
+@@ -253,10 +262,14 @@ impl DisplayListBuilder<'_> {
+             shell_background_color,
+             frame_focused,
+             glyph_buffer: Vec::new(),
++            scrollbar_looks,
++            scrollbar_bindings: 0,
+         };
+ 
+         // Clear any caret color from previous display list constructions.
+         builder.paint_info.caret_property_binding = None;
++        // and the scrollbars drawn last time: drawn again below
++        builder.paint_info.scroll_tree.scrollbars.clear();
+ 
+         builder.add_all_spatial_nodes();
+ 
+@@ -278,6 +291,8 @@ impl DisplayListBuilder<'_> {
+         );
+ 
+         PaintTraversal::traverse(&stacking_context_tree.root_stacking_context, &mut builder);
++        // the viewport's scrollbars over everything in the document, as Chrome's
++        builder.paint_viewport_scrollbars();
+         builder.paint_dom_inspector_highlight();
+ 
+         webrender_display_list_builder.end().1
+@@ -941,7 +956,11 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
+             return;
+         };
+ 
+-        BuilderForBoxFragment::new(fragment, state.origin).build(self, state)
++        let mut box_builder = BuilderForBoxFragment::new(fragment, state.origin);
++        if !fragment.base.flags.contains(FragmentFlags::DO_NOT_PAINT) {
++            self.cover_scrollbars(state, box_builder.border_rect, fragment.style());
++        }
++        box_builder.build(self, state)
+     }
+ 
+     fn visit_iframe(&mut self, state: &TraversalState, fragment: &Arc<IFrameFragment>) {
+@@ -1013,6 +1032,7 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
+             .rect()
+             .translate(containing_block.origin.to_vector())
+             .to_webrender();
++        self.cover_scrollbars(state, rect, &style);
+         let clip = fragment
+             .clip
+             .translate(containing_block.origin.to_vector())
+@@ -1105,6 +1125,8 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
+         if style.get_inherited_box().visibility != Visibility::Visible {
+             return;
+         }
++        let rect = fragment.base.rect().translate(state.origin.to_vector()).to_webrender();
++        self.cover_scrollbars(state, rect, &style);
+         Fragment::build_display_list_for_text_fragment(fragment, self, state, &line_box_rect);
+     }
+ 
+@@ -1191,6 +1213,14 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
+         fragment_builder.build_background_image(self, state, &painter);
+     }
+ 
++    fn visit_scrollers(&mut self, scrollers: &mut [(TraversalState, Arc<BoxFragment>)]) {
++        self.paint_scrollers(scrollers);
++    }
++
++    fn scroll_parent(&self, node: ScrollTreeNodeId) -> Option<ScrollTreeNodeId> {
++        self.paint_info.scroll_tree.get_node(node).parent
++    }
++
+     fn visit_box_for_outline(&mut self, state: &TraversalState, fragment: &Arc<BoxFragment>) {
+         let fragment = fragment.with_style();
+         if fragment.style().get_inherited_box().visibility != Visibility::Visible {
+diff --git a/components/layout/display_list/paint_traversal.rs b/components/layout/display_list/paint_traversal.rs
+index 0aed6d0..48e10f0 100644
+--- a/components/layout/display_list/paint_traversal.rs
++++ b/components/layout/display_list/paint_traversal.rs
+@@ -24,6 +24,29 @@ pub(crate) struct PaintTraversal<'a, Handler: PaintTraversalHandler> {
+     handler: &'a mut Handler,
+     outlines: Vec<(TraversalState, Arc<BoxFragment>)>,
+     floats: Vec<(TraversalState, Arc<BoxFragment>)>,
++    /// Boxes with a scroll frame of their own, waiting for their scrollbars to be painted: after
++    /// the in-flow content of the stacking context or container they are painted in (so over
++    /// what they scroll, and under positioned boxes after them, as a fixed header), a stacking
++    /// context's or container's own at its very end.
++    scrollers: Vec<(TraversalState, Arc<BoxFragment>)>,
++    /// The positioned descendants of the stacking context being painted (its steps 9 and 10):
++    /// a scroller's bars wait for the last of them that it scrolls, as Chrome paints them over
++    /// all a box scrolls (its `position: relative` items too).
++    positioned: Positioned,
++}
++
++type Scroller = (TraversalState, Arc<BoxFragment>);
++
++/// The steps 9 and 10 of the stacking context being painted.
++#[derive(Default)]
++struct Positioned {
++    /// For each scroll node (by its index) above one of the positioned descendants (up to the stacking
++    /// context's own), the last of them it holds, by its place in their painting order.
++    last: rustc_hash::FxHashMap<usize, usize>,
++    /// The descendant being painted, `None` before the first.
++    at: Option<usize>,
++    /// Scrollers whose bars wait for a descendant, by its place.
++    waiting: rustc_hash::FxHashMap<usize, Vec<Scroller>>,
+ }
+ 
+ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
+@@ -32,6 +55,8 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
+             handler,
+             outlines: Vec::new(),
+             floats: Vec::new(),
++            scrollers: Vec::new(),
++            positioned: Positioned::default(),
+         }
+         .traverse_stacking_context(&TraversalState::default(), root_stacking_context);
+     }
+@@ -43,6 +68,7 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
+         stacking_context: &StackingContext,
+     ) {
+         let old_outlines_length = self.outlines.len();
++        let old_scrollers_length = self.scrollers.len();
+         let state = state.push_stacking_context(stacking_context);
+         let stacking_context_state = self.handler.visit_stacking_context(stacking_context);
+ 
+@@ -70,10 +96,31 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
+         {
+             self.handle_box(&state, root_fragment);
+         }
++        // its own scrollbars go over all it paints, its positioned descendants too
++        let own_scrollbars = self.take_own_scroller(old_scrollers_length);
+ 
+         // > Step 5: For each of root’s positioned descendants with negative (non-zero) z-index
+         // > values, sort those descendants by z-index order (most negative first) then tree
+         // > order, and paint a stacking context given each descendant and canvas.
++        // which of the positioned descendants painted over the content each scroll node holds,
++        // the last of them: a walk up from each to this stacking context (not from every
++        // scroller to every descendant)
++        let outer_positioned = std::mem::take(&mut self.positioned);
++        for (place, child) in stacking_context
++            .children
++            .iter()
++            .filter(|child| child.z_index >= 0)
++            .enumerate()
++        {
++            let mut node = Some(child.scroll_tree_node_id);
++            while let Some(at) = node &&
++                at != state.spatial_id
++            {
++                self.positioned.last.insert(at.index, place);
++                node = self.handler.scroll_parent(at);
++            }
++        }
++
+         let mut children = stacking_context.children.iter().peekable();
+         while children.peek().is_some_and(|child| child.z_index < 0) {
+             self.traverse_stacking_context(
+@@ -85,6 +132,9 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
+         if let Some(root_fragment) = &root_fragment {
+             self.traverse_stacking_context_inner(&state, root_fragment);
+         }
++        // the scrollbars of the boxes painted in flow here, over what they scroll and under
++        // the positioned boxes painted next
++        self.paint_scrollbars_since(old_scrollers_length);
+ 
+         // > Step 9: For each of root’s positioned descendants with z-index: auto or
+         // > z-index: 0, in tree order:
+@@ -96,9 +146,28 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
+         // > Step 10: For each of root’s positioned descendants with positive (non-zero)
+         // > z-index values, sort those descendants by z-index order (smallest first) then
+         // > tree order, and paint a stacking context given each descendant and canvas.
+-        for child in children {
++        for (place, child) in children.enumerate() {
+             assert!(child.z_index >= 0);
++            self.positioned.at = Some(place);
+             self.traverse_stacking_context(&state, child);
++            // the bars that waited for it
++            if let Some(mut waiting) = self.positioned.waiting.remove(&place) {
++                self.handler.visit_scrollers(&mut waiting);
++            }
++        }
++        // none should be left; if one is, it is still painted
++        let mut left: Vec<Scroller> = std::mem::take(&mut self.positioned.waiting)
++            .into_values()
++            .flatten()
++            .collect();
++        if !left.is_empty() {
++            self.handler.visit_scrollers(&mut left);
++        }
++        // its own bars over all it paints, or later if what holds it puts a box it scrolls
++        // after it
++        self.positioned = outer_positioned;
++        if let Some(own) = own_scrollbars {
++            self.settle_scrollers(vec![own]);
+         }
+ 
+         // > Step 11: If the UA uses out-of-band outlines, draw all of root’s outlines
+@@ -192,16 +261,24 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
+         is_block_level: bool,
+     ) {
+         let old_outlines_length = self.outlines.len();
++        let old_scrollers_length = self.scrollers.len();
+ 
+         // > Step 4: If root is a block-level box, paint a block’s decorations given root
+         // > and canvas.
+         if is_block_level {
+             self.handle_box(state, root);
+         }
++        let own_scrollbars = self.take_own_scroller(old_scrollers_length);
+ 
+         // This is steps 6 through 8.
+         self.traverse_stacking_context_inner(state, root);
+ 
++        // the scrollbars of what it holds in flow, then its own over all of it
++        self.paint_scrollbars_since(old_scrollers_length);
++        if let Some(own) = own_scrollbars {
++            self.settle_scrollers(vec![own]);
++        }
++
+         // > Step 11: If the UA uses out-of-band outlines, draw all of root’s outlines
+         // > (those that it skipped drawing due to not using in-band outlines during the
+         // > current invocation of this algorithm) into canvas.
+@@ -533,8 +610,54 @@ impl<'a, Handler: PaintTraversalHandler> PaintTraversal<'a, Handler> {
+             self.outlines
+                 .push((state.clone(), fragment.box_fragment.clone()));
+         }
++        // a scroll frame of its own (or a reference frame: the handler looks)
++        if fragment.generated_scroll_tree_node_id().is_some() {
++            self.scrollers
++                .push((state.clone(), fragment.box_fragment.clone()));
++        }
+         self.handler.visit_box(state, fragment);
+     }
++
++    /// The scroller just handled as the root of a stacking context or container, taken out to
++    /// be painted at its end.
++    fn take_own_scroller(
++        &mut self,
++        old_length: usize,
++    ) -> Option<(TraversalState, Arc<BoxFragment>)> {
++        (self.scrollers.len() > old_length).then(|| self.scrollers.pop()).flatten()
++    }
++
++    /// Paints the scrollbars of the scrollers handled since `old_length`.
++    fn paint_scrollbars_since(&mut self, old_length: usize) {
++        if old_length < self.scrollers.len() {
++            let scrollers = self.scrollers.split_off(old_length);
++            self.settle_scrollers(scrollers);
++        }
++    }
++
++    /// Paints the bars of `scrollers` now, but those of a scroller that holds a positioned
++    /// descendant still to be painted wait for the last of them.
++    fn settle_scrollers(&mut self, mut scrollers: Vec<Scroller>) {
++        if !self.positioned.last.is_empty() {
++            let Positioned { last, at, waiting } = &mut self.positioned;
++            scrollers.retain(|scroller| {
++                let place = scroller
++                    .1
++                    .generated_scroll_tree_node_id()
++                    .and_then(|node| last.get(&node.index).copied());
++                match place {
++                    Some(place) if at.is_none_or(|at| place > at) => {
++                        waiting.entry(place).or_default().push(scroller.clone());
++                        false
++                    },
++                    _ => true,
++                }
++            });
++        }
++        if !scrollers.is_empty() {
++            self.handler.visit_scrollers(&mut scrollers);
++        }
++    }
+ }
+ 
+ pub(crate) trait PaintTraversalHandler {
+@@ -569,6 +692,12 @@ pub(crate) trait PaintTraversalHandler {
+     }
+ 
+     fn visit_box_for_root_background(&mut self, _state: &TraversalState) {}
++    /// Scrollers whose scrollbars are painted now, each with the state it was painted in.
++    fn visit_scrollers(&mut self, _scrollers: &mut [(TraversalState, Arc<BoxFragment>)]) {}
++    /// The scroll node a scroll node is in (`None` at the root).
++    fn scroll_parent(&self, _node: ScrollTreeNodeId) -> Option<ScrollTreeNodeId> {
++        None
++    }
+     fn visit_box_for_outline(&mut self, _state: &TraversalState, _fragment: &Arc<BoxFragment>) {}
+     fn visit_box_for_collapsed_table_borders(
+         &mut self,
+diff --git a/components/layout/display_list/scrollbars.rs b/components/layout/display_list/scrollbars.rs
+new file mode 100644
+index 0000000..a6c81b3
+--- /dev/null
++++ b/components/layout/display_list/scrollbars.rs
+@@ -0,0 +1,401 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! Scrollbars drawn in the display list, in their box's own paint order and coordinates (a
++//! header placed over a scroll box covers its bar; a turned box has its bars turned), as
++//! Chrome draws them on Windows 11, or as the page asks (`scrollbar-color`,
++//! `scrollbar-width`, `::-webkit-scrollbar`).
++//!
++//! Each thumb sits in a reference frame of its own whose transform is a property binding, so
++//! `Paint` moves it as it scrolls without a new display list; the colours that change when the
++//! pointer is on a bar or holds its thumb are colour bindings that `Paint` switches when the
++//! embedder lights the bar. Both are listed in `ScrollTree::scrollbars`.
++
++use std::sync::Arc;
++
++use paint_api::display_list::{
++    ScrollbarLook, ScrollbarPaint, ScrollbarShape, ScrollableNodeInfo, SpatialTreeNodeInfo,
++};
++use servo_base::id::ScrollTreeNodeId;
++use webrender_api::units::{LayoutPoint, LayoutRect, LayoutSize, LayoutTransform};
++use webrender_api::{
++    self as wr, BorderRadius, ClipChainId, ClipMode, ColorF, CommonItemProperties,
++    ComplexClipRegion, PrimitiveFlags, PropertyBinding, PropertyBindingKey, TransformStyle,
++};
++
++use super::DisplayListBuilder;
++use super::paint_traversal::TraversalState;
++use crate::fragment_tree::BoxFragment;
++
++/// Chrome's bar on Windows: its thickness and its arrows' length, in the screen's units.
++const BAR: f32 = 14.0;
++/// `scrollbar-width: thin`.
++const THIN_BAR: f32 = 10.0;
++/// The shortest thumb, in the screen's units.
++const SHORTEST_THUMB: f32 = 32.0;
++
++fn color(argb: u32) -> ColorF {
++    ColorF::new(
++        ((argb >> 16) & 0xff) as f32 / 255.0,
++        ((argb >> 8) & 0xff) as f32 / 255.0,
++        (argb & 0xff) as f32 / 255.0,
++        (argb >> 24) as f32 / 255.0,
++    )
++}
++
++/// A rectangle from its origin and size.
++fn rect(x: f32, y: f32, w: f32, h: f32) -> LayoutRect {
++    LayoutRect::from_origin_and_size(LayoutPoint::new(x, y), LayoutSize::new(w.max(0.0), h.max(0.0)))
++}
++
++impl DisplayListBuilder<'_> {
++    /// The scrollbars of a batch of scrollers, painted now: the deepest scroll frames first, so
++    /// a box's bars are over those of the boxes it scrolls.
++    pub(crate) fn paint_scrollers(&mut self, scrollers: &mut [(TraversalState, Arc<BoxFragment>)]) {
++        let depth = |builder: &Self, fragment: &BoxFragment| {
++            let mut depth = 0usize;
++            let mut at = fragment.generated_scroll_tree_node_id();
++            while let Some(id) = at {
++                depth += 1;
++                at = builder.paint_info.scroll_tree.get_node(id).parent;
++            }
++            depth
++        };
++        if scrollers.len() > 1 {
++            let mut keyed: Vec<(usize, usize)> = scrollers
++                .iter()
++                .enumerate()
++                .map(|(index, (_, fragment))| (usize::MAX - depth(self, fragment), index))
++                .collect();
++            keyed.sort();
++            for (_, index) in keyed {
++                let (state, fragment) = &scrollers[index];
++                if let Some(node) = fragment.generated_scroll_tree_node_id() {
++                    self.paint_scrollbars_of(node, self.clip_chain_id(state.clip_id), fragment);
++                }
++            }
++            return;
++        }
++        for (state, fragment) in scrollers.iter() {
++            if let Some(node) = fragment.generated_scroll_tree_node_id() {
++                self.paint_scrollbars_of(node, self.clip_chain_id(state.clip_id), fragment);
++            }
++        }
++    }
++
++    /// Something painted at `rect`: once a scrollbar has been painted under it, it takes the
++    /// pointer there as Chrome's does (a fixed header over a scroll box: a click on the header
++    /// over the box's bar is the header's, a wheel there scrolls what the header scrolls with).
++    /// Before the first bar nothing can cover one, so a page whose boxes have no bars gets no
++    /// more hit-test items than before.
++    pub(crate) fn cover_scrollbars(
++        &mut self,
++        state: &TraversalState,
++        rect: LayoutRect,
++        style: &style::properties::ComputedValues,
++    ) {
++        if self.paint_info.scroll_tree.scrollbars.is_empty() ||
++            style.get_inherited_ui().pointer_events ==
++                style::computed_values::pointer_events::T::None ||
++            rect.is_empty()
++        {
++            return;
++        }
++        let scroll_id = self
++            .paint_info
++            .external_scroll_id_for_scroll_tree_node(state.spatial_id);
++        let common = self.common_properties(state, rect, style);
++        self.wr().push_hit_test(
++            common.clip_rect,
++            common.clip_chain_id,
++            common.spatial_id,
++            common.flags,
++            (scroll_id.0, 0),
++        );
++    }
++
++    /// The viewport's scrollbars, over everything in the document.
++    pub(crate) fn paint_viewport_scrollbars(&mut self) {
++        let node = self.paint_info.root_scroll_node_id;
++        let look = self.paint_info.scroll_tree.root_scrollbar;
++        self.paint_scrollbars_with_look(node, ClipChainId::INVALID, look);
++    }
++
++    fn paint_scrollbars_of(&mut self, node: ScrollTreeNodeId, clip: ClipChainId, fragment: &BoxFragment) {
++        // only a box that is shown has its bars shown
++        if fragment.style().get_inherited_box().visibility !=
++            style::properties::longhands::visibility::computed_value::T::Visible
++        {
++            return;
++        }
++        let SpatialTreeNodeInfo::Scroll(ref info) = self.paint_info.scroll_tree.get_node(node).info
++        else {
++            return;
++        };
++        let look = self
++            .scrollbar_looks
++            .get(&info.external_id.0)
++            .copied()
++            .unwrap_or_default();
++        self.paint_scrollbars_with_look(node, clip, look);
++    }
++
++    /// Draws the bars of scroll node `node` as `look` asks, clipped by `clip`.
++    fn paint_scrollbars_with_look(&mut self, node: ScrollTreeNodeId, clip: ClipChainId, look: ScrollbarLook) {
++        if look.hidden {
++            return;
++        }
++        let scroll_node = self.paint_info.scroll_tree.get_node(node);
++        let (SpatialTreeNodeInfo::Scroll(info), Some(parent)) = (&scroll_node.info, scroll_node.parent)
++        else {
++            return;
++        };
++        let info: ScrollableNodeInfo = info.clone();
++        let axes = info.scrollbar_axes();
++        if !axes[0] && !axes[1] {
++            return;
++        }
++        // the screen's units in CSS pixels: Chrome's bars keep their size whatever the zoom
++        let unit = 1.0 / self.paint_info.viewport_details.page_zoom();
++        let (thick, arrow) = match look.thickness {
++            Some(css) => ((css / unit).round().max(2.0) * unit, 0.0),
++            None if look.thin => (THIN_BAR * unit, THIN_BAR * unit),
++            None => (BAR * unit, BAR * unit),
++        };
++        let port = info.clip_rect;
++        if port.width() < thick * 3.0 || port.height() < thick * 3.0 {
++            return;
++        }
++        let spatial_id = self.spatial_id(parent);
++        let (tall, wide) = (axes[1], axes[0]);
++        for vertical in [true, false] {
++            if !(if vertical { tall } else { wide }) {
++                continue;
++            }
++            // with both, each leaves the corner to the other; a right-to-left box has its
++            // vertical bar on the left, and the corner there
++            let corner = if tall && wide { thick } else { 0.0 };
++            let (x, y, w, h) = (port.min.x, port.min.y, port.width(), port.height());
++            let track = match (vertical, look.left) {
++                (true, false) => [x + w - thick, y, thick, h - corner],
++                (true, true) => [x, y, thick, h - corner],
++                (false, false) => [x, y + h - thick, w - corner, thick],
++                (false, true) => [x + corner, y + h - thick, w - corner, thick],
++            };
++            let length = if vertical { track[3] } else { track[2] };
++            let room_all = (length - 2.0 * arrow).max(0.0);
++            let (seen, area) = if vertical {
++                (port.height(), info.content_rect.height())
++            } else {
++                (port.width(), info.content_rect.width())
++            };
++            if area <= 0.0 {
++                continue;
++            }
++            let thumb = (room_all * seen / area).clamp((SHORTEST_THUMB * unit).min(room_all), room_all);
++            let shape = ScrollbarShape {
++                track,
++                arrow,
++                thumb,
++                room: (room_all - thumb).max(0.0),
++            };
++            let baked = info.scroll_fraction(vertical);
++            self.paint_one_scrollbar(&info, spatial_id, clip, look, vertical, shape, baked, unit);
++        }
++    }
++
++    /// A property binding key of this document's own, for a scrollbar's binding number `n`:
++    /// apart from `Paint`'s own keys (namespace 0) and the caret's (the pipeline's namespace).
++    fn scrollbar_binding_key(&mut self) -> u64 {
++        let pipeline = self.paint_info.pipeline_id;
++        let namespace = 0x8000_0000u32 | (pipeline.0 & 0x7ff) << 20 | (pipeline.1 & 0xf_ffff);
++        self.scrollbar_bindings = self.scrollbar_bindings.wrapping_add(1);
++        (namespace as u64) << 32 | self.scrollbar_bindings as u64
++    }
++
++    #[expect(clippy::too_many_arguments)]
++    fn paint_one_scrollbar(
++        &mut self,
++        info: &ScrollableNodeInfo,
++        spatial_id: wr::SpatialId,
++        clip: ClipChainId,
++        look: ScrollbarLook,
++        vertical: bool,
++        shape: ScrollbarShape,
++        baked: f32,
++        unit: f32,
++    ) {
++        let dark = look.dark;
++        let parent_clip = (clip != ClipChainId::INVALID).then_some(clip);
++        let common = |spatial_id, clip_chain_id, clip_rect| CommonItemProperties {
++            clip_rect,
++            spatial_id,
++            clip_chain_id,
++            flags: PrimitiveFlags::default(),
++        };
++        let [tx, ty, tw, th] = shape.track;
++        let track_rect = rect(tx, ty, tw, th);
++
++        // the thumb's frame: at the thumb's place when the box is at the start of its range,
++        // moved along the track by `room` times how far the box is scrolled
++        let along = |distance: f32| {
++            if vertical {
++                LayoutTransform::translation(0.0, distance, 0.0)
++            } else {
++                LayoutTransform::translation(distance, 0.0, 0.0)
++            }
++        };
++        let thumb_key = self.scrollbar_binding_key();
++        let origin = if vertical {
++            LayoutPoint::new(tx, ty + shape.arrow)
++        } else {
++            LayoutPoint::new(tx + shape.arrow, ty)
++        };
++        let thumb_frame = self.wr().push_reference_frame(
++            origin,
++            spatial_id,
++            TransformStyle::Flat,
++            PropertyBinding::Binding(PropertyBindingKey::new(thumb_key), along(shape.room * baked)),
++            wr::ReferenceFrameKind::Transform {
++                is_2d_scale_translation: true,
++                should_snap: true,
++                paired_with_perspective: false,
++            },
++        );
++        self.wr().pop_reference_frame();
++        // the thumb's whole rectangle in its frame
++        let (thumb_w, thumb_h) = if vertical { (tw, shape.thumb) } else { (shape.thumb, th) };
++
++        // a rounded thumb: a rectangle clipped to its rounded shape, in the thumb's frame
++        let rounded_rect = |builder: &mut Self, r: LayoutRect, radius: f32, fill: PropertyBinding<ColorF>| {
++            let radius = radius.min(r.width() / 2.0).min(r.height() / 2.0).max(0.0);
++            let clip_chain = if radius > 0.0 {
++                let rounded = builder.wr().define_clip_rounded_rect(
++                    thumb_frame,
++                    ComplexClipRegion::new(r, BorderRadius::uniform(radius), ClipMode::Clip),
++                );
++                builder.wr().define_clip_chain(parent_clip, [rounded])
++            } else {
++                clip
++            };
++            builder
++                .wr()
++                .push_rect_with_animation(&common(thumb_frame, clip_chain, r), r, fill);
++        };
++
++        let mut lit = [(0u64, 0u32, 0u32); 3];
++        if look.thickness.is_some() {
++            // the page's own bar, as Chrome draws ::-webkit-scrollbar: its track always, its
++            // thumb the whole thickness with the page's corners, the :hover / :active colour
++            // when lit
++            if let Some(track) = look.track {
++                self.wr().push_rect(&common(spatial_id, clip, track_rect), track_rect, color(track));
++            }
++            let rest = look.thumb.unwrap_or(if dark { 0x80ffffff } else { 0x70000000 });
++            let active = look.thumb_active.unwrap_or(rest);
++            let key = self.scrollbar_binding_key();
++            lit[0] = (key, rest, active);
++            let radius = look.radius.unwrap_or(0.0);
++            rounded_rect(
++                self,
++                rect(0.0, 0.0, thumb_w, thumb_h),
++                radius,
++                PropertyBinding::Binding(PropertyBindingKey::new(key), color(rest)),
++            );
++        } else {
++            // Chrome's: thin at rest, wider with a faint track and arrows when lit;
++            // scrollbar-color's track is shown always
++            match look.track {
++                Some(track) => {
++                    self.wr().push_rect(&common(spatial_id, clip, track_rect), track_rect, color(track))
++                },
++                None => {
++                    let key = self.scrollbar_binding_key();
++                    let faint = if dark { 0x30ffffff } else { 0x18000000 };
++                    lit[0] = (key, 0, faint);
++                    self.wr().push_rect_with_animation(
++                        &common(spatial_id, clip, track_rect),
++                        track_rect,
++                        PropertyBinding::Binding(PropertyBindingKey::new(key), color(0)),
++                    );
++                },
++            }
++            let rest = look.thumb.unwrap_or(if dark { 0x80ffffff } else { 0x70000000 });
++            let lit_color = look.thumb.unwrap_or(if dark { 0xb0ffffff } else { 0x98000000 });
++            let (rest_key, lit_key) = (self.scrollbar_binding_key(), self.scrollbar_binding_key());
++            lit[1] = (rest_key, rest, 0);
++            lit[2] = (lit_key, 0, lit_color);
++            // the thumb drawn inside its rectangle: w wide, 3 from the outer edge, 2 from its ends
++            let inner = |w: f32| {
++                let w = w * unit;
++                let (edge, end, shortest) = (3.0 * unit, 2.0 * unit, 8.0 * unit);
++                if vertical {
++                    let x = if look.left { edge } else { thumb_w - w - edge };
++                    rect(x, end, w, (thumb_h - 2.0 * end).max(shortest))
++                } else {
++                    rect(end, thumb_h - w - edge, (thumb_w - 2.0 * end).max(shortest), w)
++                }
++            };
++            let (rest_w, lit_w) = if look.thin { (3.0, 4.0) } else { (4.0, 8.0) };
++            let r = inner(rest_w);
++            rounded_rect(
++                self,
++                r,
++                r.width().min(r.height()) / 2.0,
++                PropertyBinding::Binding(PropertyBindingKey::new(rest_key), color(rest)),
++            );
++            let r = inner(lit_w);
++            rounded_rect(
++                self,
++                r,
++                r.width().min(r.height()) / 2.0,
++                PropertyBinding::Binding(PropertyBindingKey::new(lit_key), color(0)),
++            );
++            if shape.arrow > 0.0 {
++                // the arrows, lit with the thumb: small triangles as Chrome's on Windows 11,
++                // rows of a unit each, the tip toward their end
++                let fill = PropertyBinding::Binding(PropertyBindingKey::new(lit_key), color(0));
++                let a = shape.arrow;
++                let ends = if vertical {
++                    [(tx, ty, true), (tx, ty + th - a, false)]
++                } else {
++                    [(tx, ty, true), (tx + tw - a, ty, false)]
++                };
++                for (ax, ay, toward_start) in ends {
++                    let (cx, cy) = if vertical { (ax + tw / 2.0, ay + a / 2.0) } else { (ax + a / 2.0, ay + th / 2.0) };
++                    for row in 0..4 {
++                        let half = (row as f32 + 0.5) * unit;
++                        // from the tip: rows go away from the end the arrow points to
++                        let step = if toward_start { row as f32 - 2.0 } else { 1.0 - row as f32 };
++                        let r = if vertical {
++                            rect(cx - half, cy + step * unit, 2.0 * half, unit)
++                        } else {
++                            rect(cx + step * unit, cy - half, unit, 2.0 * half)
++                        };
++                        self.wr().push_rect_with_animation(&common(spatial_id, clip, r), r, fill);
++                    }
++                }
++            }
++        }
++
++        // what the pointer finds on top here, for the embedder (`Paint::scrollbar_at`); a wheel
++        // over it scrolls its box
++        self.wr().push_hit_test(
++            track_rect,
++            clip,
++            spatial_id,
++            PrimitiveFlags::default(),
++            (info.external_id.0, if vertical { 2 } else { 1 }),
++        );
++
++        self.paint_info.scroll_tree.scrollbars.push(ScrollbarPaint {
++            id: info.external_id.0,
++            vertical,
++            shape,
++            baked,
++            thumb_key,
++            lit,
++        });
++    }
++}
+diff --git a/components/layout/flow/root.rs b/components/layout/flow/root.rs
+index 375a7ed..0bfe65d 100644
+--- a/components/layout/flow/root.rs
++++ b/components/layout/flow/root.rs
+@@ -123,6 +123,16 @@ pub(crate) fn scrollbar_look(
+         };
+         let mut look = ScrollbarLook::default();
+         look.left = !style.writing_mode.is_bidi_ltr();
++        // drawn dark as Chrome draws it: the element's color-scheme takes dark, and either not
++        // light or the person prefers dark (a page that says nothing keeps light bars)
++        {
++            use style::values::specified::color::ColorSchemeFlags;
++            let flags = style.get_inherited_ui().color_scheme.bits;
++            let prefers_dark = shared.stylist.device().color_scheme() ==
++                style::queries::values::PrefersColorScheme::Dark;
++            look.dark = flags.contains(ColorSchemeFlags::DARK) &&
++                (!flags.contains(ColorSchemeFlags::LIGHT) || prefers_dark);
++        }
+         let root_style = style;
+         match root_style.get_ui().scrollbar_width {
+             ScrollbarWidth::Thin => look.thin = true,
+diff --git a/components/layout/layout_impl.rs b/components/layout/layout_impl.rs
+index 6210139..366c315 100644
+--- a/components/layout/layout_impl.rs
++++ b/components/layout/layout_impl.rs
+@@ -1394,6 +1394,7 @@ impl LayoutThread {
+             counters: Default::default(),
+             scrollbar_looks: self.scrollbar_looks.clone(),
+             scrollbar_looks_changed: Default::default(),
++            page_zoom: reflow_request.viewport_details.page_zoom(),
+         };
+ 
+         let restyle = reflow_request
+diff --git a/components/layout/replaced.rs b/components/layout/replaced.rs
+index 4097916..4f236e2 100644
+--- a/components/layout/replaced.rs
++++ b/components/layout/replaced.rs
+@@ -592,6 +592,8 @@ impl ReplacedContents {
+                             size,
+                             hidpi_scale_factor: Scale::new(hidpi_scale_factor.0),
+                             device_size: layout_context.device_size.cast_unit(),
++                            // an iframe's document is zoomed with the page
++                            page_zoom: layout_context.page_zoom,
+                         },
+                     },
+                 );
+diff --git a/components/paint/paint.rs b/components/paint/paint.rs
+index 3c6df87..d2a770c 100644
+--- a/components/paint/paint.rs
++++ b/components/paint/paint.rs
+@@ -874,6 +874,25 @@ impl Paint {
+             .unwrap_or_default()
+     }
+ 
++    /// The scrollbar a web view shows on top at a point, if any (see `WebView::scrollbar_at`).
++    pub fn scrollbar_at(
++        &self,
++        webview_id: WebViewId,
++        point: WebViewPoint,
++    ) -> Option<((u32, u32), u64, bool)> {
++        self.maybe_painter(webview_id.into())
++            .and_then(|painter| painter.scrollbar_at(webview_id, point))
++    }
++
++    /// Lights one of a web view's scrollbars, or none (see `WebView::light_scrollbar`).
++    pub fn light_scrollbar(&self, webview_id: WebViewId, bar: Option<((u32, u32), u64, bool)>) {
++        if self.shutdown_state() != ShutdownState::NotShuttingDown {
++            return;
++        }
++        self.painter_mut(webview_id.into())
++            .light_scrollbar(webview_id, bar);
++    }
++
+     /// Scrolls one of a web view's page's scroll boxes (see `WebView::scroll_box_by`).
+     pub fn scroll_box_by(
+         &self,
+diff --git a/components/paint/painter.rs b/components/paint/painter.rs
+index 50a9a2b..0339ab4 100644
+--- a/components/paint/painter.rs
++++ b/components/paint/painter.rs
+@@ -661,11 +661,59 @@ impl Painter {
+                 })
+             })
+             .collect();
+-        transaction.append_dynamic_properties(DynamicProperties {
++        let mut properties = DynamicProperties {
+             transforms,
+             floats: Vec::new(),
+             colors,
+-        });
++        };
++        // the scrollbars layout drew: the thumbs scrolled since and the lit bar (the rest
++        // have the values the display list drew them with). Always with the reset above:
++        // WebRender keeps appended values in a list until the next reset, so values appended
++        // at each scroll or display list would only add up.
++        for webview_renderer in self.webview_renderers.values() {
++            if !webview_renderer.hidden() {
++                webview_renderer.scrollbar_properties(&mut properties);
++            }
++        }
++        transaction.append_dynamic_properties(properties);
++    }
++
++    /// The scrollbar on top at a point of a web view, if what is drawn on top there is one
++    /// (layout tags its bars' hit test items `(scroll id, 1 across or 2 down)`): its document,
++    /// its scroll node's id and whether it is the vertical one. What covers a bar there (a
++    /// header placed over its box) is not a bar.
++    pub(crate) fn scrollbar_at(
++        &self,
++        webview_id: WebViewId,
++        point: embedder_traits::WebViewPoint,
++    ) -> Option<((u32, u32), u64, bool)> {
++        let webview_renderer = self.webview_renderers.get(&webview_id)?;
++        let point = point.as_device_point(webview_renderer.device_pixels_per_page_pixel());
++        let results = self.webrender_api.hit_test(
++            self.webrender_document,
++            WorldPoint::from_untyped(point.to_untyped()),
++        );
++        let top = results.items.first()?;
++        matches!(top.tag.1, 1 | 2)
++            .then(|| ((top.pipeline.0, top.pipeline.1), top.tag.0, top.tag.1 == 2))
++    }
++
++    /// Lights one of a web view's scrollbars (`None`: none), as the embedder asks.
++    pub(crate) fn light_scrollbar(
++        &mut self,
++        webview_id: WebViewId,
++        bar: Option<((u32, u32), u64, bool)>,
++    ) {
++        let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) else {
++            return;
++        };
++        if !webview_renderer.light_scrollbar(bar) {
++            return;
++        }
++        let mut transaction = Transaction::new();
++        self.add_dynamic_properties_to_transaction(&mut transaction);
++        self.generate_frame(&mut transaction, RenderReasons::ANIMATED_PROPERTY);
++        self.send_transaction(transaction);
+     }
+ 
+     /// Set the root pipeline for our WebRender scene to a display list that consists of an iframe
+@@ -793,9 +841,8 @@ impl Painter {
+         }
+ 
+         let mut transaction = Transaction::new();
+-        if dynamic_properties_updated {
+-            self.add_dynamic_properties_to_transaction(&mut transaction);
+-        }
++        // with every thumb that moved
++        self.add_dynamic_properties_to_transaction(&mut transaction);
+ 
+         for update in scroll_offset_updates {
+             transaction.set_scroll_offsets(
+@@ -999,6 +1046,8 @@ impl Painter {
+                 generation: 0,
+             }],
+         );
++        // its thumb where it is now
++        self.add_dynamic_properties_to_transaction(&mut transaction);
+ 
+         self.generate_frame(&mut transaction, RenderReasons::APZ);
+         self.send_transaction(transaction);
+@@ -1123,6 +1172,10 @@ impl Painter {
+         transaction.set_display_list(epoch, (pipeline_id, built_display_list));
+ 
+         self.update_transaction_with_all_scroll_offsets(&mut transaction);
++        // its scrollbars as they are now (its boxes scrolled since layout drew them, the lit
++        // one), and every other property again: the reset drops what the binding keys of the
++        // last display list held
++        self.add_dynamic_properties_to_transaction(&mut transaction);
+         self.send_transaction(transaction);
+     }
+ 
+diff --git a/components/paint/webview_renderer.rs b/components/paint/webview_renderer.rs
+index 7d2cde0..068af69 100644
+--- a/components/paint/webview_renderer.rs
++++ b/components/paint/webview_renderer.rs
+@@ -32,7 +32,10 @@ use webrender_api::units::{
+     Au, DevicePixel, DevicePoint, DeviceRect, DeviceVector2D, LayoutTransform, LayoutVector2D,
+     RectExt,
+ };
+-use webrender_api::{DocumentId, ExternalScrollId, PropertyBindingKey, ScrollLocation};
++use webrender_api::{
++    ColorF, DocumentId, DynamicProperties, ExternalScrollId, PropertyBindingKey, PropertyValue,
++    ScrollLocation,
++};
+ 
+ use crate::paint::RepaintReason;
+ use crate::painter::Painter;
+@@ -130,6 +133,9 @@ pub(crate) struct WebViewRenderer {
+     screen_size: Size2D<f32, DevicePixel>,
+     /// The [`PropertyBindingKey`] that this [`WebViewRenderer`] uses for pinch zoom.
+     pinch_zoom_property_binding_key: PropertyBindingKey<LayoutTransform>,
++    /// The scrollbar the embedder has lit (the pointer on it, or holding its thumb): its
++    /// document, its scroll node's id and whether it is the vertical one.
++    lit_scrollbar: Option<(webrender_api::PipelineId, u64, bool)>,
+ 
+     //
+     // Data that is shared with the parent renderer.
+@@ -172,6 +178,7 @@ impl WebViewRenderer {
+             animating: false,
+             viewport_description: Default::default(),
+             screen_size: viewport_details.device_size,
++            lit_scrollbar: None,
+             embedder_to_constellation_sender,
+             refresh_driver,
+             webrender_document,
+@@ -1073,20 +1080,67 @@ impl WebViewRenderer {
+         ])
+     }
+ 
+-    /// The page's scroll boxes, those of its iframes' documents too (and their viewports), in
+-    /// the page's viewport's coordinates (see `ScrollTree::scroll_boxes`).
++    /// The page's scroll boxes, those of its iframes' documents too, and every document's
++    /// viewport, in the page's viewport's coordinates (see `ScrollTree::scroll_boxes`).
+     pub(crate) fn scroll_boxes(&self) -> Vec<paint_api::display_list::ScrollBox> {
+         let mut boxes = Vec::new();
+         for (pipeline_id, details) in &self.pipelines {
+             let Some((to_root, clip)) = self.pipeline_to_root_viewport(*pipeline_id) else {
+                 continue;
+             };
+-            let is_root = Some(*pipeline_id) == self.root_pipeline_id;
+-            boxes.extend(details.scroll_tree.scroll_boxes(&to_root, clip, !is_root));
++            // every document's viewport too: layout draws its bars, the embedder handles them
++            boxes.extend(details.scroll_tree.scroll_boxes(&to_root, clip, true));
+         }
+         boxes
+     }
+ 
++    /// The scrollbars' dynamic properties (`ScrollTree::scrollbars`, drawn by layout), to go
++    /// after a reset of all of them: each thumb whose box has been scrolled since the display
++    /// list drew it, and the lit bar's colours (every other value is the display list's own),
++    /// so a page of thousands of boxes sends little.
++    pub(crate) fn scrollbar_properties(&self, out: &mut DynamicProperties) {
++        for (pipeline_id, details) in &self.pipelines {
++            if details.scroll_tree.scrollbars.is_empty() {
++                continue;
++            }
++            let frame: webrender_api::PipelineId = (*pipeline_id).into();
++            // looked up once each, not searched per bar
++            let infos: FxHashMap<u64, &paint_api::display_list::ScrollableNodeInfo> = details
++                .scroll_tree
++                .nodes
++                .iter()
++                .filter_map(|node| match &node.info {
++                    paint_api::display_list::SpatialTreeNodeInfo::Scroll(info) => {
++                        Some((info.external_id.0, info))
++                    },
++                    _ => None,
++                })
++                .collect();
++            for bar in &details.scroll_tree.scrollbars {
++                let Some(info) = infos.get(&bar.id) else {
++                    continue;
++                };
++                push_thumb(bar, info.scroll_fraction(bar.vertical), out);
++                if self.lit_scrollbar == Some((frame, bar.id, bar.vertical)) {
++                    push_lit_scrollbar_colors(bar, out);
++                }
++            }
++        }
++    }
++
++    /// Lights a scrollbar (`None`: none): the one lit before goes back to rest (its colours
++    /// the display list's own once the properties are sent again). False when nothing changed.
++    pub(crate) fn light_scrollbar(&mut self, bar: Option<((u32, u32), u64, bool)>) -> bool {
++        let bar = bar.map(|(frame, id, vertical)| {
++            (webrender_api::PipelineId(frame.0, frame.1), id, vertical)
++        });
++        if bar == self.lit_scrollbar {
++            return false;
++        }
++        self.lit_scrollbar = bar;
++        true
++    }
++
+     /// How a pipeline's viewport coordinates go to the root pipeline's, through the iframes that
+     /// hold it, and what of it is seen there (`None` for the root pipeline: all of it). `None`
+     /// for a pipeline not in the frame tree.
+@@ -1255,6 +1309,7 @@ impl WebViewRenderer {
+                     hidpi_scale_factor: device_pixel_ratio,
+                     size: layout_viewport,
+                     device_size: self.screen_size,
++                    page_zoom: self.page_zoom.0,
+                 },
+                 WindowSizeType::Resize,
+             ),
+@@ -1420,3 +1475,43 @@ impl WebViewRenderer {
+ 
+ #[derive(Clone, Copy, Debug, PartialEq)]
+ pub struct UnknownWebView(pub WebViewId);
++
++/// A scrollbar's thumb moved to `fraction` of its range, if that is not where the display
++/// list drew it.
++fn push_thumb(
++    bar: &paint_api::display_list::ScrollbarPaint,
++    fraction: f32,
++    out: &mut DynamicProperties,
++) {
++    if (fraction - bar.baked).abs() < 1.0e-5 {
++        return;
++    }
++    let distance = bar.shape.room * fraction;
++    let value = if bar.vertical {
++        LayoutTransform::translation(0.0, distance, 0.0)
++    } else {
++        LayoutTransform::translation(distance, 0.0, 0.0)
++    };
++    out.transforms.push(PropertyValue {
++        key: PropertyBindingKey::new(bar.thumb_key),
++        value,
++    });
++}
++
++/// A scrollbar's colours when lit (at rest they are the display list's own).
++fn push_lit_scrollbar_colors(bar: &paint_api::display_list::ScrollbarPaint, out: &mut DynamicProperties) {
++    for (key, _rest, argb) in bar.lit {
++        if key == 0 {
++            continue;
++        }
++        out.colors.push(PropertyValue {
++            key: PropertyBindingKey::new(key),
++            value: ColorF::new(
++                ((argb >> 16) & 0xff) as f32 / 255.0,
++                ((argb >> 8) & 0xff) as f32 / 255.0,
++                (argb & 0xff) as f32 / 255.0,
++                (argb >> 24) as f32 / 255.0,
++            ),
++        });
++    }
++}
+diff --git a/components/script/dom/html/embedded_content/htmliframeelement.rs b/components/script/dom/html/embedded_content/htmliframeelement.rs
+index 2fab679..05e8ead 100644
+--- a/components/script/dom/html/embedded_content/htmliframeelement.rs
++++ b/components/script/dom/html/embedded_content/htmliframeelement.rs
+@@ -316,6 +316,8 @@ impl HTMLIFrameElement {
+             .get_iframe_viewport_details_if_known(cx, browsing_context_id)
+             .unwrap_or_else(|| ViewportDetails {
+                 hidpi_scale_factor: window.device_pixel_ratio(),
++                // zoomed with the page that holds it
++                page_zoom: window.viewport_details().page_zoom,
+                 ..Default::default()
+             });
+ 
+@@ -591,6 +593,8 @@ impl HTMLIFrameElement {
+             .get_iframe_viewport_details_if_known(cx, browsing_context_id)
+             .unwrap_or_else(|| ViewportDetails {
+                 hidpi_scale_factor: window.device_pixel_ratio(),
++                // zoomed with the page that holds it
++                page_zoom: window.viewport_details().page_zoom,
+                 ..Default::default()
+             });
+ 
+diff --git a/components/servo/lib.rs b/components/servo/lib.rs
+index bbcb538..c235000 100644
+--- a/components/servo/lib.rs
++++ b/components/servo/lib.rs
+@@ -79,7 +79,7 @@ pub use net_traits::CookieSource;
+ // fleshed out public domains API if we want to expose it.
+ pub use net_traits::pub_domains::is_reg_domain;
+ pub use paint::WebRenderDebugOption;
+-pub use paint_api::display_list::{ScrollBox, ScrollbarLook};
++pub use paint_api::display_list::{ScrollBox, ScrollbarLook, ScrollbarShape};
+ pub use paint_api::rendering_context::{
+     OffscreenRenderingContext, RenderingContext, SoftwareRenderingContext, WindowRenderingContext,
+ };
+diff --git a/components/servo/webview.rs b/components/servo/webview.rs
+index 7e830d3..8f2ce26 100644
+--- a/components/servo/webview.rs
++++ b/components/servo/webview.rs
+@@ -287,6 +287,7 @@ impl WebView {
+             size: scaled_viewport_size / Scale::new(1.0),
+             hidpi_scale_factor: Scale::new(inner.hidpi_scale_factor.0),
+             device_size,
++            page_zoom: 1.0,
+         }
+     }
+ 
+@@ -631,6 +632,21 @@ impl WebView {
+         self.servo().paint().scroll_boxes(self.id())
+     }
+ 
++    /// The scrollbar drawn on top at `point`, if any: its box's `frame` and `id` (as in
++    /// [`Self::scroll_boxes`]) and whether it is the vertical bar. A bar covered by something
++    /// drawn over it (a header placed over its box) is not there.
++    pub fn scrollbar_at(&self, point: WebViewPoint) -> Option<((u32, u32), u64, bool)> {
++        self.servo().paint().scrollbar_at(self.id(), point)
++    }
++
++    /// Lights a scrollbar that layout drew (a box's `frame` and `id` from
++    /// [`Self::scroll_boxes`], and whether its vertical bar), as when the pointer is on it or
++    /// holds its thumb: Chrome's bar grows wider with its track and arrows, a page's
++    /// `::-webkit-scrollbar-thumb` takes its `:hover` colour. `None`: none lit.
++    pub fn light_scrollbar(&self, bar: Option<((u32, u32), u64, bool)>) {
++        self.servo().paint().light_scrollbar(self.id(), bar);
++    }
++
+     /// Scrolls a scroll box (its `frame` and `id`, from [`Self::scroll_boxes`]) by `across` and
+     /// `down` CSS pixels, itself only, as its scrollbar does.
+     pub fn scroll_box_by(&self, frame: (u32, u32), id: u64, across: f32, down: f32) {
+diff --git a/components/shared/embedder/lib.rs b/components/shared/embedder/lib.rs
+index 26ac5b9..1cd9317 100644
+--- a/components/shared/embedder/lib.rs
++++ b/components/shared/embedder/lib.rs
+@@ -345,6 +345,11 @@ pub struct ViewportDetails {
+ 
+     /// The device dimensions that this viewport is displayed within.
+     pub device_size: Size2D<f32, DevicePixel>,
++
++    /// The page zoom (1 for 100 %; 0, the default, is taken as 1), which `hidpi_scale_factor`
++    /// includes: what is drawn at the screen's own size whatever the zoom (scrollbars) is
++    /// drawn at `1 / page_zoom` CSS pixels to a pixel of the screen's scale.
++    pub page_zoom: f32,
+ }
+ 
+ impl ViewportDetails {
+@@ -353,6 +358,11 @@ impl ViewportDetails {
+     pub fn layout_size(&self) -> LayoutSize {
+         Size2D::from_untyped(self.size.to_untyped())
+     }
++
++    /// The page zoom, 1 when not given.
++    pub fn page_zoom(&self) -> f32 {
++        if self.page_zoom > 0.0 { self.page_zoom } else { 1.0 }
++    }
+ }
+ 
+ /// Unlike [`ScreenGeometry`], the data is in device-independent pixels
+diff --git a/components/shared/paint/display_list.rs b/components/shared/paint/display_list.rs
+index 3499521..4e52937 100644
+--- a/components/shared/paint/display_list.rs
++++ b/components/shared/paint/display_list.rs
+@@ -268,10 +268,36 @@ pub struct ScrollableNodeInfo {
+ }
+ 
+ impl ScrollableNodeInfo {
+-    fn scroll_range(&self) -> (LayoutVector2D, LayoutVector2D) {
++    /// The lowest and the highest offset it may scroll to.
++    pub fn scroll_range(&self) -> (LayoutVector2D, LayoutVector2D) {
+         scroll_range_for_scrolling_area_and_scrollport(&self.content_rect, &self.clip_rect)
+     }
+ 
++    /// Whether it has a scrollbar across, and down: a person may scroll it that way and there
++    /// is more than its scrollport to see.
++    pub fn scrollbar_axes(&self) -> [bool; 2] {
++        [
++            self.scroll_sensitivity.x.contains(ScrollType::InputEvents) &&
++                self.content_rect.width() > self.clip_rect.width() + 0.5,
++            self.scroll_sensitivity.y.contains(ScrollType::InputEvents) &&
++                self.content_rect.height() > self.clip_rect.height() + 0.5,
++        ]
++    }
++
++    /// How far along its range it is scrolled, across (`vertical` false) or down: 0 to 1.
++    pub fn scroll_fraction(&self, vertical: bool) -> f32 {
++        let (low, high) = self.scroll_range();
++        let (offset, low, high) = if vertical {
++            (self.offset.y, low.y, high.y)
++        } else {
++            (self.offset.x, low.x, high.x)
++        };
++        if high - low <= 0.0 {
++            return 0.0;
++        }
++        ((offset - low) / (high - low)).clamp(0.0, 1.0)
++    }
++
+     fn scroll_to_offset(
+         &mut self,
+         new_offset: LayoutVector2D,
+@@ -502,10 +528,50 @@ pub struct ScrollTree {
+     /// How each box inside the page that scrolls wants its scrollbars drawn, by its
+     /// `ExternalScrollId`'s first part.
+     pub box_scrollbars: Vec<(u64, ScrollbarLook)>,
++
++    /// The scrollbars layout drew in the display list (the viewport's and its boxes'), for
++    /// `Paint` to move their thumbs as it scrolls and light them under the pointer.
++    pub scrollbars: Vec<ScrollbarPaint>,
+ }
+ 
+-/// A box inside a page that scrolls (`overflow: auto` or `scroll`, not the viewport), for an
+-/// embedder that draws its scrollbars: in the viewport's CSS pixels.
++/// A scrollbar's shape as layout draws it, in the coordinates of its scroll node's parent (CSS
++/// pixels): its track, the arrows at each end, and its thumb, which travels `room` along the
++/// track from the end of the first arrow as the box scrolls from the start of its range to the
++/// end.
++#[derive(Clone, Copy, Debug, Default, Deserialize, MallocSizeOf, PartialEq, Serialize)]
++pub struct ScrollbarShape {
++    /// x, y, width, height.
++    pub track: [f32; 4],
++    /// Each arrow's length along the track (0: no arrows).
++    pub arrow: f32,
++    /// The thumb's length along the track.
++    pub thumb: f32,
++    /// How far the thumb travels.
++    pub room: f32,
++}
++
++/// A scrollbar layout drew in the display list: its thumb in a reference frame of its own,
++/// moved by `Paint` through a transform binding, and colours that `Paint` switches when the
++/// embedder lights the bar (the pointer on it, or holding its thumb).
++#[derive(Clone, Copy, Debug, Default, Deserialize, MallocSizeOf, PartialEq, Serialize)]
++pub struct ScrollbarPaint {
++    /// Its scroll node's `ExternalScrollId` first part (0: the viewport).
++    pub id: u64,
++    /// Down (true) or across.
++    pub vertical: bool,
++    pub shape: ScrollbarShape,
++    /// Where the thumb was drawn: how far along its range the box was scrolled (0 to 1).
++    pub baked: f32,
++    /// The thumb's transform binding (a `PropertyBindingKey<LayoutTransform>` as `u64`).
++    pub thumb_key: u64,
++    /// Colour bindings (a `PropertyBindingKey<ColorF>` as `u64`, 0: none) with their colour at
++    /// rest and lit, sRGB 0xAARRGGBB.
++    pub lit: [(u64, u32, u32); 3],
++}
++
++/// A box of a page that scrolls (`overflow: auto` or `scroll`, the viewport, an iframe's
++/// document), for an embedder that handles the pointer on its scrollbars (layout draws them):
++/// in the page's viewport's CSS pixels.
+ #[derive(Clone, Copy, Debug, Default, PartialEq)]
+ pub struct ScrollBox {
+     /// The document (the page's or an iframe's: its WebRender pipeline id) whose box it is.
+@@ -525,12 +591,21 @@ pub struct ScrollBox {
+     pub axes: [bool; 2],
+     /// How it wants its scrollbars drawn (its own `scrollbar-color`, `::-webkit-scrollbar`...).
+     pub look: ScrollbarLook,
++    /// The lowest and highest offset, across then down (a right-to-left box scrolls to
++    /// negative x).
++    pub range: [[f32; 2]; 2],
++    /// Its bars as drawn, across then down (`None`: no bar that way), in the coordinates
++    /// `to_viewport` takes to the page's viewport.
++    pub bars: [Option<ScrollbarShape>; 2],
++    /// A 2D transform, x' = a x + c y + e, y' = b x + d y + f, as `[a, b, c, d, e, f]`: a
++    /// box turned by CSS has its bars turned with it.
++    pub to_viewport: [f32; 6],
+ }
+ 
+ /// How a page wants a scrollbar drawn: CSS `scrollbar-color` and `scrollbar-width`
+ /// (<https://drafts.csswg.org/css-scrollbars-1/>), or, when those are `auto`, the
+ /// `::-webkit-scrollbar`, `::-webkit-scrollbar-thumb` and `::-webkit-scrollbar-track` styles
+-/// that Blink and WebKit take. Servo draws no scrollbars: an embedder that does reads this.
++/// that Blink and WebKit take. Layout draws the bars this way.
+ /// Colours are sRGB, 0xAARRGGBB.
+ #[derive(Clone, Copy, Debug, Default, Deserialize, MallocSizeOf, PartialEq, Serialize)]
+ pub struct ScrollbarLook {
+@@ -551,6 +626,9 @@ pub struct ScrollbarLook {
+     pub left: bool,
+     /// `scrollbar-width: none`, or `::-webkit-scrollbar` not shown: no scrollbar drawn.
+     pub hidden: bool,
++    /// Drawn for a dark page: its `color-scheme` takes `dark` (and not `light`, unless the
++    /// person prefers dark), as Chrome's.
++    pub dark: bool,
+ }
+ 
+ impl ScrollTree {
+@@ -759,6 +837,10 @@ impl ScrollTree {
+     ) -> Vec<ScrollBox> {
+         // looked up once each: a page may have thousands of boxes
+         let looks: FxHashMap<u64, ScrollbarLook> = self.box_scrollbars.iter().copied().collect();
++        let mut bars: FxHashMap<u64, [Option<ScrollbarShape>; 2]> = FxHashMap::default();
++        for bar in &self.scrollbars {
++            bars.entry(bar.id).or_default()[bar.vertical as usize] = Some(bar.shape);
++        }
+         // what of each node is seen, in one pass (parents come before their children), so deep
+         // nesting costs no walk up from every box
+         let everything = euclid::Rect::new(
+@@ -791,12 +873,7 @@ impl ScrollTree {
+                 if is_viewport && !viewport_too {
+                     return None;
+                 }
+-                let axes = [
+-                    info.scroll_sensitivity.x.contains(ScrollType::InputEvents) &&
+-                        info.content_rect.width() > info.clip_rect.width() + 0.5,
+-                    info.scroll_sensitivity.y.contains(ScrollType::InputEvents) &&
+-                        info.content_rect.height() > info.clip_rect.height() + 0.5,
+-                ];
++                let axes = info.scrollbar_axes();
+                 if !axes[0] && !axes[1] {
+                     return None;
+                 }
+@@ -808,7 +885,23 @@ impl ScrollTree {
+                 } else {
+                     looks.get(&info.external_id.0).copied().unwrap_or_default()
+                 };
++                let (low, high) = info.scroll_range();
++                let to_viewport = self
++                    .cumulative_node_to_root_transform(parent)
++                    .then(to_root)
++                    .to_transform()
++                    .into_owned();
+                 Some(ScrollBox {
++                    range: [[low.x, high.x], [low.y, high.y]],
++                    bars: bars.get(&info.external_id.0).copied().unwrap_or_default(),
++                    to_viewport: [
++                        to_viewport.m11,
++                        to_viewport.m12,
++                        to_viewport.m21,
++                        to_viewport.m22,
++                        to_viewport.m41,
++                        to_viewport.m42,
++                    ],
+                     frame: (info.external_id.1.0, info.external_id.1.1),
+                     id: info.external_id.0,
+                     port: [port.origin.x, port.origin.y, port.size.width, port.size.height],

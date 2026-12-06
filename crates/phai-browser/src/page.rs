@@ -937,13 +937,8 @@ impl Page {
         self.tab().webview.notify_input_event(InputEvent::MouseButton(MouseButtonEvent::new(action, button, Self::at(x, y))));
     }
 
-    /// The shown page's scroll state (Servo's `WebView::root_scroll`): offset, scrolling area
-    /// and viewport, in CSS pixels.
-    pub fn root_scroll(&self) -> Option<[f32; 6]> {
-        self.tab().webview.root_scroll()
-    }
-
-    /// The boxes inside the shown page that scroll, with their place and scroll state.
+    /// The boxes of the shown page that scroll (its viewport and its iframes' too), with their
+    /// place, scroll state and scrollbars.
     pub fn scroll_boxes(&self) -> Vec<servo::ScrollBox> {
         self.tab().webview.scroll_boxes()
     }
@@ -954,17 +949,16 @@ impl Page {
         self.tab().webview.scroll_box_by(frame, id, across, down);
     }
 
-    /// How the shown page wants its scrollbar drawn (`scrollbar-color`, `scrollbar-width`,
-    /// `::-webkit-scrollbar`).
-    pub fn scrollbar_look(&self) -> servo::ScrollbarLook {
-        self.tab().webview.root_scrollbar()
+    /// The scrollbar Servo draws on top at (x, y), the page's device pixels: its box's frame
+    /// and id (as in `scroll_boxes`), and whether it is the vertical one.
+    pub fn scrollbar_at(&self, x: i32, y: i32) -> Option<((u32, u32), u64, bool)> {
+        self.tab().webview.scrollbar_at(Self::at(x, y))
     }
 
-    /// Scrolls the page at (x, y) by `across` and `down` device pixels straight away, in the painter (no
-    /// wheel event through the page first), as a scrollbar's thumb wants.
-    pub fn scroll(&self, x: i32, y: i32, across: f32, down: f32) {
-        let by = servo::WebViewVector::Device(servo::DeviceVector2D::new(across, down));
-        self.tab().webview.notify_scroll_event(servo::Scroll::Delta(by), Self::at(x, y));
+    /// Lights a scrollbar Servo draws (wider, with its track and arrows; a page's own thumb in
+    /// its `:hover` colour), or none.
+    pub fn light_scrollbar(&self, bar: Option<((u32, u32), u64, bool)>) {
+        self.tab().webview.light_scrollbar(bar);
     }
 
     /// The wheel at (x, y): `down` pixels, positive to read further down.

@@ -128,18 +128,11 @@ pub struct Browser {
     inspect: Option<usize>,
     console_out: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
     console_news: std::rc::Rc<std::cell::Cell<bool>>,
-    /// The page's scrollbars (Servo draws none): its last scroll state as drawn, and the bar the
-    /// pointer is over (true: the vertical one)
-    scroll_seen: Option<[f32; 6]>,
-    /// How the page wants it drawn
-    scroll_look: servo::ScrollbarLook,
-    scroll_hover: Option<(Scroller, bool)>,
-    /// The boxes inside the page that scroll, as last drawn
-    boxes_seen: Vec<servo::ScrollBox>,
-    /// The pointer on a thumb
-    scroll_on_thumb: bool,
-    /// A thumb held: which bar, where the pointer took it, the offset then, the offset asked last
-    scroll_drag: Option<(Scroller, bool, i32, f32, f32)>,
+    /// The scrollbar lit (Servo draws them): its scroller, and whether the vertical one
+    scroll_lit: Option<(Scroller, bool)>,
+    /// A thumb held: which bar, where the pointer took it along the bar (in its box's
+    /// coordinates), the offset then, the offset asked last
+    scroll_drag: Option<(Scroller, bool, f32, f32, f32)>,
     /// An arrow held: which bar, its step in CSS pixels, when it scrolls again
     scroll_hold: Option<(Scroller, bool, f32, std::time::Instant)>,
 }
@@ -167,7 +160,7 @@ impl Browser {
 
     /// The window, opening `url`; `private`: a private window (no history kept).
     pub fn open_as(url: &str, private: bool) -> Browser {
-        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), start: None, later: Vec::new(), glide: Glide::default(), markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default(), scroll_seen: None, scroll_look: Default::default(), scroll_hover: None, boxes_seen: Vec::new(), scroll_on_thumb: false, scroll_drag: None, scroll_hold: None };
+        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), start: None, later: Vec::new(), glide: Glide::default(), markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default(), scroll_lit: None, scroll_drag: None, scroll_hold: None };
         b.bar_refresh();
         // the find bar hidden until Ctrl+F
         for id in FIND_BAR {
@@ -1357,14 +1350,12 @@ impl Program for Browser {
             if page.gpu.is_some() {
                 page.place((r.x as f32 * s).round() as i32, (r.y as f32 * s).round() as i32);
                 p.clear(r);
-                self.paint_scrollbar(p);
                 return;
             }
             if let Some(pic) = &page.picture {
                 let (w, h) = ((pic.width as f32 / s).round() as i32, (pic.height as f32 / s).round() as i32);
                 let dest = Rect::new(r.x, r.y, w.min(r.w), h.min(r.h));
                 p.image(&pic.rgba, pic.width as usize, pic.height as usize, dest);
-                self.paint_scrollbar(p);
                 return;
             }
         }
@@ -1557,16 +1548,6 @@ impl Program for Browser {
             p.wheel(x, y, across, down);
         }
         let mut news = p.tick() || tested;
-        // the scrollbar follows the page's scrolling
-        let scroll = p.root_scroll();
-        let look = p.scrollbar_look();
-        let boxes = p.scroll_boxes();
-        if scroll != self.scroll_seen || look != self.scroll_look || boxes != self.boxes_seen {
-            self.scroll_seen = scroll;
-            self.scroll_look = look;
-            self.boxes_seen = boxes;
-            news = true;
-        }
         news |= self.take_control();
         let Some(p) = &mut self.page else { return news };
         for u in p.take_downloads() {
@@ -1848,297 +1829,200 @@ fn own_page_name(url: &str) -> Option<String> {
     Some(name.strip_prefix("page-")?.strip_suffix(".html")?.to_string())
 }
 
-/// The page's scrollbars, as Chrome's on Windows 11: a thin rounded thumb at the page's right
-/// (and, for a page wider than its window, bottom) edge that widens, on a faint track with an
-/// arrow at each end, when the pointer comes over it. The thumb drags; a click on the track
-/// pages; an arrow scrolls a line, again and again while held. The boxes inside the page that
-/// scroll (`overflow: auto`, `scroll`) have theirs too, at their own edges. Servo draws no
-/// scrollbars: it tells the scroll state (`WebView::root_scroll`, `WebView::scroll_boxes`), and
-/// the scrolling goes straight to its painter (`WebView::notify_scroll_event`,
-/// `WebView::scroll_box_by`), not through the page as a wheel would.
+/// The scrollbars of the page, of the boxes in it that scroll (`overflow: auto`, `scroll`) and of
+/// its iframes' documents. Servo's layout draws them (as Chrome's on Windows 11, or as the page
+/// asks: `scrollbar-color`, `scrollbar-width`, `::-webkit-scrollbar`) in each box's own paint
+/// order and coordinates, so what is placed over a box covers its bar and a turned box has its
+/// bars turned; Servo's painter moves their thumbs as they scroll. The browser handles the
+/// pointer on them: which bar is on top under it comes from Servo (`WebView::scrollbar_at`),
+/// where on the bar from the bar's shape in its box's coordinates (`ScrollBox::bars`,
+/// `to_viewport`). The thumb drags; a click on the track pages; an arrow scrolls a line, again
+/// and again while held. A bar is lit (`WebView::light_scrollbar`: wider, with its track and
+/// arrows) while the pointer is on it, or on its thumb for a page's own `::-webkit-scrollbar`,
+/// or holds its thumb. The scrolling goes straight to Servo's painter
+/// (`WebView::scroll_box_by`), not through the page as a wheel would.
+///
+/// A scroller: its document (a WebRender pipeline id) and its id in that document's scroll tree
+/// (0: the document's viewport).
+type Scroller = ((u32, u32), u64);
+
+/// A 2D transform, x' = a x + c y + e, y' = b x + d y + f.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Scroller {
-    /// The page itself (its viewport)
-    Page,
-    /// A box inside it, or an iframe's document: its frame and its id in that frame's scroll tree
-    Box((u32, u32), u64),
+struct Affine([f32; 6]);
+
+impl Affine {
+    fn apply(&self, x: f32, y: f32) -> (f32, f32) {
+        let [a, b, c, d, e, f] = self.0;
+        (a * x + c * y + e, b * x + d * y + f)
+    }
+    /// The transform back (`None` when it flattens everything, as `scale(0)`).
+    fn inverse(&self) -> Option<Affine> {
+        let [a, b, c, d, e, f] = self.0;
+        let det = a * d - b * c;
+        if !det.is_finite() || det.abs() < 1.0e-9 {
+            return None;
+        }
+        let (ia, ib, ic, id) = (d / det, -b / det, -c / det, a / det);
+        Some(Affine([ia, ib, ic, id, -(ia * e + ic * f), -(ib * e + id * f)]))
+    }
 }
 
 struct Bar {
     at: Scroller,
     vertical: bool,
-    track: Rect,
-    thumb: Rect,
-    /// The arrows (empty when the page's own bar has none)
-    less: Rect,
-    more: Rect,
-    /// What of the track is seen in the page's window (a box may be partly scrolled away)
-    seen: Rect,
+    /// As layout drew it, in its box's coordinates (CSS pixels)
+    shape: servo::ScrollbarShape,
+    /// From the window to its box's coordinates
+    from_window: Affine,
     /// How its page or box wants it drawn
     look: servo::ScrollbarLook,
+    /// Its box's scroll state along it: offset, lowest and highest offset, scrolling area
+    offset: f32,
+    range: (f32, f32),
+    area: f32,
 }
 
-/// A scrollbar's thickness and its arrows' length, in the window's units.
-const BAR: i32 = 14;
 /// What an arrow scrolls at a time, in CSS pixels (Chrome's 40).
 const BAR_LINE: f32 = 40.0;
 
 impl Bar {
-    fn has(&self, x: i32, y: i32) -> bool {
-        in_rect(self.seen, x, y)
+    /// Along the bar, in its box's coordinates, from the window's (x, y).
+    fn along(&self, x: i32, y: i32) -> f32 {
+        let (lx, ly) = self.from_window.apply(x as f32 + 0.5, y as f32 + 0.5);
+        if self.vertical { ly } else { lx }
     }
-    /// Along the bar: y for the vertical one, x for the other.
-    fn along(&self, x: i32, y: i32) -> i32 {
-        if self.vertical { y } else { x }
+    /// Where its track starts and ends along it.
+    fn ends(&self) -> (f32, f32) {
+        let [x, y, w, h] = self.shape.track;
+        if self.vertical { (y, y + h) } else { (x, x + w) }
     }
-    fn is(&self, at: Scroller, vertical: bool) -> bool {
-        self.at == at && self.vertical == vertical
+    /// Where its thumb starts along it, its box scrolled to `offset`.
+    fn thumb_at(&self, offset: f32) -> f32 {
+        let (low, high) = self.range;
+        let fraction = if high > low { ((offset - low) / (high - low)).clamp(0.0, 1.0) } else { 0.0 };
+        self.ends().0 + self.shape.arrow + self.shape.room * fraction
     }
-}
-
-fn in_rect(r: Rect, x: i32, y: i32) -> bool {
-    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
-}
-
-/// What two rectangles share (empty when nothing).
-fn overlap(a: Rect, b: Rect) -> Rect {
-    let (x0, y0) = (a.x.max(b.x), a.y.max(b.y));
-    let (x1, y1) = ((a.x + a.w).min(b.x + b.w), (a.y + a.h).min(b.y + b.h));
-    Rect::new(x0, y0, (x1 - x0).max(0), (y1 - y0).max(0))
+    fn on_thumb(&self, x: i32, y: i32) -> bool {
+        let start = self.thumb_at(self.offset);
+        (start..start + self.shape.thumb).contains(&self.along(x, y))
+    }
+    /// On an arrow: true for the one at the start.
+    fn on_arrow(&self, x: i32, y: i32) -> Option<bool> {
+        if self.shape.arrow <= 0.0 {
+            return None;
+        }
+        let a = self.along(x, y);
+        let (start, end) = self.ends();
+        if a < start + self.shape.arrow {
+            Some(true)
+        } else if a >= end - self.shape.arrow {
+            Some(false)
+        } else {
+            None
+        }
+    }
+    /// Its box's scrollport along it: what a page up or down goes by.
+    fn page(&self) -> f32 {
+        (self.area - (self.range.1 - self.range.0)).max(0.0)
+    }
+    /// Lit while the pointer is on it: a page's own ::-webkit-scrollbar only on its thumb, as
+    /// Chrome takes its :hover.
+    fn lit_by(&self, x: i32, y: i32) -> bool {
+        self.look.thickness.is_none() || self.on_thumb(x, y)
+    }
 }
 
 impl Browser {
-    /// The scroll state along one bar: offset, scrolling area, viewport, in CSS pixels.
-    fn scroll_along(&self, at: Scroller, vertical: bool) -> (f32, f32, f32) {
-        let state = match at {
-            Scroller::Page => {
-                let s = self.scroll_seen.unwrap_or_default();
-                if vertical { (s[1], s[3], s[5]) } else { (s[0], s[2], s[4]) }
-            }
-            Scroller::Box(frame, id) => match self.boxes_seen.iter().find(|b| b.frame == frame && b.id == id) {
-                Some(b) => {
-                    let i = vertical as usize;
-                    (b.offset[i], b.area[i], b.port[2 + i])
-                }
-                None => (0.0, 0.0, 0.0),
-            },
-        };
-        self.held_at(at, vertical, state)
-    }
-
-    /// A scroll state with the thumb held drawn where the pointer puts it, not a frame behind.
-    fn held_at(&self, at: Scroller, vertical: bool, (offset, area, port): (f32, f32, f32)) -> (f32, f32, f32) {
-        match self.scroll_drag {
-            Some((a, v, _, _, asked)) if a == at && v == vertical => (asked, area, port),
-            _ => (offset, area, port),
-        }
-    }
-
-    /// The bars' thickness and their arrows' length, in the window's units: the page's own
-    /// (`::-webkit-scrollbar`'s width, no arrows, as Chrome draws it without
-    /// `::-webkit-scrollbar-button`), thin, or Chrome's.
-    fn bar_size(&self, look: &servo::ScrollbarLook) -> (i32, i32) {
-        let zoom = self.page.as_ref().map(Page::zoom).unwrap_or(1.0);
-        match look.thickness {
-            Some(css) => (((css * zoom).round() as i32).max(2), 0),
-            None if look.thin => (10, 10),
-            None => (BAR, BAR),
-        }
-    }
-
-    /// The bars needed now, the boxes' first (they are over the page's), each vertical first.
-    fn scrollbars(&self) -> Vec<Bar> {
+    /// The bar of a scroller, as Servo tells it now (asked only when the pointer is on a bar:
+    /// a page may have thousands of boxes).
+    fn bar(&self, at: Scroller, vertical: bool) -> Option<Bar> {
         let r = self.page_rect();
-        let zoom = self.page.as_ref().map(Page::zoom).unwrap_or(1.0);
-        let mut bars = Vec::new();
-        for b in &self.boxes_seen {
-            // each box as it wants its own drawn
-            if b.look.hidden {
-                continue;
-            }
-            let (thick, arrow) = self.bar_size(&b.look);
-            let px = |v: f32| (v * zoom).round() as i32;
-            let area = Rect::new(r.x + px(b.port[0]), r.y + px(b.port[1]), px(b.port[2]), px(b.port[3]));
-            // what of it is seen: inside the boxes and frames around it, and the window
-            let seen = overlap(Rect::new(r.x + px(b.seen[0]), r.y + px(b.seen[1]), px(b.seen[2]), px(b.seen[3])), r);
-            // too small for a bar, or not seen at all
-            if area.w < thick * 3 || area.h < thick * 3 || seen.w == 0 || seen.h == 0 {
-                continue;
-            }
-            // its state straight from it (a page may have thousands of boxes: no search per bar)
-            let states = [(b.offset[0], b.area[0], b.port[2]), (b.offset[1], b.area[1], b.port[3])];
-            self.bars_in(Scroller::Box(b.frame, b.id), area, seen, b.axes[1], b.axes[0], b.look, states, &mut bars);
-        }
-        if let Some(s) = self.scroll_seen.filter(|_| !self.scroll_look.hidden) {
-            let tall = s[3] > s[5] + 1.0 && s[5] > 0.0;
-            let wide = s[2] > s[4] + 1.0 && s[4] > 0.0;
-            let states = [(s[0], s[2], s[4]), (s[1], s[3], s[5])];
-            self.bars_in(Scroller::Page, r, r, tall, wide, self.scroll_look, states, &mut bars);
-        }
-        bars
+        let p = self.page.as_ref()?;
+        let zoom = p.zoom();
+        let boxes = p.scroll_boxes();
+        let b = boxes.iter().find(|b| b.frame == at.0 && b.id == at.1)?;
+        let i = vertical as usize;
+        let shape = b.bars[i]?;
+        // its box's coordinates to the page's viewport (its transform), then to the window
+        let [a, bb, c, d, e, f] = b.to_viewport;
+        let to_window = Affine([a * zoom, bb * zoom, c * zoom, d * zoom, e * zoom + r.x as f32, f * zoom + r.y as f32]);
+        Some(Bar {
+            at,
+            vertical,
+            shape,
+            from_window: to_window.inverse()?,
+            look: b.look,
+            offset: b.offset[i],
+            range: (b.range[i][0], b.range[i][1]),
+            area: b.area[i],
+        })
     }
 
-    /// The bars of one scroller whose scrollport is `r` in the window, of which `shown` is seen.
-    #[allow(clippy::too_many_arguments)]
-    fn bars_in(&self, at: Scroller, r: Rect, shown: Rect, tall: bool, wide: bool, look: servo::ScrollbarLook, states: [(f32, f32, f32); 2], bars: &mut Vec<Bar>) {
-        let (thick, arrow) = self.bar_size(&look);
-        for vertical in [true, false] {
-            if !(if vertical { tall } else { wide }) {
-                continue;
-            }
-            // with both, each leaves the corner to the other
-            let corner = if tall && wide { thick } else { 0 };
-            // a right-to-left box has its vertical bar on the left, and the corner there
-            let track = match (vertical, look.left) {
-                (true, false) => Rect::new(r.x + r.w - thick, r.y, thick, r.h - corner),
-                (true, true) => Rect::new(r.x, r.y, thick, r.h - corner),
-                (false, false) => Rect::new(r.x, r.y + r.h - thick, r.w - corner, thick),
-                (false, true) => Rect::new(r.x + corner, r.y + r.h - thick, r.w - corner, thick),
-            };
-            let length = if vertical { track.h } else { track.w };
-            let room_all = (length - 2 * arrow).max(0);
-            let (offset, area, port) = self.held_at(at, vertical, states[vertical as usize]);
-            if area <= 0.0 || port <= 0.0 {
-                continue;
-            }
-            let size = ((room_all as f32 * port / area) as i32).clamp(32.min(room_all), room_all);
-            let room = (room_all - size).max(0) as f32;
-            let at_px = arrow + (room * (offset / (area - port).max(1.0)).clamp(0.0, 1.0)).round() as i32;
-            let (thumb, less, more) = if vertical {
-                (Rect::new(track.x, track.y + at_px, thick, size), Rect::new(track.x, track.y, thick, arrow), Rect::new(track.x, track.y + track.h - arrow, thick, arrow))
-            } else {
-                (Rect::new(track.x + at_px, track.y, size, thick), Rect::new(track.x, track.y, arrow, thick), Rect::new(track.x + track.w - arrow, track.y, arrow, thick))
-            };
-            let seen = overlap(track, shown);
-            bars.push(Bar { at, vertical, track, thumb, less, more, seen, look });
-        }
+    /// The bar on top under the window's (x, y), as Servo finds it.
+    fn bar_under(&self, x: i32, y: i32) -> Option<Bar> {
+        let p = self.page.as_ref()?;
+        let (dx, dy) = self.on_page(x, y)?;
+        let (frame, id, vertical) = p.scrollbar_at(dx, dy)?;
+        self.bar((frame, id), vertical)
     }
 
-    fn paint_scrollbar(&self, p: &mut dyn Painter) {
-        let dark = self.live.theme.name != "light";
-        let window = self.page_rect();
-        let zoom = self.page.as_ref().map(Page::zoom).unwrap_or(1.0);
-        // a thumb, rounded where it is seen whole, else what is seen of it
-        let mut thumb_at = |p: &mut dyn Painter, t: Rect, radius: f32, color: u32| {
-            if overlap(t, window) == t {
-                p.round(t, radius, &mut |_, _, d| if d <= 0.0 { color } else { 0 });
-            } else {
-                p.fill(overlap(t, window), color);
-            }
-        };
-        // the page's bars first, the boxes' over them
-        for bar in self.scrollbars().iter().rev() {
-            let look = bar.look;
-            let held = matches!(self.scroll_drag, Some((a, v, ..)) if bar.is(a, v));
-            let hovered = matches!(self.scroll_hover, Some((a, v)) if bar.is(a, v));
-            if look.thickness.is_some() {
-                // the page's own bar, as Chrome draws ::-webkit-scrollbar: its track always, its
-                // thumb the whole thickness with the page's corners, the :hover / :active colour
-                // when the pointer is on it or holds it
-                if let Some(track) = look.track {
-                    p.fill(bar.seen, track);
-                }
-                let on = held || (self.scroll_on_thumb && hovered);
-                let color = look.thumb_active.filter(|_| on).or(look.thumb).unwrap_or(if dark { 0x80ffffff } else { 0x70000000 });
-                let t = bar.thumb;
-                let radius = look.radius.map(|r| r * zoom).unwrap_or(0.0).min(t.w.min(t.h) as f32 / 2.0);
-                thumb_at(p, t, radius, color);
-                continue;
-            }
-            let wide = hovered || held;
-            // scrollbar-color's track is shown always, as Chrome does; Chrome's faint one on hover
-            match look.track {
-                Some(track) => p.fill(bar.seen, track),
-                None if wide => p.fill(bar.seen, if dark { 0x30ffffff } else { 0x18000000 }),
-                None => {}
-            }
-            let color = look.thumb.unwrap_or(match (dark, wide) {
-                (false, false) => 0x70000000,
-                (false, true) => 0x98000000,
-                (true, false) => 0x80ffffff,
-                (true, true) => 0xb0ffffff,
-            });
-            let w = match (wide, look.thin) {
-                (true, false) => 8,
-                (true, true) | (false, false) => 4,
-                (false, true) => 3,
-            };
-            let t = bar.thumb;
-            let thumb = if bar.vertical { Rect::new(t.x + t.w - w - 3, t.y + 2, w, (t.h - 4).max(8)) } else { Rect::new(t.x + 2, t.y + t.h - w - 3, (t.w - 4).max(8), w) };
-            thumb_at(p, thumb, w as f32 / 2.0, color);
-            if wide && bar.less.h > 0 && bar.less.w > 0 {
-                // the arrows: small filled triangles, as Chrome's on Windows 11
-                for (r, toward_less) in [(bar.less, true), (bar.more, false)] {
-                    if overlap(r, window) != r {
-                        continue;
-                    }
-                    let (cx, cy) = (r.x * 2 + r.w, r.y * 2 + r.h); // the centre, doubled
-                    p.round(r, 0.0, &mut |x, y, _| {
-                        // along: from the tip (0) to the base (6, doubled), across: half the width there
-                        let (a, c) = if bar.vertical { (y * 2 + 1 - cy, x * 2 + 1 - cx) } else { (x * 2 + 1 - cx, y * 2 + 1 - cy) };
-                        let from_tip = if toward_less { a + 3 } else { 3 - a };
-                        if (0..=6).contains(&from_tip) && c.abs() <= from_tip + 1 { color } else { 0 }
-                    });
-                }
-            }
+    /// Lights a bar, or none, when that changes.
+    fn light(&mut self, bar: Option<(Scroller, bool)>) {
+        if bar == self.scroll_lit {
+            return;
+        }
+        self.scroll_lit = bar;
+        if let Some(p) = &self.page {
+            p.light_scrollbar(bar.map(|((frame, id), vertical)| (frame, id, vertical)));
         }
     }
 
     /// The pointer on a scrollbar: taken (true) while it is over one or drags a thumb.
     fn scrollbar_pointer(&mut self, ev: &Pointer) -> bool {
-        let bars = self.scrollbars();
-        if bars.is_empty() {
-            self.scroll_hover = None;
-            self.scroll_on_thumb = false;
-            self.scroll_drag = None;
-            self.scroll_hold = None;
-            return false;
-        }
-        let over = |x: i32, y: i32| bars.iter().find(|b| b.has(x, y));
         match *ev {
             Pointer::Move(x, y) => {
-                let was = (self.scroll_hover, self.scroll_on_thumb);
-                self.scroll_hover = over(x, y).map(|b| (b.at, b.vertical));
-                self.scroll_on_thumb = over(x, y).is_some_and(|b| in_rect(b.thumb, x, y));
                 if let Some((at, vertical, from, from_offset, asked)) = self.scroll_drag {
-                    if let Some(bar) = bars.iter().find(|b| b.is(at, vertical)) {
+                    if let Some(bar) = self.bar(at, vertical) {
                         // measured from what was asked last, not from the offset seen, which comes a
                         // frame or two later: else each move asks again for what is on its way
-                        let (_, area, port) = self.scroll_along(at, vertical);
-                        let length = if vertical { bar.track.h } else { bar.track.w };
-                        let size = if vertical { bar.thumb.h } else { bar.thumb.w };
-                        let arrow = if vertical { bar.less.h } else { bar.less.w };
-                        let room = (length - 2 * arrow - size).max(1) as f32;
-                        let want = (from_offset + (bar.along(x, y) - from) as f32 * (area - port) / room).clamp(0.0, (area - port).max(0.0));
+                        let (low, high) = bar.range;
+                        let room = bar.shape.room.max(1.0);
+                        let want = (from_offset + (bar.along(x, y) - from) * (high - low) / room).clamp(low, high.max(low));
                         self.scroll_page_by(at, vertical, want - asked);
                         self.scroll_drag = Some((at, vertical, from, from_offset, want));
                     }
                     return true;
                 }
-                self.scroll_hover.is_some() || was != (self.scroll_hover, self.scroll_on_thumb)
+                let under = self.bar_under(x, y);
+                let lit = under.as_ref().filter(|b| b.lit_by(x, y)).map(|b| (b.at, b.vertical));
+                self.light(lit);
+                under.is_some()
             }
             Pointer::Down(x, y, _) => {
-                let Some(bar) = over(x, y) else { return false };
+                let Some(bar) = self.bar_under(x, y) else { return false };
                 let (at, vertical) = (bar.at, bar.vertical);
-                let (offset, _, port) = self.scroll_along(at, vertical);
-                if in_rect(bar.less, x, y) || in_rect(bar.more, x, y) {
-                    let step = if in_rect(bar.less, x, y) { -BAR_LINE } else { BAR_LINE };
+                if let Some(start) = bar.on_arrow(x, y) {
+                    let step = if start { -BAR_LINE } else { BAR_LINE };
                     self.scroll_page_by(at, vertical, step);
                     // held, it goes on after a moment, as Windows' arrows do
                     self.scroll_hold = Some((at, vertical, step, std::time::Instant::now() + std::time::Duration::from_millis(400)));
-                } else if in_rect(bar.thumb, x, y) {
-                    self.scroll_drag = Some((at, vertical, bar.along(x, y), offset, offset));
+                } else if bar.on_thumb(x, y) {
+                    self.scroll_drag = Some((at, vertical, bar.along(x, y), bar.offset, bar.offset));
+                    self.light(Some((at, vertical)));
                 } else {
                     // a click on the track: a page up or down, as Chrome does
-                    let page = port * 0.875;
-                    let before = bar.along(x, y) < if vertical { bar.thumb.y } else { bar.thumb.x };
+                    let page = bar.page() * 0.875;
+                    let before = bar.along(x, y) < bar.thumb_at(bar.offset);
                     self.scroll_page_by(at, vertical, if before { -page } else { page });
                 }
                 true
             }
-            Pointer::Up(..) if self.scroll_drag.is_some() || self.scroll_hold.is_some() => {
+            Pointer::Up(x, y, ..) if self.scroll_drag.is_some() || self.scroll_hold.is_some() => {
                 self.scroll_drag = None;
                 self.scroll_hold = None;
+                // lit still only if the pointer is on it
+                let lit = self.bar_under(x, y).filter(|b| b.lit_by(x, y)).map(|b| (b.at, b.vertical));
+                self.light(lit);
                 true
             }
             _ => false,
@@ -2160,22 +2044,12 @@ impl Browser {
     /// Scrolls the page or a box in it by `css` pixels (positive further down or right),
     /// straight in the painter.
     fn scroll_page_by(&mut self, at: Scroller, vertical: bool, css: f32) {
-        if css.abs() < 0.5 {
+        if css.abs() < 0.01 {
             return;
         }
-        let r = self.page_rect();
         let Some(p) = &self.page else { return };
-        match at {
-            Scroller::Box(frame, id) => {
-                if vertical { p.scroll_box_by(frame, id, 0.0, css) } else { p.scroll_box_by(frame, id, css, 0.0) }
-            }
-            Scroller::Page => {
-                let device = css * p.zoom() * p.scale();
-                if let Some((x, y)) = self.on_page(r.x + r.w / 2, r.y + r.h / 2) {
-                    if vertical { p.scroll(x, y, 0.0, device) } else { p.scroll(x, y, device, 0.0) }
-                }
-            }
-        }
+        let (frame, id) = at;
+        if vertical { p.scroll_box_by(frame, id, 0.0, css) } else { p.scroll_box_by(frame, id, css, 0.0) }
     }
 }
 

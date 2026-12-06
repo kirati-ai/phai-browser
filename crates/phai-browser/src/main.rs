@@ -191,6 +191,31 @@ fn main() {
                             phai_app::Program::pointer(&mut b, phai_app::Pointer::Wheel(x as i32, y as i32, 0.0, 48.0 * n));
                         }
                     }
+                    // `--move X,Y`: the pointer moved there, no button down (a hover)
+                    "--move" => {
+                        if let Some((x, y)) = w[1].split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))) {
+                            phai_app::Program::pointer(&mut b, phai_app::Pointer::Move(x, y));
+                        }
+                    }
+                    // `--drag X1,Y1,X2,Y2`: the left button pressed at the first point, moved to the
+                    // second in ten steps (frames between them), let go there
+                    "--drag" => {
+                        let v: Vec<i32> = w[1].split(',').filter_map(|v| v.trim().parse().ok()).collect();
+                        if let [x1, y1, x2, y2] = v[..] {
+                            use phai_app::{Pointer, Program};
+                            b.pointer(Pointer::Move(x1, y1));
+                            b.pointer(Pointer::Down(x1, y1, 0x110));
+                            for i in 1..=10 {
+                                let start = Instant::now();
+                                while start.elapsed() < Duration::from_millis(40) {
+                                    b.tick();
+                                    std::thread::sleep(Duration::from_millis(5));
+                                }
+                                b.pointer(Pointer::Move(x1 + (x2 - x1) * i / 10, y1 + (y2 - y1) * i / 10));
+                            }
+                            b.pointer(Pointer::Up(x2, y2, 0x110));
+                        }
+                    }
                     "--type" => {
                         for c in w[1].chars() {
                             phai_app::key(&mut b, Key::Char(c), None);

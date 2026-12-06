@@ -988,3 +988,66 @@ phai-browser --wpt-chrome servo\tests\wpt\tests servo-deps\wpt-results\phai-css.
   own paint order. Doing it right means Servo drawing the bars in its display list (then the
   hover look and the clipping come for free, and transformed boxes get their bars turned too:
   today a rotated scroll box's bar is drawn upright on its bounding box).
+
+## 2026-12-06, night: Servo draws the scrollbars (the owner: "Do it next", on drawing the bars in Servo's display list)
+
+What the section above left "not handled yet" is done: the browser no longer draws any scrollbar.
+Servo draws them in its display list (patches/servo/0021, README row), and the browser only handles
+the pointer. (Line 924's `scrollbars` / `paint_scrollbar` in browser.rs are gone.)
+
+- **Where they are drawn** (`servo/components/layout/display_list/scrollbars.rs`, called from
+  `paint_traversal.rs`):
+  - A box's bars come in its own paint order: after the in-flow content of its stacking context
+    or container, so a positioned box painted later covers them (a fixed header).
+  - But they wait for the last positioned descendant the box scrolls, so its own
+    `position: relative` items do not cover them, as in Chrome. That is `Positioned`: one walk
+    up from each positioned child, not every scroller against every child.
+  - A stacking context's own bars come at its end; the viewport's over everything.
+  - They are drawn in the box's coordinates, so a rotated box has turned bars.
+- **Without layout**:
+  - Each thumb sits in a reference frame bound to a property key; the lit colours are colour keys.
+  - `Paint` sends only the thumbs scrolled since the display list and the lit bar, always after
+    a reset.
+  - Found while testing: WebRender keeps *appended* values in a list until the next reset.
+    Appending at every display list grew memory by about 4 MB/s on many.html.
+- **The pointer** (browser.rs, the block after `type Scroller`):
+  - `WebView::scrollbar_at` hit-tests: bars are tagged `(scroll id, 1|2)`.
+  - Once a bar has been painted, every box, image and text after it pushes its own hit-test item,
+    so what covers a bar takes the pointer there. Before this, Servo had hit-test items only for
+    scroll boxes. A wheel over a fixed header now scrolls the page, not the box under it.
+  - `Browser::bar` asks `scroll_boxes` only when a bar is under the pointer. The drag follows the
+    bar through the box's transform (`Affine`, `ScrollBox::to_viewport`).
+  - `WebView::light_scrollbar` lights one bar.
+- **Page zoom**: Chrome's 14-unit bars keep their size on screen (`ViewportDetails::page_zoom`).
+- **`color-scheme`**: dark bars as Chrome's rule says (`dark`, or `light dark` with the user's
+  preference).
+- **New test options in main.rs**: `--move X,Y` (a hover) and `--drag X1,Y1,X2,Y2`.
+- **tests/scrollbars/over.html** (new) covers:
+  - a fixed header over a box;
+  - a rotated box;
+  - dark and light-dark boxes;
+  - a box of `position: relative` items;
+  - a relative box of such items;
+  - a dashed overlay with no background over a bar.
+- **Tried (off screen, `--window`)**, all as Chrome does:
+  - **over.html**:
+    - Under the header a thumb shows only as the header's 7% see-through: (10,112,84) against
+      (18,120,92) beside it.
+    - A click on the header over a thumb: nothing lights, nothing scrolls. The overlay without a
+      background behaves the same.
+    - Wheel and track clicks page each box. The rotated box lights up turned; a click on its track
+      pages it, and its thumb drags along the slant. The viewport and items thumbs drag.
+    - The relative items stay under their box's thumb.
+  - **whatif.html**: the late red look, RTL bar on the left, nested boxes, the iframe and the
+    iframe at the bottom of a box all as in the section above.
+  - **colors.html**: the green webkit thumb is #2e7d32, and #00c853 under the pointer.
+  - **boxes.html**: track and arrow clicks (40 px). At 125% zoom the thumbs are the same pixels.
+  - **monrak.net**: #e7c3d6 on #fbf6f9, #e4007f under the pointer.
+  - **many.html** (3000 boxes, one made and one dropped every 50 ms), over three and a half
+    minutes:
+    - CPU about 1.37 cores, the same as the page with `overflow: hidden` (no bars).
+    - Memory 378 → 441 MB with bars, 368 → 448 MB without.
+    - That slow growth is Servo's relayout itself, not the bars. It is still to look into, apart
+      from the bars. (The earlier "332 → 347 flat" was a one-minute window.)
+- **All 21 patches** apply to Servo's HEAD in order and give exactly the 71 changed files in
+  `servo/` (method: each file at HEAD, `git apply` 0001..0021 in a scratch repository, compare).

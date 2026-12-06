@@ -1,0 +1,17 @@
+<!doctype html><meta charset="utf-8"><title>ทับ หมุน มืด</title>
+<style>body{margin:0;font:15px sans-serif}
+header{position:fixed;top:0;left:0;right:0;height:120px;background:rgba(0,110,80,.93);color:#fff;padding:10px;z-index:1}
+.box{width:300px;height:220px;overflow:auto;border:1px solid #888;margin:8px;display:inline-block;vertical-align:top}
+#turn{transform:rotate(15deg);margin:40px 50px}
+#dark{color-scheme:dark;background:#222;color:#eee}
+#lightdark{color-scheme:light dark}
+.rel p{position:relative;background:#ffe9a8;margin:4px 0}
+#relbox{position:relative}
+#glass{position:absolute;left:905px;top:380px;width:60px;height:100px;border:1px dashed #c00}
+</style>
+<header>หัวที่ fixed ทับกล่องด้านล่าง: แถบของกล่องแรกต้องอยู่ใต้หัวนี้ และคลิกบนหัวต้องไม่โดนแถบ</header>
+<div style="height:60px"></div>
+<div class="box" id="under"></div><div class="box" id="turn"></div><div class="box" id="dark"></div><div class="box" id="lightdark"></div><div class="box rel" id="items"></div><div class="box rel" id="relbox"></div>
+<div id="glass" title="ไม่มีพื้นหลัง ทับแถบของ relbox: คลิกตรงนี้ต้องไม่โดนแถบ"></div>
+<div style="height:2000px"></div>
+<script>for(const id of ['under','turn','dark','lightdark','items','relbox']){let h='';for(let i=1;i<=40;i++)h+='<p>'+id+' '+i+'</p>';document.getElementById(id).innerHTML=h}</script>
