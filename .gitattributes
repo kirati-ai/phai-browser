@@ -1,1 +1,3 @@
 *.patch -text
+# phai-css-style is Stylo kept byte for byte as Stylo has it (LF), so its patches apply both ways
+crates/phai-css-style/** -text
