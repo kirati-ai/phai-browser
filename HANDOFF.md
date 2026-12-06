@@ -838,3 +838,16 @@ phai-browser --wpt-chrome servo\tests\wpt\tests servo-deps\wpt-results\phai-css.
   2643ce8: Phai Web Runtime, the engine for Studio's programs); its uncommitted
   `crates/phai-browser/examples/make_installer.rs` is that session's, left as it is.
 - Not pushed.
+
+## 2026-12-06: floats in vertical writing (the owner: "ทำต่อเลย float แนวตั้ง")
+
+- css-writing-modes then had only 49 tests Chrome passes and we fail; of the float tests failing,
+  the ones that had passed by accident (Stylo kept their boxes horizontal) were orthogonal blocks
+  beside floats, and 16 `sizing-orthog-prct-*` (percentage sizes of orthogonal boxes).
+- patches/servo/0015: an orthogonal block among floats is placed at the first place it fits
+  (`PlacementAmongFloats`, once, as its size does not depend on the space beside them), margins
+  solved there; percentages of its inline size resolve against the initial containing block's
+  size when the containing block's is indefinite (css-writing-modes 7.3).
+- css-writing-modes 72.9 % to **74.5 %** (22 better; one `select` form test worse, not layout);
+  the other eight suites unchanged. Real sites (Pantip, Phai ERP, Thai Wikipedia, asahi.com) right.
+- Not pushed.

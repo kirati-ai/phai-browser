@@ -1,0 +1,193 @@
+diff --git a/components/layout/flow/mod.rs b/components/layout/flow/mod.rs
+index 937956f04..c4be82e31 100644
+--- a/components/layout/flow/mod.rs
++++ b/components/layout/flow/mod.rs
+@@ -17,7 +17,7 @@ use servo_arc::Arc as ServoArc;
+ use style::Zero;
+ use style::computed_values::clear::T as StyleClear;
+ use style::context::{QuirksMode, SharedStyleContext};
+-use style::logical_geometry::LogicalAxis;
++use style::logical_geometry::{LogicalAxis, WritingMode};
+ use style::properties::ComputedValues;
+ use style::servo::selector_parser::PseudoElement;
+ use style::values::computed::{AlignmentBaseline, BaselineShift};
+@@ -1499,33 +1499,101 @@ impl IndependentFormattingContext {
+         );
+         let justify_self =
+             resolve_justify_self(self.style(), containing_block.style, has_inline_parent);
+-        let ResolvedMargins {
+-            margin,
+-            effective_margin_inline_start,
+-        } = solve_margins(containing_block, &pbm, content_size.inline, justify_self);
+-
+         let containing_block_writing_mode = containing_block.style.writing_mode;
+-        let mut clearance = Au::zero();
+-        if let Some(sequential_layout_state) = sequential_layout_state {
+-            let collapsed_margin_block_start = CollapsedMargin::new(margin.block_start);
+-            let needed = sequential_layout_state.calculate_clearance(
+-                Clear::from_style_and_container_writing_mode(
+-                    self.style(),
+-                    containing_block_writing_mode,
+-                ),
+-                &collapsed_margin_block_start,
++
++        // Without floats around, placed as other blocks are. Among floats (a sequential layout),
++        // its border box must not overlap them: its size does not depend on the space beside
++        // them, so it is placed once at the first place it fits, as an independent formatting
++        // context of a known size is (<https://drafts.csswg.org/css2/#floats>).
++        let Some(sequential_layout_state) = sequential_layout_state else {
++            let ResolvedMargins {
++                margin,
++                effective_margin_inline_start,
++            } = solve_margins(containing_block, &pbm, content_size.inline, justify_self);
++            return self.orthogonal_fragment(
++                layout,
++                content_size,
++                &pbm,
++                margin,
++                effective_margin_inline_start,
++                Au::zero(),
++                depends_on_block_constraints,
++                containing_block_writing_mode,
+             );
+-            if needed.is_some() {
+-                sequential_layout_state.commit_margin();
+-            }
+-            sequential_layout_state.adjoin_assign(&collapsed_margin_block_start);
+-            sequential_layout_state.commit_margin();
+-            clearance = needed.unwrap_or_else(Au::zero);
+-            sequential_layout_state.advance_block_position(
+-                pbm.padding_border_sums.block + content_size.block + clearance,
++        };
++        let (margin_block_start, margin_block_end) =
++            solve_block_margins_for_in_flow_block_level(&pbm);
++        let collapsed_margin_block_start = CollapsedMargin::new(margin_block_start);
++        let clear_position = sequential_layout_state.calculate_clear_position(
++            Clear::from_style_and_container_writing_mode(self.style(), containing_block_writing_mode),
++            &collapsed_margin_block_start,
++        );
++        let ceiling = clear_position.unwrap_or_else(|| {
++            sequential_layout_state.position_without_clearance(&collapsed_margin_block_start)
++        });
++        let placement_rect = PlacementAmongFloats::new(
++            &sequential_layout_state.floats,
++            ceiling,
++            content_size + pbm.padding_border_sums,
++            &pbm,
++        )
++        .place();
++        let has_clearance = clear_position.is_some() || placement_rect.start_corner.block > ceiling;
++        let clearance = has_clearance.then(|| {
++            placement_rect.start_corner.block -
++                sequential_layout_state
++                    .position_with_zero_clearance(&collapsed_margin_block_start)
++        });
++        let ((margin_inline_start, margin_inline_end), effective_margin_inline_start) =
++            solve_inline_margins_avoiding_floats(
++                sequential_layout_state,
++                containing_block,
++                &pbm,
++                content_size.inline + pbm.padding_border_sums.inline,
++                placement_rect,
++                justify_self,
+             );
+-            sequential_layout_state.adjoin_assign(&CollapsedMargin::new(margin.block_end));
++        let margin = LogicalSides {
++            inline_start: margin_inline_start,
++            inline_end: margin_inline_end,
++            block_start: margin_block_start,
++            block_end: margin_block_end,
++        };
++        if clearance.is_some() {
++            sequential_layout_state.commit_margin();
+         }
++        sequential_layout_state.adjoin_assign(&collapsed_margin_block_start);
++        sequential_layout_state.commit_margin();
++        let clearance = clearance.unwrap_or_else(Au::zero);
++        sequential_layout_state.advance_block_position(
++            pbm.padding_border_sums.block + content_size.block + clearance,
++        );
++        sequential_layout_state.adjoin_assign(&CollapsedMargin::new(margin.block_end));
++        self.orthogonal_fragment(
++            layout,
++            content_size,
++            &pbm,
++            margin,
++            effective_margin_inline_start,
++            clearance,
++            depends_on_block_constraints,
++            containing_block_writing_mode,
++        )
++    }
++
++    /// The fragment of an in-flow block-level box in an orthogonal flow, once placed.
++    #[expect(clippy::too_many_arguments)]
++    fn orthogonal_fragment(
++        &self,
++        layout: IndependentFormattingContextLayoutResult,
++        content_size: LogicalVec2<Au>,
++        pbm: &PaddingBorderMargin,
++        margin: LogicalSides<Au>,
++        effective_margin_inline_start: Au,
++        clearance: Au,
++        depends_on_block_constraints: bool,
++        containing_block_writing_mode: WritingMode,
++    ) -> WithLogicalRect<BoxFragment> {
+ 
+         let content_rect = LogicalRect {
+             start_corner: LogicalVec2 {
+@@ -1547,7 +1615,7 @@ impl IndependentFormattingContext {
+             self.base.style.clone(),
+             layout.fragments,
+             content_size.to_physical_size(containing_block_writing_mode),
+-            PhysicalBoxSides::from_pbm(&pbm, margin, containing_block_writing_mode),
++            PhysicalBoxSides::from_pbm(pbm, margin, containing_block_writing_mode),
+             layout.specific_layout_info,
+         )
+         .with_block_level_layout_info(CollapsedBlockMargins::from_margin(&margin), None);
+diff --git a/components/layout/formatting_contexts.rs b/components/layout/formatting_contexts.rs
+index 256f8c905..0f17c797e 100644
+--- a/components/layout/formatting_contexts.rs
++++ b/components/layout/formatting_contexts.rs
+@@ -17,6 +17,7 @@ use style::selector_parser::PseudoElement;
+ 
+ use crate::containing_block::{
+     ConstraintSpace, ContainingBlock, ContainingBlockSize, IndefiniteContainingBlock,
++    IndefiniteContainingBlockSize,
+ };
+ use crate::context::LayoutContext;
+ use crate::dom::{LayoutBox, NodeExt, WeakLayoutBox};
+@@ -160,13 +161,32 @@ impl IndependentFormattingContext {
+             }
+         });
+         let stretch_size = (available_inline_size - pbm_sums.block).max(Au::zero());
++        // When the containing block's size in this axis is indefinite, percentages of the
++        // box's inline size resolve against the initial containing block's size there too.
++        let resolved_with_viewport;
++        let inline_sizes = if containing_block.block_size().is_some() {
++            &content_box_sizes.block
++        } else {
++            resolved_with_viewport = self
++                .layout_style()
++                .content_box_sizes_and_padding_border_margin(&IndefiniteContainingBlock {
++                    size: IndefiniteContainingBlockSize::new(
++                        Some(containing_block.inline_size()),
++                        Some(available_inline_size),
++                    ),
++                    style: containing_block.style,
++                })
++                .content_box_sizes
++                .block;
++            &resolved_with_viewport
++        };
+         let get_content_size = || {
+             let constraint_space =
+                 ConstraintSpace::new(SizeConstraint::default(), style, preferred_aspect_ratio);
+             self.inline_content_sizes(layout_context, &constraint_space)
+                 .sizes
+         };
+-        let inline_size = content_box_sizes.block.resolve(
++        let inline_size = inline_sizes.resolve(
+             LogicalAxis::Inline,
+             Size::FitContent,
+             Au::zero,

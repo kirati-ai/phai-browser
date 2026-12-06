@@ -120,6 +120,7 @@ Each fix is re-measured on its modules (the same runner, the same rules) against
 
 | date | fix | module | before | after |
 |---|---|---|---|---|
+| 2026-12-06 | Orthogonal blocks beside floats; their percentages against the initial containing block (patches/servo/0015) | css-writing-modes | 72.9 % | 74.5 % |
 | 2026-12-06 | Absolutely positioned boxes in orthogonal flows; abspos and floats take neutral bidi levels in a line (patches/servo/0014) | css-writing-modes | 65.2 % | 72.9 % |
 | | | css-grid | 53.3 % (80.2 % without grid-lanes) | 54.6 % (82.6 %) |
 | | | css-align | 83.1 % | 85.2 % |
