@@ -1,0 +1,158 @@
+# Phai Browser: how it is kept safe (the plan, from now)
+
+The owner (2026-12-07), on "safe as Chrome, in the future": "ไม่ใช่อนาคต เราต้องวางแผนตั้งแต่ตอนนี้นะ".
+So safety is planned now and built step by step beside everything else. Each step below is
+small enough to finish, has a test that shows it, and is written into this file when done.
+Chrome is the model: the same walls, in the same places.
+
+## The walls Chrome has, and where Phai Browser stands (2026-12-07)
+
+| Wall | What it stops | Chrome | Phai Browser today |
+|---|---|---|---|
+| A process per site | one site's crash or hang takes down only its tabs | yes | **no**: everything in one process |
+| Sandbox around each site's process | a page that breaks the JavaScript engine still cannot read files, start programs or watch other windows | yes (Windows, Linux, macOS) | **no** |
+| Site isolation (Spectre) | one site reading another's memory through the CPU's speculation | every site, iframes too | **no** (one process) |
+| Cross-origin isolation (COOP, COEP, CORP) | timers precise enough for Spectre given only to pages that asked to be isolated; `SharedArrayBuffer` only there | yes | **no**: Servo has none of it, so `SharedArrayBuffer` and `Atomics` are not defined at all (Test262: 850 runs) |
+| Opaque Response Blocking (ORB) | a page pulling another site's JSON or HTML into its own process as an "image" or "script" | yes | not yet checked |
+| The browser process trusts nothing a site's process says | a broken site process asking for another site's cookies or files | yes | not yet (one process) |
+| A separate GPU process | a graphics driver crash, or a page attacking it | yes | no |
+| Signed updates | a fake update | yes | phai-update: to be checked |
+| Memory safety | most of Chrome's real attacks (use after free) | C++, with hardening | **Rust** for Servo's own parts and Phai's: a large head start. SpiderMonkey (the JavaScript engine) and some media libraries are C++ and stay the main surface |
+
+## What Servo already gives (read in `servo/`, 2026-12-07)
+
+- **Multiprocess mode** (`Opts::multiprocess`, Cargo feature `multiprocess`, on by default in
+  the `servo` crate). The constellation gives each site's pages an event loop of its own, keyed
+  by the registered domain (`get_event_loop_for_new_pipeline` in
+  `components/constellation/constellation.rs`), and in multiprocess mode each event loop is a
+  process (`spawn_multiprocess` in `components/constellation/sandboxing.rs`). So the shape of
+  site isolation, iframes included, is there.
+- **Sandbox**: only on macOS and Linux, through the `gaol` crate (`content_process_sandbox_profile`).
+  **On Windows the content process is started with no sandbox at all.**
+- Phai Browser does not use any of it yet: `page.rs` starts Servo with default `Opts`, and
+  `main.rs` has no entry for a content process (`servo::run_content_process`), which a child
+  process started from the same exe needs.
+
+## The steps (ส1 to ส7)
+
+The order matters: `SharedArrayBuffer` must not come before site isolation (that is how Chrome
+and Firefox do it after Spectre), and the sandbox needs the processes first.
+
+### ส1. A process per site (Windows and Phai Desktop)
+- `main.rs`: the content-process entry (the child runs `servo::run_content_process(token)` and
+  nothing of the window). `page.rs`: `opts.multiprocess = true`.
+- **What if** (each written and tested in the same change):
+  - a site's process crashes: its tabs show a Thai "หน้านี้หยุดทำงาน" page with โหลดใหม่, the
+    window and other tabs go on (Chrome's "Aw, Snap!");
+  - it hangs: after a time, ask "รอต่อ / ปิดหน้านี้" and kill only that process;
+  - hundreds of tabs: a limit on processes by memory (Chrome shares a process between tabs of
+    the same site beyond a limit, never between sites);
+  - the process cannot start (low memory, antivirus): fall back to one process and say so, not crash;
+  - a process left behind when the window closes: every child killed with the window (a Windows
+    job object; on Linux `PR_SET_PDEATHSIG`);
+  - Test262, WPT and the Thai sites list (`docs/sites.md`) give the same results as in one process.
+- **Done when**: Task Manager shows one process per site; killing one by hand leaves the others
+  working; the measured memory per extra site is written here.
+
+### ส2. The sandbox on Linux and Phai OS (see "On Linux and Phai OS" below)
+- Not written again: phai-os already walls a program in with Landlock and namespaces
+  (`phai-os/crates/phai-win`: `landlock.rs`, `wall.rs`, `ns.rs`, tested on the VM for สะพานไผ่).
+  That code is lifted into `phai-box`, one crate of Phai OS's for every Phai program that runs what it does
+  not trust (สะพานไผ่'s boxes, the browser's site processes, Studio's `browser` control), and
+  grows there: seccomp-bpf, a network namespace, a PID namespace, cgroup limits.
+- **Done when**: on Phai Desktop (and on any Linux with these kernel features), a site's process
+  cannot open `/etc/passwd` or the person's files, cannot connect anywhere, cannot start a program,
+  cannot see other processes; Test262 and WPT unchanged; tested on the Alpine VM.
+
+### ส3. The sandbox on Windows
+- From Microsoft's documentation: a restricted token at low integrity (or an AppContainer), a
+  job object (no new processes, no desktop handles), its own desktop, no access to the user's
+  files. Never Chromium's code (BSD, but Phai writes its own from the specifications).
+- **Done when**: as ส2, on Windows.
+
+### ส4. Cross-origin isolation, then `SharedArrayBuffer`
+- In Servo: read `Cross-Origin-Opener-Policy`, `Cross-Origin-Embedder-Policy` and
+  `Cross-Origin-Resource-Policy` (HTML and Fetch specifications), give a page
+  `crossOriginIsolated`, and only then turn on SpiderMonkey's shared memory for its realm;
+  `SharedArrayBuffer` across `postMessage` to workers.
+- Only after ส1 (a page isolated in its own process).
+- **Done when**: Test262's `Atomics` and `SharedArrayBuffer` (and `$262.agent` in the runner) pass
+  on the runner's isolated pages (the runner's local server already sends COOP and COEP);
+  WPT `html/cross-origin-*` and `fetch/cross-origin-resource-policy` measured here.
+
+### ส5. Site isolation made strict
+- A process that has shown site A never shows site B (a "locked" process).
+- Opaque Response Blocking in Servo's network part (Fetch specification).
+- The browser process checks every request from a site's process: cookies, storage, files,
+  `postMessage` targets only for the site it is locked to.
+- **Done when**: WPT's ORB tests, and a test where a content process asks for another site's
+  cookie and is refused.
+
+### ส6. What a page may reach outside itself
+- Files only through the browser's own dialogs (uploads, downloads); the clipboard only on a
+  person's gesture; camera, microphone, location and notifications asked in Thai, remembered per
+  site, shown in the address box, and taken back in settings (Chrome's site settings).
+- A separate GPU process when Phai Desktop's display allows it.
+
+### ส7. Updates and the rest
+- Updates signed and checked before running (phai-update); HTTPS first (a warning before an
+  `http:` page with a form); safe-browsing lists kept on the machine (no service that sees what the
+  person visits), as the owner's offline rule asks.
+- The fuzzing of Phai's own parts (the CSS changes, the counters, the runner's server), run before
+  each release.
+
+## On Linux and Phai OS
+
+Phai Browser's home is Phai Desktop (Alpine, musl, Wayland, x86_64 and aarch64, old machines
+too), and the same engine runs Studio's `browser` control and web apps there (phai-studio
+docs/requests.md, from phai-browser). So the walls are planned for Linux from the start, not
+carried over from Windows afterwards.
+
+**What already exists in phai-os, to grow from (not to write again):**
+
+| Part | Where | What it does |
+|---|---|---|
+| Landlock | `phai-win/src/landlock.rs`, `wall.rs` | a list of folders a program may read or write, handed to the kernel; made before `fork`, only two system calls in the child |
+| User and mount namespaces | `phai-win/src/ns.rs` | a `/tmp` of the box's own, no root needed |
+| Signed updates | `phai-update` (ed25519 over every byte, `phai-crypto`) | ส7's updates: to use, not to write |
+| Fuzzing | `phai-fuzz` | ส7's fuzzing of Phai's own parts |
+
+**The shared crate: `phai-box`, in phai-os** (the owner chose the name, 2026-12-07: "ใช้ชื่อ phai-box ได้เลย"): what
+phai-win does today, lifted (no rewriting) and grown, for every program that runs what it does
+not trust. Each program gives its own list; the crate says the same things the same way:
+
+| Wall | Kernel feature (from its own documentation) | A site's process gets |
+|---|---|---|
+| Files | Landlock (`landlock.rst`) | nothing of the person's; read only its own libraries; fonts come from the browser process (Servo's system font service already lives there) |
+| System calls | seccomp-bpf (`seccomp_filter.rst`) | only what a content process needs; `execve`, `ptrace`, `mount`, raw sockets refused |
+| Network | network namespace (`network_namespaces(7)`) | none: fetching is the browser process's (Servo's network part already lives there) |
+| Processes | PID namespace (`pid_namespaces(7)`) | sees only itself |
+| Memory and CPU | cgroup v2 (`cgroup-v2.rst`) | a limit per site: a page that eats memory is stopped alone, and its tab says so (ส1's "หน้านี้หยุดทำงาน") |
+| Screen and input | none at all | only the browser process speaks Wayland (phai-display) and opens `/dev/dri`; a site's process draws nothing itself |
+| Privileges | `PR_SET_NO_NEW_PRIVS` | can never gain any |
+
+**What Phai OS's kernel and boot must give** (phai-os's part, checked on the VM before ส2 starts,
+and written into phai-os's kernel settings so every install has them): Landlock in the list of
+security modules (`/sys/kernel/security/lsm`), user namespaces for ordinary users, seccomp filters,
+cgroup v2. On a Linux without one of these (not Phai OS), the browser says which wall is missing in
+its settings page, and never pretends.
+
+**What if, on Linux:**
+- an old machine with 2 GB: a process per site costs memory; the limit on processes follows the
+  memory there is (measured on the VM with 2 GB, written here), never sharing a process between
+  two sites;
+- aarch64: the same system call numbers where the kernel's generic table has them (phai-win
+  already relies on this), checked on aarch64 under QEMU;
+- a kernel too old for Landlock (before 5.13) or with it switched off: the other walls still hold,
+  and the settings page shows what is missing;
+- the browser process dies: every site process dies with it (`PR_SET_PDEATHSIG`), none left behind;
+- Servo's own `gaol` sandbox (Linux, macOS): read as a reference, not used, so one crate does it for
+  all of Phai.
+
+**Before any of this on Phai Desktop:** Servo built for Alpine (musl) and its multiprocess mode
+working there (its IPC over Unix sockets and shared memory): the same step as Studio's request ว7.
+
+## How each step is measured
+
+Every step writes its numbers here: processes and memory per site, Test262 and WPT before and
+after, and the test that shows the wall holds. "Safe" is never claimed without that test.

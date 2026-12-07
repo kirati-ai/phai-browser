@@ -1189,3 +1189,53 @@ the pointer. (Line 924's `scrollbars` / `paint_scrollbar` in browser.rs are gone
   every 100 ms, as the screen does. Drawing lays the window out, and without that the page
   stayed tall after a capture in `--window` tests.
   - tests/scrollbars/colors.html still gives #00c853 under the pointer.
+
+## 2026-12-07: Test262 again, modules fixed, the safety plan
+
+- **Test262, the whole suite**: 99,699 / 103,400 (96.4 %), exactly as on 2026-12-05 (Phai Browser at
+  ec82e1f). Results now kept: `servo-deps/test262-results/` (not in git), one JSON line per run.
+  docs/conformance.md "2026-12-07" has the table by folder and the list of what still fails and
+  whose.
+  - The full run took 97 minutes, not 15: reading the suite's 53,828 files took 39 minutes while
+    another session was building and Defender scanned every `.js`. It is not stuck when the log
+    is empty for a long time at the start.
+- **The runner (conformance.rs) serves through a local HTTP server** on 127.0.0.1 (a port the
+  system gives): `/suite/...` and `/batch/...`, nothing else.
+  - It refuses `..` and other drives, sets aside `?query` and `#part`, and decodes `%xx`.
+  - Modules are served as JavaScript and `.json` as JSON. Each connection has its own thread and
+    one answer.
+  - It sends COOP and COEP, ready for ส4.
+  - Every run's frame has its test's folder as `<base>`.
+  - Tests: `conformance::tests` (2).
+- **Servo, patches/servo/0022**:
+  - Top-level await: modules no longer fire a false error (SpiderMonkey's synchronous mode read a
+    pending promise as undefined).
+  - `import.source(...)` of a JavaScript module rejects with the engine's own SyntaxError instead
+    of hanging.
+  - module-code 216 → 574 / 602, dynamic-import 1,164 → 1,781 / 1,900, import 18 → 36 / 135,
+    none worse.
+- **phai-app gained `Key::PageUp` and `Key::PageDown`** (phai-os's session, for phai-files).
+  - The browser's key `match` did not build.
+  - Both now go to the page as Servo's keys, and `--key pageup|pagedown` exists for tests.
+- **`page::tests::what_is_typed_becomes_an_address` failed**:
+  - It expected DuckDuckGo, but since the owner set no search engine at first, typed words go
+    nowhere.
+  - It also read the real profile's settings.
+  - Now `page::address_with(typed, engine)` takes the engine. The test covers none, each of the
+    three engines, and an unknown one.
+  - `cargo test --release -p phai-browser`: 14 passed.
+- **Safety: docs/security.md** (the owner: "ไม่ใช่อนาคต เราต้องวางแผนตั้งแต่ตอนนี้นะ", and
+  "เราต้องวางแผนที่จะใช้ใน linux ด้วย เช่น phai-os").
+  - Chrome's walls against where Phai Browser stands. Steps ส1 (a process per site) to ส7.
+  - The Linux and Phai OS part: **`phai-box`**, the name chosen by the owner, a crate of phai-os.
+    It lifts phai-win's Landlock and namespaces and adds seccomp, network and PID namespaces and
+    cgroup v2. It is for สะพานไผ่, the browser's site processes and Studio's `browser` control.
+  - CLAUDE.md points at it.
+- **Next**:
+  - The full Test262 run with the fixes (running when this was written: results into
+    `servo-deps/test262-results/2026-12-07-fixed.jsonl`). The rest of the list in
+    docs/conformance.md, one by one.
+  - Then ส1. Servo's `multiprocess` feature is already on by default. phai-browser's `main.rs`
+    needs `--content-process TOKEN` → `servo::run_content_process(token)` before anything else,
+    and `page.rs` `opts.multiprocess = true`. On Windows Servo's child process has no sandbox
+    (`components/constellation/sandboxing.rs`).

@@ -30,6 +30,9 @@ answer in Thai), the standing rules, the garden.
   from this folder: never run Cargo inside `servo/` (its own `.cargo/config.toml` rebuilds all of Servo).
 - **How it looks and behaves: `docs/design.md`** (small letters, compact, Chrome as the model). Read it
   before changing the window.
+- **How it is kept safe: `docs/security.md`** (the owner, 2026-12-07: "ไม่ใช่อนาคต เราต้องวางแผนตั้งแต่ตอนนี้นะ"):
+  a process per site, the sandbox, site isolation, cross-origin isolation, steps ส1-ส7 in that
+  order. A change that touches what a page can reach is checked against it.
 - Commit locally; push only when the owner says. HANDOFF.md, last section: where things stand.
 
 ## Think ahead: "what if..." (every Phai repository, same as D:\Project.Rust\CLAUDE.md)

@@ -119,13 +119,15 @@ function runOne(i) {
     return s;
   }
   try {
+    // the test's own folder is the frame's base: a module's imports and a script's import()
+    // are found from where the test is, as the suite expects
+    var b = d.createElement('base'); b.href = r.dir; (d.head || d.documentElement).appendChild(b);
     w.__prelude = PRELUDE;
     if (!r.raw) {
       add(PRELUDE);
       for (var k = 0; k < r.inc.length; k++) add(H[r.inc[k]]);
     }
     if (r.module) {
-      var b = d.createElement('base'); b.href = r.dir; d.head.appendChild(b);
       var s = add(r.src + '\n;globalThis.__moduleDone = 1;', 'module');
       s.onerror = function () { if (err === null) err = new w.Error('module fetch or link failed'); };
       var started = Date.now();
@@ -171,6 +173,112 @@ fn js_string(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
 }
 
+/// `%xx` in a path made bytes again (a name with spaces or Thai letters).
+fn percent_decoded(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        match (b[i], b.get(i + 1).copied().and_then(hex), b.get(i + 2).copied().and_then(hex)) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (c, _, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The file an address asks for: `/suite/...` in the suite, `/batch/...` in the batch folder;
+/// its `?query` and `#part` set aside, `%xx` decoded; none for a path that climbs (`..`) or is
+/// not one of the two.
+fn served_file(path: &str, suite: &Path, work: &Path) -> Option<PathBuf> {
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let path = percent_decoded(path);
+    let (root, rest) = if let Some(r) = path.strip_prefix("/suite/") {
+        (suite, r)
+    } else if let Some(r) = path.strip_prefix("/batch/") {
+        (work, r)
+    } else {
+        return None;
+    };
+    let mut file = root.to_path_buf();
+    for part in rest.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => return None,
+            p if p.contains(':') => return None,
+            p => file.push(p),
+        }
+    }
+    Some(file)
+}
+
+/// What a file is served as, by its name.
+fn content_type(file: &Path) -> &'static str {
+    match file.extension().and_then(|e| e.to_str()).unwrap_or("") {
+        "html" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+/// A small HTTP server on 127.0.0.1 (a port the system gives) for the suite and the batch pages:
+/// module tests import other files, which a browser fetches only from an origin (never from
+/// `file:`), and an origin can say COOP and COEP (cross-origin isolation, for `SharedArrayBuffer`
+/// once Servo offers it). Each connection its own thread, one answer, then closed: nothing kept.
+/// Its address, `http://127.0.0.1:PORT`.
+fn serve(suite: PathBuf, work: PathBuf) -> Result<String, String> {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| format!("a local server: {e}"))?;
+    let origin = format!("http://{}", listener.local_addr().map_err(|e| e.to_string())?);
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let (suite, work) = (suite.clone(), work.clone());
+            std::thread::spawn(move || {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+                let mut reader = BufReader::new(&stream);
+                let mut first = String::new();
+                if reader.read_line(&mut first).is_err() {
+                    return;
+                }
+                // the headers read to their end (the request has no body that matters)
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                    line.clear();
+                }
+                let mut parts = first.split_whitespace();
+                let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+                let file = served_file(path, &suite, &work).filter(|f| f.is_file());
+                let body = file.as_ref().and_then(|f| std::fs::read(f).ok());
+                let mut out = &stream;
+                let head = |status: &str, kind: &str, len: usize| {
+                    format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {len}\r\nCache-Control: no-store\r\n\
+                         Cross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Embedder-Policy: require-corp\r\n\
+                         Cross-Origin-Resource-Policy: same-origin\r\nConnection: close\r\n\r\n"
+                    )
+                };
+                let _ = match (file, body) {
+                    (Some(f), Some(b)) => {
+                        let sent = out.write_all(head("200 OK", content_type(&f), b.len()).as_bytes());
+                        if method == "HEAD" { sent } else { sent.and_then(|_| out.write_all(&b)) }
+                    }
+                    _ => out.write_all(head("404 Not Found", "text/plain", 0).as_bytes()),
+                };
+                let _ = out.flush();
+            });
+        }
+    });
+    Ok(origin)
+}
+
 /// Every test file under `dir` (not the `_FIXTURE` files tests import).
 fn tests_in(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
@@ -203,7 +311,8 @@ fn runs_for(suite: &Path, file: &Path) -> Vec<Run> {
         includes.extend(m.includes.iter().cloned());
     }
     let rel = file.strip_prefix(suite).unwrap_or(file).to_string_lossy().replace('\\', "/");
-    let dir_url = url::Url::from_directory_path(file.parent().unwrap_or(suite)).map(|u| u.to_string()).unwrap_or_default();
+    // its folder on the local server's origin (a module's imports are found from there)
+    let dir_url = format!("/suite/{}/", rel.rsplit_once('/').map_or("", |(d, _)| d));
     let modes: &[bool] = if module || raw || has("noStrict") {
         &[false]
     } else if has("onlyStrict") {
@@ -324,6 +433,8 @@ pub fn test262_part(suite: &Path, out: &Path, filter: &str, start: usize) -> Res
     eprintln!("test262: runs {start} to {}", runs.len());
     let work = std::env::temp_dir().join("phai-test262");
     let _ = std::fs::create_dir_all(&work);
+    // the pages and the suite through a local server (modules import from an origin, not `file:`)
+    let origin = serve(suite.to_path_buf(), work.clone())?;
     let mut page: Option<crate::page::Page> = None;
     let mut lines = std::fs::OpenOptions::new().append(true).create(true).open(out).map_err(|e| format!("{}: {e}", out.display()))?;
     let mut results: Vec<(bool, String)> = Vec::with_capacity(runs.len());
@@ -335,7 +446,7 @@ pub fn test262_part(suite: &Path, out: &Path, filter: &str, start: usize) -> Res
         // each batch its own file (a new address, so it is loaded and not kept)
         let file = work.join(format!("batch-{at}.html"));
         std::fs::write(&file, batch_page(suite, &runs[at..end])).map_err(|e| e.to_string())?;
-        let page_url = url::Url::from_file_path(&file).map_err(|_| "a temporary page")?;
+        let page_url = url::Url::parse(&format!("{origin}/batch/batch-{at}.html")).map_err(|e| e.to_string())?;
         match &page {
             Some(p) => p.load(page_url.clone()),
             None => page = Some(crate::page::Page::open_as(page_url.clone(), 800, 600, true)?),
@@ -429,4 +540,33 @@ pub fn test262_part(suite: &Path, out: &Path, filter: &str, start: usize) -> Res
         eprintln!("test262: {}/{} runs, {} passed ({:.1} %), {:.0} s", results.len(), runs.len(), passed, 100.0 * passed as f64 / results.len().max(1) as f64, started.elapsed().as_secs_f64());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_server_gives_only_the_suite_and_the_batches() {
+        let (suite, work) = (Path::new("S"), Path::new("W"));
+        assert_eq!(served_file("/suite/test/a/b.js", suite, work), Some(Path::new("S").join("test").join("a").join("b.js")));
+        assert_eq!(served_file("/batch/batch-0.html", suite, work), Some(Path::new("W").join("batch-0.html")));
+        // a query, a part, %xx
+        assert_eq!(served_file("/suite/x_FIXTURE.js?a=1#b", suite, work), Some(Path::new("S").join("x_FIXTURE.js")));
+        assert_eq!(served_file("/suite/a%20b/%E0%B9%84.js", suite, work), Some(Path::new("S").join("a b").join("ไ.js")));
+        // climbing out, another drive, elsewhere, a broken %
+        assert_eq!(served_file("/suite/../secret.txt", suite, work), None);
+        assert_eq!(served_file("/suite/a/%2e%2e/%2e%2e/x", suite, work), None);
+        assert_eq!(served_file("/suite/C:/Windows/win.ini", suite, work), None);
+        assert_eq!(served_file("/etc/passwd", suite, work), None);
+        assert_eq!(served_file("/suite/a%zz.js", suite, work), Some(Path::new("S").join("a%zz.js")));
+    }
+
+    #[test]
+    fn a_module_is_served_as_javascript_and_json_as_json() {
+        assert!(content_type(Path::new("a.js")).starts_with("text/javascript"));
+        assert!(content_type(Path::new("a.mjs")).starts_with("text/javascript"));
+        assert!(content_type(Path::new("a.json")).starts_with("application/json"));
+        assert!(content_type(Path::new("a.html")).starts_with("text/html"));
+    }
 }

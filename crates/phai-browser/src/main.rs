@@ -239,6 +239,8 @@ fn main() {
                             f if f.len() <= 3 && f.starts_with('f') && f[1..].parse::<u8>().is_ok() => f[1..].parse::<u8>().ok().map(Key::F),
                             "end" => Some(Key::End),
                             "home" => Some(Key::Home),
+                            "pageup" => Some(Key::PageUp),
+                            "pagedown" => Some(Key::PageDown),
                             k => match k.strip_prefix("ctrl+shift+") {
                                 Some(c) => c.chars().next().map(|c| Key::Ctrl(c, true)),
                                 None => k.strip_prefix("ctrl+").and_then(|c| c.chars().next()).map(|c| Key::Ctrl(c, false)),

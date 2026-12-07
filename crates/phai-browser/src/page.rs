@@ -231,6 +231,12 @@ pub struct Picture {
 /// What a person typed in the address box, as an address: a URL as it is, a name with a dot as
 /// https, anything else searched for.
 pub fn address(typed: &str) -> Option<url::Url> {
+    address_with(typed, crate::places::setting("search").as_deref())
+}
+
+/// What is typed into the address box, with `engine` the search engine chosen (`google`, `bing`,
+/// `duckduckgo`, or none).
+pub fn address_with(typed: &str, engine: Option<&str>) -> Option<url::Url> {
     let t = typed.trim();
     if t.is_empty() {
         return None;
@@ -249,7 +255,7 @@ pub fn address(typed: &str) -> Option<url::Url> {
     }
     // words, not an address: asked of the search engine chosen in the settings; none chosen
     // (as it starts: the owner, "set default search เป็น nothing"): not asked of anyone
-    let (base, key) = match crate::places::setting("search").as_deref() {
+    let (base, key) = match engine {
         Some("google") => ("https://www.google.com/search", "q"),
         Some("bing") => ("https://www.bing.com/search", "q"),
         Some("duckduckgo") => ("https://duckduckgo.com/html/", "q"),
@@ -1030,12 +1036,19 @@ mod tests {
 
     #[test]
     fn what_is_typed_becomes_an_address() {
+        // the person's own settings never decide a test: the engine is given
+        let address = |t: &str| address_with(t, None);
         assert_eq!(address("https://phai-erp.monrak.net/").unwrap().as_str(), "https://phai-erp.monrak.net/");
         assert_eq!(address("phai-erp.monrak.net").unwrap().as_str(), "https://phai-erp.monrak.net/");
         assert_eq!(address("about:blank").unwrap().as_str(), "about:blank");
-        let s = address("ข่าว วันนี้").unwrap();
-        assert_eq!(s.host_str(), Some("duckduckgo.com"));
-        assert!(s.query_pairs().any(|(k, v)| k == "q" && v == "ข่าว วันนี้"), "{s}");
+        // words: asked of no one until an engine is chosen (the owner: none at first)
+        assert!(address("ข่าว วันนี้").is_none());
+        for (engine, host) in [("duckduckgo", "duckduckgo.com"), ("google", "www.google.com"), ("bing", "www.bing.com")] {
+            let s = address_with("ข่าว วันนี้", Some(engine)).unwrap();
+            assert_eq!(s.host_str(), Some(host));
+            assert!(s.query_pairs().any(|(k, v)| k == "q" && v == "ข่าว วันนี้"), "{s}");
+        }
+        assert!(address_with("ข่าว", Some("somewhere-else")).is_none(), "an engine not known: no one");
         assert!(address("   ").is_none());
         let wiki = "https://th.wikipedia.org/wiki/%E0%B8%AB%E0%B8%99%E0%B9%89%E0%B8%B2%E0%B8%AB%E0%B8%A5%E0%B8%B1%E0%B8%81?q=a%20b";
         assert_eq!(readable(wiki), "https://th.wikipedia.org/wiki/หน้าหลัก?q=a%20b");

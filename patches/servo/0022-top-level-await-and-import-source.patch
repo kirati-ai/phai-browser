@@ -1,0 +1,162 @@
+diff --git a/components/script/scripting/module_loading.rs b/components/script/scripting/module_loading.rs
+index d3b0741db..247b4ca46 100644
+--- a/components/script/scripting/module_loading.rs
++++ b/components/script/scripting/module_loading.rs
+@@ -12,7 +12,8 @@ use js::context::{JSContext, RawJSContext};
+ use js::error::throw_type_error;
+ use js::jsapi::{
+     CallArgs, GetFunctionNativeReserved, Heap, JS_GetFunctionObject, JS_GetGlobalFromScript,
+-    JSObject, JSScript, ModuleType, SetFunctionNativeReserved,
++    JS_ReportErrorNumberUTF8, JSErrorFormatString, JSExnType, JSObject, JSScript, ModuleType,
++    SetFunctionNativeReserved,
+ };
+ use js::jsval::{JSVal, ObjectValue, PrivateValue, UndefinedValue};
+ use js::realm::CurrentRealm;
+@@ -21,7 +22,8 @@ use js::rust::wrappers2::{
+     AddPromiseReactions, FinishLoadingDynamicImportedModule, FinishLoadingImportedModule,
+     FinishLoadingImportedModuleFailed, FinishLoadingImportedModuleFailedWithPendingException,
+     GetModuleNamespace, GetModuleRequestType, IsPromiseObject, JS_GetScriptPrivate,
+-    LoadRequestedModules1, ModuleEvaluate, ModuleLink, NewFunctionWithReserved,
++    LoadRequestedModules1, ModuleEvaluate, ModuleLink, ModuleRequestIsSourcePhase,
++    NewFunctionWithReserved,
+ };
+ use net_traits::blob_url_store::UrlWithBlobClaim;
+ use net_traits::request::{Destination, Referrer, RequestClient};
+@@ -243,10 +245,21 @@ fn finish_loading_imported_module(
+     let is_promise = unsafe { IsPromiseObject(object.handle()) };
+ 
+     if is_promise {
++        let source_phase = unsafe { ModuleRequestIsSourcePhase(cx, module_request) };
+         unsafe {
+             FinishLoadingDynamicImportedModule(cx, referrer, module_request, payload, module_record)
+         };
+         let promise = Promise::new_with_js_promise(cx, object.handle());
++        // `import.source(...)`: ContinueDynamicImport's source phase (the source phase imports
++        // proposal) settles the promise with module.GetModuleSource(), which for a JavaScript
++        // module (a Source Text Module Record) throws a SyntaxError: it has no source object.
++        // Without this the promise was left pending for ever.
++        if source_phase {
++            if promise.is_pending() {
++                reject_with_syntax_error(cx, &promise, c"a JavaScript module has no source object");
++            }
++            return;
++        }
+         return continue_dynamic_import(cx, promise, ModuleObject::new(module_record));
+     }
+ 
+@@ -255,6 +268,41 @@ fn finish_loading_imported_module(
+     });
+ }
+ 
++/// A SyntaxError of the engine's own (%SyntaxError%, whatever a page did to `SyntaxError`).
++struct ErrorFormat(JSErrorFormatString);
++
++// Only read, and its pointers are to constant strings.
++unsafe impl Sync for ErrorFormat {}
++
++static SYNTAX_ERROR_FORMAT: ErrorFormat = ErrorFormat(JSErrorFormatString {
++    name: c"SERVO_SYNTAX_ERROR".as_ptr(),
++    format: c"{0}".as_ptr(),
++    argCount: 1,
++    exnType: JSExnType::JSEXN_SYNTAXERR as i16,
++});
++
++unsafe extern "C" fn syntax_error_format(
++    _user_ref: *mut c_void,
++    _error_number: std::os::raw::c_uint,
++) -> *const JSErrorFormatString {
++    &SYNTAX_ERROR_FORMAT.0
++}
++
++/// `promise` rejected with a new SyntaxError saying `message`.
++fn reject_with_syntax_error(cx: &mut CurrentRealm, promise: &Promise, message: &std::ffi::CStr) {
++    unsafe {
++        JS_ReportErrorNumberUTF8(
++            cx.raw_cx(),
++            Some(syntax_error_format),
++            ptr::null_mut(),
++            0,
++            message.as_ptr(),
++        )
++    };
++    let error = RethrowError::from_pending_exception(cx);
++    promise.reject(cx, error.handle());
++}
++
+ /// <https://tc39.es/ecma262/#sec-ContinueDynamicImport>
+ fn continue_dynamic_import(realm: &mut CurrentRealm, promise: RootedPromise, module: ModuleObject) {
+     // Step 1. If moduleCompletion is an abrupt completion, then
+diff --git a/components/script/scripting/script_execution.rs b/components/script/scripting/script_execution.rs
+index 5e6f849e1..372b90e96 100644
+--- a/components/script/scripting/script_execution.rs
++++ b/components/script/scripting/script_execution.rs
+@@ -17,10 +17,11 @@ use js::jsapi::{
+ use js::jsval::{JSVal, PrivateValue, UndefinedValue};
+ use js::offthread::CompilationResult;
+ use js::panic::maybe_resume_unwind;
++use js::realm::CurrentRealm;
+ use js::rust::wrappers2::{
+     Compile1, ConvertFrontendErrorsToRuntimeErrors, InstantiateGlobalStencil,
+-    JS_ClearPendingException, JS_ExecuteScript, JS_GetScriptPrivate, ModuleEvaluate,
+-    ThrowOnModuleEvaluationFailure,
++    IsPromiseObject, JS_ClearPendingException, JS_ExecuteScript, JS_GetScriptPrivate,
++    ModuleEvaluate, ThrowOnModuleEvaluationFailure,
+ };
+ use js::rust::{
+     CompileOptionsWrapper, HandleValue, MutableHandleValue, transform_str_to_source_text,
+@@ -36,6 +37,8 @@ use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
+ use crate::dom::bindings::error::{Error, ErrorInfo, ErrorResult, report_pending_exception};
+ use crate::dom::bindings::inheritance::Castable;
+ use crate::dom::globalscope::GlobalScope;
++use crate::dom::promise::Promise;
++use crate::dom::promise::promisenativehandler::{Callback, PromiseNativeHandler};
+ use crate::dom::window::Window;
+ use crate::realms::enter_auto_realm;
+ use crate::scripting::fetching_options::{BaseScript, ScriptFetchOptions};
+@@ -380,6 +383,27 @@ impl GlobalScope {
+             // Step 8. If preventErrorReporting is false, then upon rejection of evaluationPromise
+             // with reason, report an exception given by reason for script's settings object's
+             // global object.
++            //
++            // A module that awaits at its top level leaves evaluationPromise pending. The
++            // synchronous mode below assumes a settled promise (SpiderMonkey: "doesn't support
++            // top-level await"): it would read a pending promise's result, undefined, and throw
++            // it as if the module had failed. So the rejection is waited for, as the step says.
++            if !evaluation_promise.get().is_null() &&
++                unsafe { IsPromiseObject(evaluation_promise.handle()) }
++            {
++                let promise = Promise::new_with_js_promise(cx, evaluation_promise.handle());
++                if promise.is_pending() {
++                    let handler = PromiseNativeHandler::new(
++                        cx,
++                        self,
++                        None,
++                        Some(Box::new(ReportModuleRejection) as Box<dyn Callback>),
++                    );
++                    promise.append_native_handler(cx, &handler);
++                    return;
++                }
++            }
++
+             let throw_result = unsafe {
+                 ThrowOnModuleEvaluationFailure(
+                     cx,
+@@ -418,6 +442,18 @@ impl GlobalScope {
+     }
+ }
+ 
++/// Step 8 of <https://html.spec.whatwg.org/multipage/#run-a-module-script> for a module that
++/// awaits: upon rejection of its evaluation promise, report an exception given by the reason.
++#[derive(JSTraceable, MallocSizeOf)]
++struct ReportModuleRejection;
++
++impl Callback for ReportModuleRejection {
++    fn callback(&self, cx: &mut CurrentRealm, reason: HandleValue) {
++        let global = GlobalScope::from_current_realm(cx);
++        global.report_an_exception(cx, reason);
++    }
++}
++
+ pub(crate) fn fill_compile_options(
+     cx: &mut JSContext,
+     filename: &str,

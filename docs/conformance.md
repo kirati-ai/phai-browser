@@ -8,7 +8,7 @@ Browser, and is written down with its date and versions, as the standing rules a
 
 - Suite: TC39's Test262 at `b0f0d097` (2026-12-04), in `servo-deps/test262` (not in git).
 - Engine: SpiderMonkey 153.8 (`mozjs_sys 153.8.0`), Firefox 153's, in Servo.
-- Run: `phai-browser --test262 servo-deps/test262 OUT.jsonl`
+- Run: `phai-browser --test262 servo-deps/test262 OUT.jsonl [PATH-FILTER]`
   (crates/phai-browser/src/conformance.rs): each test in a fresh realm (an iframe), strict and
   non-strict as its flags say, 103,400 runs of 53,828 files, about 15 minutes.
 - Measured 2026-12-05 (Phai Browser at 2574f32 and the runner fix after it):
@@ -32,6 +32,43 @@ Without the first three (the browser's policy and the runner), the published sta
 about 97.9 %. Weakest areas: `built-ins/Atomics` and `SharedArrayBuffer` (0 %, the policy
 above), `language/module-code` (35.8 %, the runner), `built-ins/Iterator` (82.1 %),
 `language/global-code` (73.3 %), `built-ins/DataView` (91.8 %).
+
+### 2026-12-07: measured again, the runner and Servo fixed
+
+- **Phai Browser at ec82e1f** (before today's fixes), the same suite: **99,699 / 103,400 runs
+  (96.4 %)**, exactly the number passed on 2026-12-05, so nothing has gone backwards. Results kept
+  this time, one line per run: `servo-deps/test262-results/2026-12-07.jsonl` (not in git), so the
+  next run is compared test by test.
+- Counted by folder, which is how it is counted from now on (the 2026-12-05 table split the parts
+  another way, so its three rows are not comparable with these, only the total):
+
+| part (folder) | passed | % |
+|---|---|---|
+| `test/` without `intl402` and `staging` (the published standard and stage 3 proposals) | 90,162 / 93,791 | 96.1 % |
+| `test/intl402` | 6,804 / 6,818 | 99.8 % |
+| `test/staging` | 2,733 / 2,791 | 97.9 % |
+
+- What failed in the first part, by cause: `SharedArrayBuffer` and `Atomics` not defined 850
+  (Servo has no cross-origin isolation: docs/security.md ส4), `$262.agent` 224 (needs ส4 too),
+  module loading 599 (the runner), timeouts 2, the rest 1,954 (the engine: below).
+- **Fixed the same day:**
+  - The runner (conformance.rs) serves the suite and its pages from a local HTTP server of its
+    own on 127.0.0.1 (a browser loads modules only from an origin, never from `file:`), with
+    COOP and COEP sent for ส4, and every run's frame has its test's folder as its `<base>`
+    (a script's `import()` is found from there).
+  - Servo, patches/servo/0022: a module that awaits at its top level no longer reports
+    "uncaught exception: undefined" (every one did: 232 runs), and `import.source(...)` of a
+    JavaScript module is rejected with a SyntaxError instead of never settling (52 runs hung).
+  - `language/module-code` 216 to 574 of 602, `language/expressions/dynamic-import` 1,164 to
+    1,781 of 1,900, `language/import` 18 to 36 of 135; none worse, test by test.
+- **Still failing, and whose** (the list to fix):
+
+| what | runs | whose | the way |
+|---|---|---|---|
+| `SharedArrayBuffer`, `Atomics`, `$262.agent` | about 1,070 | Servo | docs/security.md ส4 (after ส1) |
+| `import defer`, `import source` syntax, Iterator `chunks`/`windows`/`includes`/`join`, `ShadowRealm`, `Promise.allKeyed`, `AbstractModuleSource` | about 900 | SpiderMonkey 153 (proposals it does not have yet) | a newer mozjs, when the owner says to download it |
+| Iterator `drop`/`take` RangeError order | 12 | SpiderMonkey (a recent change to the standard) | a newer mozjs |
+| `global-code`, DataView/TypedArray corners, `annexB` and the rest | to be listed one by one after the full run with the fixes | the engine or Servo | each looked at, Servo's fixed in patches/servo |
 
 ## CSS: Web Platform Tests
 

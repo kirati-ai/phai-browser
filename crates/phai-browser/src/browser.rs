@@ -1287,6 +1287,8 @@ impl Program for Browser {
             Key::Down => p.named(N::ArrowDown),
             Key::Home => p.named(N::Home),
             Key::End => p.named(N::End),
+            Key::PageUp => p.named(N::PageUp),
+            Key::PageDown => p.named(N::PageDown),
             // the page's own editing keys: copy, cut, paste, select all, undo, redo
             Key::Ctrl(c @ ('c' | 'x' | 'v' | 'a' | 'z' | 'y'), false) => p.ctrl(c),
             Key::Ctrl(..) | Key::F(_) => {}
