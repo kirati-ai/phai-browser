@@ -41,6 +41,9 @@ png = "0.18"
 # Stylo's own switches that Servo's preferences do not reach (page.rs): CSS counters
 stylo_static_prefs = { git = "https://github.com/servo/stylo", rev = "9ff55800b10ca9ba9174b81b175a53bf7cf50369" }
 
+# a site's process walls itself in (docs/security.md ส2 on Linux and Phai OS, ส3 on Windows)
+phai-box = { path = "../../../phai-os/crates/phai-box" }
+
 [dev-dependencies]
 # the icon (examples/make_icon.rs) and the Windows installer (examples/make_installer.rs)
 phai-pack = { path = "../../../phai-studio/crates/phai-pack" }

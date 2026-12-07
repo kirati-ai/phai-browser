@@ -3969,6 +3969,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "phai-box"
+version = "0.1.0"
+
+[[package]]
 name = "phai-browser"
 version = "0.1.0"
 dependencies = [
@@ -3982,6 +3986,7 @@ dependencies = [
  "hyper-rustls",
  "hyper-util",
  "phai-app",
+ "phai-box",
  "phai-display",
  "phai-icon",
  "phai-pack",

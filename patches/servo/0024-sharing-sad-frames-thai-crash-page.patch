@@ -1,0 +1,230 @@
+diff --git a/components/constellation/constellation.rs b/components/constellation/constellation.rs
+index 9e88211da..8a220aeb7 100644
+--- a/components/constellation/constellation.rs
++++ b/components/constellation/constellation.rs
+@@ -1002,6 +1002,18 @@ where
+             return Ok(event_loop);
+         }
+ 
++        // Beyond the limit on content processes, a site's process another tab already has.
++        #[cfg(feature = "multiprocess")]
++        if let Some(event_loop) = registered_domain_name
++            .as_ref()
++            .and_then(|host| self.event_loop_to_share(host, is_private))
++        {
++            if let Some(registered_domain_name) = registered_domain_name {
++                self.set_event_loop(&event_loop, registered_domain_name, &webview_id);
++            }
++            return Ok(event_loop);
++        }
++
+         let event_loop = EventLoop::spawn(self, is_private)?;
+         if let Some(registered_domain_name) = registered_domain_name {
+             self.set_event_loop(&event_loop, registered_domain_name, &webview_id);
+@@ -1009,6 +1021,30 @@ where
+         Ok(event_loop)
+     }
+ 
++    /// When as many content processes run pages as `Opts::content_process_limit` allows, an
++    /// event loop of `host` (in another browsing context group: another tab) to run a new page
++    /// of the same site, public or private as it is. None below the limit or when the site has
++    /// no process yet: a new one is started then, as a site never shares another site's.
++    #[cfg(feature = "multiprocess")]
++    fn event_loop_to_share(&self, host: &Host, is_private: bool) -> Option<Rc<EventLoop>> {
++        let limit = opts::get().content_process_limit;
++        if !opts::get().multiprocess ||
++            limit == 0 ||
++            self.process_manager.event_loop_processes() < limit
++        {
++            return None;
++        }
++        self.webviews.values().find_map(|webview| {
++            webview
++                .browsing_context_group()
++                .borrow()
++                .event_loops
++                .get(host)
++                .and_then(Weak::upgrade)
++                .filter(|event_loop| event_loop.is_private() == is_private)
++        })
++    }
++
+     /// Helper function for creating a pipeline
+     #[expect(clippy::too_many_arguments)]
+     fn new_pipeline(
+@@ -3417,12 +3453,40 @@ where
+         for pipeline in self.pipelines.values() {
+             if pipeline.event_loop.id() == event_loop_id {
+                 crashed_pipelines.push(pipeline.id);
+-                webview_ids.insert(pipeline.webview_id);
++            }
++        }
++        // A page's own document failed: its WebView shows the crash page (and the embedder is
++        // told). A frame failed whose parent goes on (a frame of another site, in its own
++        // process): the crash page in that frame only, the page around it as it was (Chrome's
++        // "sad frame"). A frame whose parent failed too goes with its parent.
++        let mut crashed_frames = Vec::new();
++        for pipeline_id in &crashed_pipelines {
++            let Some(pipeline) = self.pipelines.get(pipeline_id) else {
++                continue;
++            };
++            let parent = self
++                .browsing_contexts
++                .get(&pipeline.browsing_context_id)
++                .and_then(|context| context.parent_pipeline_id);
++            match parent {
++                None => {
++                    webview_ids.insert(pipeline.webview_id);
++                },
++                Some(parent) if !crashed_pipelines.contains(&parent) => {
++                    crashed_frames.push((pipeline.webview_id, pipeline.browsing_context_id))
++                },
++                Some(_) => {},
+             }
+         }
+ 
+-        for webview_id in webview_ids {
+-            self.handle_panic_in_webview(webview_id, &reason, &backtrace);
++        for webview_id in &webview_ids {
++            self.handle_panic_in_webview(*webview_id, &reason, &backtrace);
++        }
++        for (webview_id, browsing_context_id) in crashed_frames {
++            // a frame of a WebView that failed whole is gone with it
++            if !webview_ids.contains(&webview_id) {
++                self.show_crash_page(webview_id, browsing_context_id, &reason, &backtrace);
++            }
+         }
+ 
+         for pipeline_id in crashed_pipelines {
+@@ -3447,13 +3511,29 @@ where
+                 reason.clone(),
+                 backtrace.clone(),
+             ));
++        self.show_crash_page(
++            webview_id,
++            BrowsingContextId::from(webview_id),
++            reason,
++            backtrace,
++        );
++    }
+ 
+-        let browsing_context_id = BrowsingContextId::from(webview_id);
++    /// The crash page in place of the document of `browsing_context_id` (the WebView's own, or
++    /// a frame's, in its parent's place).
++    fn show_crash_page(
++        &mut self,
++        webview_id: WebViewId,
++        browsing_context_id: BrowsingContextId,
++        reason: &String,
++        backtrace: &Option<String>,
++    ) {
+         let Some(browsing_context) = self.browsing_contexts.get(&browsing_context_id) else {
+             return warn!("failed browsing context is missing");
+         };
+         let viewport_details = browsing_context.viewport_details;
+         let pipeline_id = browsing_context.pipeline_id;
++        let parent_pipeline_id = browsing_context.parent_pipeline_id;
+ 
+         let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
+             return warn!("failed pipeline is missing");
+@@ -3489,6 +3569,26 @@ where
+             ..old_load_data.clone()
+         };
+ 
++        // A frame is navigated through its parent's document, so that its <iframe> element
++        // knows the crash page's pipeline and draws it.
++        if let Some(parent_pipeline_id) = parent_pipeline_id {
++            let message = ScriptThreadMessage::NavigateIframe(
++                parent_pipeline_id,
++                browsing_context_id,
++                new_load_data,
++                NavigationHistoryBehavior::Replace,
++                TargetSnapshotParams::default(),
++            );
++            let result = match self.pipelines.get(&parent_pipeline_id) {
++                Some(parent) => parent.event_loop.send(message),
++                None => return warn!("{parent_pipeline_id}: parent of a failed frame is gone"),
++            };
++            if let Err(error) = result {
++                self.handle_send_error(parent_pipeline_id, error);
++            }
++            return;
++        }
++
+         let is_private = false;
+         self.new_pipeline(
+             new_pipeline_id,
+diff --git a/components/constellation/process_manager.rs b/components/constellation/process_manager.rs
+index 0e0835d61..a613453be 100644
+--- a/components/constellation/process_manager.rs
++++ b/components/constellation/process_manager.rs
+@@ -121,6 +121,14 @@ impl ProcessManager {
+     }
+ 
+     #[servo_tracing::instrument(skip_all)]
++    /// How many processes run a site's pages (not the workers' managers).
++    pub fn event_loop_processes(&self) -> usize {
++        self.processes
++            .iter()
++            .filter(|(_, _, event_loop)| event_loop.is_some())
++            .count()
++    }
++
+     /// Kills the process that runs `event_loop` (its lifeline then breaks, and it is removed as
+     /// one that ended). Whether there was one.
+     pub fn kill_event_loop(&mut self, event_loop: ScriptEventLoopId) -> bool {
+diff --git a/components/config/opts.rs b/components/config/opts.rs
+index f9a04dc77..05c73a936 100644
+--- a/components/config/opts.rs
++++ b/components/config/opts.rs
+@@ -41,6 +41,11 @@ pub struct Opts {
+     /// Whether we're running in multiprocess mode.
+     pub multiprocess: bool,
+ 
++    /// In multiprocess mode, how many content processes run pages before a site's new pages go
++    /// into a process that site already has (never another site's, as Chrome does beyond its
++    /// limit). 0: no limit, every browsing context group's site its own process.
++    pub content_process_limit: usize,
++
+     /// Whether to force using ipc_channel instead of crossbeam_channel in singleprocess mode. Does
+     /// nothing in multiprocess mode.
+     pub force_ipc: bool,
+@@ -247,6 +252,7 @@ impl Default for Opts {
+             time_profiler_trace_path: None,
+             hard_fail: true,
+             multiprocess: false,
++            content_process_limit: 0,
+             force_ipc: false,
+             background_hang_monitor: false,
+             random_pipeline_closure_probability: None,
+diff --git a/components/default-resources/resources/crash.html b/components/default-resources/resources/crash.html
+index fc54ae890..adbe2c53b 100644
+--- a/components/default-resources/resources/crash.html
++++ b/components/default-resources/resources/crash.html
+@@ -1,8 +1,22 @@
+-<p>Servo crashed!</p>
++<!doctype html>
++<meta charset="utf-8">
++<title>หน้านี้หยุดทำงาน</title>
++<style>
++html{font:13px system-ui,"Noto Sans Thai",sans-serif;color:#1d2320;background:#f7f9f8}
++body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;text-align:center}
++.face{font-size:28px;color:#08775a}
++h1{font-size:15px;font-weight:500;margin:6px 0 2px}
++.en{color:#5d6a64;font-size:12px;margin:0 0 10px}
++button{background:#08775a;color:#fff;border:0;border-radius:14px;padding:5px 14px;font:inherit;cursor:pointer}
++details{margin-top:10px;color:#5d6a64;font-size:11px;text-align:start;max-width:90vw}
++</style>
++<div>
++<div class="face">:(</div>
++<h1>หน้านี้หยุดทำงาน</h1>
++<p class="en">This page stopped working</p>
+ 
+ <!-- NOTE: unlike in Firefox and Chrome, this reloads POST as GET -->
+ <!-- see whatwg/html#6600 + whatwg/html#3215 -->
+-<button onclick="location.reload()">Reload</button>
+-
+-<pre><plaintext>
++<button onclick="location.reload()">โหลดใหม่ · Reload</button>
++<details><summary>รายละเอียด · Details</summary><pre><plaintext>
+ ${details}

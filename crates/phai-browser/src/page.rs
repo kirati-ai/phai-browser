@@ -578,6 +578,7 @@ impl Page {
         let mut opts = servo::Opts::default();
         // a process per site (docs/security.md ส1; PHAI_ONE_PROCESS=1 for one process)
         opts.multiprocess = crate::processes::per_site();
+        opts.content_process_limit = crate::processes::limit();
         // a page that fails ends its own tab only: it shows the crash page, the browser goes on
         // (Servo's default ends the whole program, for its test runners; ours asks for that)
         opts.hard_fail = STOP_ON_CRASH.load(std::sync::atomic::Ordering::Relaxed);

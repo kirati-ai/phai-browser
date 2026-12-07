@@ -75,10 +75,15 @@ and Firefox do it after Spectre), and the sandbox needs the processes first.
   with the page still looping leaves no process. Found on the way and fixed: Servo's
   `frame-ancestors` panicked on an opaque origin (a frame in a `file:` page), which in one process
   would have ended the whole browser.
-- **Still to do in ส1**: a limit on processes for hundreds of tabs (each tab is its own browsing
-  context group today, so two tabs of one site are two processes; Chrome shares a site's process
-  between tabs beyond a limit); a frame's process that fails takes its whole tab to the crash page
-  (Chrome shows a "sad frame" only in the frame); WPT and the sites list in this mode.
+- **Done the same day (patches/servo/0024)**: a limit on processes, worked out from the memory
+  as Chrome does (half the RAM at about 80 MB a site process, from 4 to 80;
+  `processes::limit`, `PHAI_PROCESS_LIMIT=N` to try): beyond it a site's new tab goes into the
+  process that site already has, never another site's (tried with the limit at 1: two tabs of
+  example.com, two processes; without, three). A frame whose process fails shows the crash page
+  in that frame only (Chrome's "sad frame"; tried: the Wikipedia frame killed, the page and its
+  example.com frame go on). Servo's crash page in Thai first.
+- WPT in this mode: see the end of this step's record in HANDOFF (the same parts, one process
+  and a process per site, test by test).
 
 ### ส2. The sandbox on Linux and Phai OS (see "On Linux and Phai OS" below)
 - Not written again: phai-os already walls a program in with Landlock and namespaces
@@ -89,12 +94,40 @@ and Firefox do it after Spectre), and the sandbox needs the processes first.
 - **Done when**: on Phai Desktop (and on any Linux with these kernel features), a site's process
   cannot open `/etc/passwd` or the person's files, cannot connect anywhere, cannot start a program,
   cannot see other processes; Test262 and WPT unchanged; tested on the Alpine VM.
+- **Written and tested (2026-12-07)**: `phai-os/crates/phai-box`. phai-win's Landlock and
+  namespaces were lifted into it, and phai-win now uses them from there. It adds:
+  - Landlock ABI 4's TCP rule (no TCP at all) and ABI 6's signal scope;
+  - a process walling itself in (`Wall::restrict_self`, `ns::alone`: user, network and IPC
+    namespaces);
+  - seccomp-bpf (`seccomp`: ptrace, mounts, namespaces, modules, keys, bpf, io_uring, the new
+    mount calls, execve, and internet sockets refused; x32 calls refused; another architecture
+    killed);
+  - `Profile::site`, and `enter`, which puts the walls up in order and reports which stand.
+
+  `phai-box-try` on the Alpine VM (kernel 6.18, Landlock ABI 7), as root and as `nobody`: refused
+  `/etc/passwd`, `/etc/shadow`, the home folder, the list of processes, `/proc/1`, writing `/tmp`,
+  connecting out and to 127.0.0.1:22, starting `/bin/true`, signalling and tracing process 1;
+  still allowed its own `/proc/self`, the system's libraries and `/dev/null`. Phai Browser's site
+  process calls it first thing (`processes::wall_in`); that runs on Linux only once Servo builds
+  for musl (ว7).
 
 ### ส3. The sandbox on Windows
 - From Microsoft's documentation: a restricted token at low integrity (or an AppContainer), a
   job object (no new processes, no desktop handles), its own desktop, no access to the user's
   files. Never Chromium's code (BSD, but Phai writes its own from the specifications).
 - **Done when**: as ส2, on Windows.
+- **The first part, written and tested (2026-12-07)**: phai-box's `windows.rs`, which a site's
+  process puts up around itself at its start:
+  - a job object of its own: no process started from it, no clipboard, no other programs'
+    windows or atoms, its memory capped at half the RAM, so a page that eats memory is stopped
+    alone;
+  - mitigation policies: no extension points, strict handle checks, no DLLs from the network or
+    of low integrity.
+
+  `phai-box-try.exe`: starting `cmd.exe` and reading the clipboard refused. Still open: the
+  person's files. A restricted token at low integrity or an AppContainer must be given when the
+  process is made, and the channel from Servo's parent (named pipes made with the default
+  security) must then be opened to it. That is the next part.
 
 ### ส4. Cross-origin isolation, then `SharedArrayBuffer`
 - In Servo: read `Cross-Origin-Opener-Policy`, `Cross-Origin-Embedder-Policy` and

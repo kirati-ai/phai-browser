@@ -1275,3 +1275,40 @@ the pointer. (Line 924's `scrollbars` / `paint_scrollbar` in browser.rs are gone
     crash page.
   - WPT and the sites list in this mode.
   - Then ส2 (phai-box).
+
+## 2026-12-07, evening: ส1 finished, ส2 (phai-box) done, ส3's first part
+
+- **ส1, the rest** (patches/servo/0024):
+  - A limit on site processes from the memory (`processes::limit`: half the RAM at about 80 MB a
+    process, from 4 to 80; `PHAI_PROCESS_LIMIT=N`). Beyond it, a site's new tab joins the
+    process that site already has, never another site's. Tried: with the limit at 1, two
+    example.com tabs make 2 processes; without a limit, 3.
+  - A frame whose process fails shows the crash page in that frame only, sent through its
+    parent's document (`NavigateIframe`). Tried: the Wikipedia frame killed; the page and the
+    example.com frame went on.
+  - Servo's crash page is in Thai first.
+- **ส2: `phai-os/crates/phai-box`** (committed in phai-os as aa84e39, not pushed):
+  - phai-win's Landlock and namespaces lifted into it; phai-win uses them from there.
+  - New: Landlock's TCP and signal rules, a process walling itself in, seccomp-bpf,
+    `Profile::site`, and `enter` with a report of which walls stand.
+  - Tested on Alpine-Phai, as root and as `nobody`: every wall stands, nothing got through.
+    Refused: `/etc/passwd`, the home folder, other processes, connecting anywhere, `/bin/true`,
+    signalling and tracing process 1.
+  - Phai Browser's site process calls it first thing (`processes::wall_in`). On Linux that runs
+    only once Servo builds for musl (ว7).
+- **ส3, the first part** (phai-box `windows.rs`): a job object (no programs, no clipboard, no
+  other programs' windows, memory capped at half the RAM) and mitigation policies.
+  `phai-box-try.exe`: starting `cmd.exe` and reading the clipboard were refused. `PHAI_NO_BOX=1`
+  leaves the walls down.
+- **Measured, test by test** (same build):
+  - WPT, one process (`PHAI_ONE_PROCESS=1`) against a process per site: counter-styles 232/272,
+    lists 162/241, writing-modes 888/1,258 in both; none worse, none better.
+  - With the Windows walls up: counter-styles 232, lists 162, none worse; Test262
+    dynamic-import 1,781/1,900, as before.
+  - The two-site page with the walls: 4 processes, drawn the same.
+  - `cargo test --release -p phai-browser`: 18 passed.
+- **Next**:
+  - ส3's second part: a restricted token at low integrity or an AppContainer, given when the
+    child is made (Servo's `sandboxing.rs`, Windows branch), with Servo's named pipes opened to
+    it. Then the person's files are walled as on Linux.
+  - Then ส4 (COOP/COEP, `SharedArrayBuffer`), ส5, ส6 and ส7, in order (docs/security.md).
