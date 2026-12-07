@@ -61,6 +61,21 @@ above), `language/module-code` (35.8 %, the runner), `built-ins/Iterator` (82.1 
     JavaScript module is rejected with a SyntaxError instead of never settling (52 runs hung).
   - `language/module-code` 216 to 574 of 602, `language/expressions/dynamic-import` 1,164 to
     1,781 of 1,900, `language/import` 18 to 36 of 135; none worse, test by test.
+- **The whole suite again with the fixes** (52 minutes; `2026-12-07-fixed.jsonl`): **100,715 /
+  103,400 (97.4 %)**, 1,016 more than in the morning and **none worse, test by test**
+  (dynamic-import +617, top-level-await +243, module namespaces +30, import attributes +17).
+
+| part (folder) | passed | % |
+|---|---|---|
+| `test/` without `intl402` and `staging` | 91,172 / 93,791 | 97.2 % |
+| `test/intl402` | 6,804 / 6,818 | 99.8 % |
+| `test/staging` | 2,739 / 2,791 | 98.1 % |
+
+- What still fails in the first part, by folder: `SharedArrayBuffer`/`Atomics`/`$262.agent` 1,196,
+  `built-ins/Iterator` 270, `language/expressions` 232, `built-ins/Promise` 178,
+  `language/statements` 151, `built-ins/ShadowRealm` 124, `language/import` 99, `annexB/built-ins`
+  70, `built-ins/ArrayBuffer` 54, `annexB/language` 35, `built-ins/DataView` 34, `built-ins/Error`
+  34, `language/module-code` 28, `language/global-code` 20, `built-ins/TypedArray` 18.
 - **Still failing, and whose** (the list to fix):
 
 | what | runs | whose | the way |

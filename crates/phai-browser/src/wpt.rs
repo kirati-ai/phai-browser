@@ -475,6 +475,8 @@ pub(crate) fn reftest<T: Tab>(page: &mut T, root: &Path, test: &Test, url: &str)
 
 /// One process's share: every `step`-th test from `first`, appended to `out` (a line each).
 pub fn part(root: &Path, out: &Path, filter: &str, first: usize, step: usize) -> Result<(), String> {
+    // a test that brings Servo down ends this part; the parent goes on with the next one
+    crate::page::STOP_ON_CRASH.store(true, std::sync::atomic::Ordering::Relaxed);
     let all = tests_kept(root, filter, &out.with_extension("tests"));
     let port = serve(root.to_path_buf()).map_err(|e| e.to_string())?;
     let base = format!("http://127.0.0.1:{port}/");

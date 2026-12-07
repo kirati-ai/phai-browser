@@ -429,6 +429,8 @@ pub fn summary(out: &Path) -> Result<(), String> {
 /// One part: the runs from `start` on, appended to `out`; a run stuck past 20 s is written as a
 /// timeout and the process ends (exit code 3) so the next part starts after it.
 pub fn test262_part(suite: &Path, out: &Path, filter: &str, start: usize) -> Result<(), String> {
+    // a test that brings Servo down ends this part; the parent goes on with the next one
+    crate::page::STOP_ON_CRASH.store(true, std::sync::atomic::Ordering::Relaxed);
     let runs = all_runs(suite, filter);
     eprintln!("test262: runs {start} to {}", runs.len());
     let work = std::env::temp_dir().join("phai-test262");

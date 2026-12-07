@@ -1,0 +1,638 @@
+diff --git a/components/constellation/constellation.rs b/components/constellation/constellation.rs
+index 4f20c3692..9e88211da 100644
+--- a/components/constellation/constellation.rs
++++ b/components/constellation/constellation.rs
+@@ -1307,7 +1307,25 @@ where
+                 self.handle_request_from_background_hang_monitor(message);
+             },
+             #[cfg(feature = "multiprocess")]
+-            Request::RemoveProcess(index) => self.process_manager.remove(index),
++            Request::RemoveProcess(index) => {
++                // A site's process ended. If its pages are still open (it was killed, or failed
++                // without a word), they are gone: each tab is told and shows the crash page now,
++                // not when a message to it next fails. One that ended because its pages closed,
++                // or as Servo shuts down, has none left and nothing is done.
++                if let Some(event_loop_id) = self.process_manager.remove(index) {
++                    let open = self
++                        .pipelines
++                        .values()
++                        .any(|pipeline| pipeline.event_loop.id() == event_loop_id);
++                    if open && !self.shutting_down {
++                        self.handle_panic(
++                            Some(event_loop_id),
++                            "the site's process ended".to_string(),
++                            None,
++                        );
++                    }
++                }
++            },
+             #[cfg(not(feature = "multiprocess"))]
+             Request::RemoveProcess(_) => {},
+         }
+@@ -1568,7 +1586,29 @@ where
+             EmbedderToConstellationMessage::StoreCacheToDisk(sender) => {
+                 self.public_resource_threads.store_cache_to_disk(sender);
+             },
++            EmbedderToConstellationMessage::EndContentProcess(webview_id) => {
++                self.handle_end_content_process(webview_id);
++            },
++        }
++    }
++
++    /// Ends the process of the page `webview_id` shows. Its lifeline then breaks, and
++    /// `Request::RemoveProcess` shows the crash page in every tab it ran.
++    fn handle_end_content_process(&mut self, webview_id: WebViewId) {
++        let browsing_context_id = BrowsingContextId::from(webview_id);
++        let Some(event_loop_id) = self
++            .browsing_contexts
++            .get(&browsing_context_id)
++            .and_then(|context| self.pipelines.get(&context.pipeline_id))
++            .map(|pipeline| pipeline.event_loop.id())
++        else {
++            return warn!("No page to end for {webview_id:?}");
++        };
++        #[cfg(feature = "multiprocess")]
++        if self.process_manager.kill_event_loop(event_loop_id) {
++            return;
+         }
++        warn!("{webview_id:?}'s page runs in this process: it cannot be ended alone");
+     }
+ 
+     fn mutate_user_contents_for_manager_id_and_notify_script_threads(
+@@ -2873,11 +2913,20 @@ where
+                     let content =
+                         ServiceWorkerUnprivilegedContent::new(sw_senders, origin, Some(sender));
+ 
+-                    if let Ok(process) = content.spawn_multiprocess() {
+-                        let crossbeam_receiver = receiver.route_preserving_errors();
+-                        self.process_manager.add(crossbeam_receiver, process);
+-                    } else {
+-                        return warn!("Failed to spawn process for SW manager.");
++                    match content.spawn_multiprocess() {
++                        Ok(process) => {
++                            let crossbeam_receiver = receiver.route_preserving_errors();
++                            self.process_manager.add(crossbeam_receiver, process, None);
++                        },
++                        // no process took it: the manager runs in this process instead
++                        Err(crate::sandboxing::SpawnError::NotStarted(content)) => {
++                            if let crate::UnprivilegedContent::ServiceWorker(content) = *content {
++                                content.start::<SWF>();
++                            }
++                        },
++                        Err(crate::sandboxing::SpawnError::Ipc(_)) => {
++                            return warn!("Failed to spawn process for SW manager.");
++                        },
+                     }
+                 } else {
+                     let content = ServiceWorkerUnprivilegedContent::new(sw_senders, origin, None);
+diff --git a/components/constellation/event_loop.rs b/components/constellation/event_loop.rs
+index 10771bf49..aa189f3d2 100644
+--- a/components/constellation/event_loop.rs
++++ b/components/constellation/event_loop.rs
+@@ -106,7 +106,19 @@ impl EventLoop {
+ 
+         #[cfg(feature = "multiprocess")]
+         let event_loop = if opts::get().multiprocess {
+-            Self::spawn_in_process(constellation, initial_script_state, is_private)?
++            match Self::spawn_in_process(constellation, initial_script_state, is_private) {
++                Ok(event_loop) => event_loop,
++                // no process took it: this site's pages run in this process instead
++                Err(crate::sandboxing::SpawnError::NotStarted(content)) => match *content {
++                    crate::UnprivilegedContent::ScriptEventLoop(info) => Self::spawn_in_thread(
++                        constellation,
++                        info.initial_script_state,
++                        is_private,
++                    ),
++                    _ => return Err(SendError::Disconnected),
++                },
++                Err(crate::sandboxing::SpawnError::Ipc(error)) => return Err(error.into()),
++            }
+         } else {
+             Self::spawn_in_thread(constellation, initial_script_state, is_private)
+         };
+@@ -151,7 +163,7 @@ impl EventLoop {
+         constellation: &mut Constellation<STF, SWF>,
+         initial_script_state: InitialScriptState,
+         is_private: bool,
+-    ) -> Result<Self, SendError> {
++    ) -> Result<Self, crate::sandboxing::SpawnError> {
+         let script_chan = initial_script_state.constellation_to_script_sender.clone();
+         let id = initial_script_state.id;
+ 
+@@ -175,7 +187,7 @@ impl EventLoop {
+         let crossbeam_receiver = lifeline_receiver.route_preserving_errors();
+         constellation
+             .process_manager
+-            .add(crossbeam_receiver, process);
++            .add(crossbeam_receiver, process, Some(id));
+ 
+         Ok(Self {
+             script_chan,
+diff --git a/components/constellation/process_manager.rs b/components/constellation/process_manager.rs
+index b3874704e..0e0835d61 100644
+--- a/components/constellation/process_manager.rs
++++ b/components/constellation/process_manager.rs
+@@ -8,6 +8,7 @@ use crossbeam_channel::{Receiver, Select};
+ use log::{debug, warn};
+ use profile_traits::mem::{ProfilerChan, ProfilerMsg};
+ use servo_base::generic_channel::SendError;
++use servo_base::id::ScriptEventLoopId;
+ 
+ pub enum Process {
+     Unsandboxed(Child),
+@@ -22,6 +23,53 @@ impl Process {
+         }
+     }
+ 
++    /// Ended at once (a child that never connected).
++    pub(crate) fn kill(&mut self) {
++        match self {
++            Self::Unsandboxed(child) => {
++                let _ = child.kill();
++                let _ = child.wait();
++            },
++            #[cfg(unix)]
++            Self::Sandboxed(pid) => {
++                unsafe extern "C" {
++                    fn kill(pid: i32, signal: i32) -> i32;
++                }
++                // SIGKILL
++                unsafe { kill(*pid as i32, 9) };
++            },
++            #[cfg(not(unix))]
++            Self::Sandboxed(_pid) => {},
++        }
++    }
++
++    /// Whether it has ended already (unknown for a sandboxed one: no).
++    pub(crate) fn ended(&mut self) -> bool {
++        match self {
++            Self::Unsandboxed(child) => matches!(child.try_wait(), Ok(Some(_))),
++            Self::Sandboxed(_pid) => false,
++        }
++    }
++
++    /// Ends it without waiting (its lifeline breaking removes and reaps it).
++    pub(crate) fn kill_only(&mut self) {
++        match self {
++            Self::Unsandboxed(child) => {
++                let _ = child.kill();
++            },
++            #[cfg(unix)]
++            Self::Sandboxed(pid) => {
++                unsafe extern "C" {
++                    fn kill(pid: i32, signal: i32) -> i32;
++                }
++                // SIGKILL
++                unsafe { kill(*pid as i32, 9) };
++            },
++            #[cfg(not(unix))]
++            Self::Sandboxed(_pid) => {},
++        }
++    }
++
+     fn wait(&mut self) {
+         match self {
+             Self::Unsandboxed(child) => {
+@@ -38,7 +86,8 @@ impl Process {
+ type ProcessReceiver = Receiver<Result<(), SendError>>;
+ 
+ pub(crate) struct ProcessManager {
+-    processes: Vec<(Process, ProcessReceiver)>,
++    /// Each process, its lifeline, and the event loop it runs (a site's pages), if it runs one.
++    processes: Vec<(Process, ProcessReceiver, Option<ScriptEventLoopId>)>,
+     mem_profiler_chan: ProfilerChan,
+ }
+ 
+@@ -50,26 +99,48 @@ impl ProcessManager {
+         }
+     }
+ 
+-    pub fn add(&mut self, receiver: ProcessReceiver, process: Process) {
++    pub fn add(
++        &mut self,
++        receiver: ProcessReceiver,
++        process: Process,
++        event_loop: Option<ScriptEventLoopId>,
++    ) {
+         debug!("Adding process pid={}", process.pid());
+-        self.processes.push((process, receiver));
++        self.processes.push((process, receiver, event_loop));
+     }
+ 
+     pub fn register<'a>(&'a self, select: &mut Select<'a>) {
+-        for (_, receiver) in &self.processes {
++        for (_, receiver, _) in &self.processes {
+             select.recv(receiver);
+         }
+     }
+ 
+     pub fn receiver_at(&self, index: usize) -> &ProcessReceiver {
+-        let (_, receiver) = &self.processes[index];
++        let (_, receiver, _) = &self.processes[index];
+         receiver
+     }
+ 
+     #[servo_tracing::instrument(skip_all)]
+-    pub fn remove(&mut self, index: usize) {
+-        let (process, _) = self.processes.swap_remove(index);
++    /// Kills the process that runs `event_loop` (its lifeline then breaks, and it is removed as
++    /// one that ended). Whether there was one.
++    pub fn kill_event_loop(&mut self, event_loop: ScriptEventLoopId) -> bool {
++        let Some((process, _, _)) = self
++            .processes
++            .iter_mut()
++            .find(|(_, _, id)| *id == Some(event_loop))
++        else {
++            return false;
++        };
++        warn!("Ending the content process pid={} at the embedder's word", process.pid());
++        process.kill_only();
++        true
++    }
++
++    /// The process at `index` ended: gives the event loop it ran, whose pages are gone with it.
++    pub fn remove(&mut self, index: usize) -> Option<ScriptEventLoopId> {
++        let (process, _, event_loop) = self.processes.swap_remove(index);
+         self.reap(process);
++        event_loop
+     }
+ 
+     pub(crate) fn reap(&self, mut process: Process) {
+diff --git a/components/constellation/sandboxing.rs b/components/constellation/sandboxing.rs
+index 0552a7340..03cfb4273 100644
+--- a/components/constellation/sandboxing.rs
++++ b/components/constellation/sandboxing.rs
+@@ -3,6 +3,8 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ use std::ffi::OsStr;
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::time::Duration;
+ use std::{env, process};
+ 
+ #[cfg(any(
+@@ -158,27 +160,30 @@ pub fn content_process_sandbox_profile() {
+ ))]
+ pub fn spawn_multiprocess(
+     content: UnprivilegedContent,
+-) -> Result<crate::process_manager::Process, ipc_channel::IpcError> {
++) -> Result<crate::process_manager::Process, SpawnError> {
+     use ipc_channel::ipc::{IpcOneShotServer, IpcSender};
+-    // Note that this function can panic, due to process creation,
+-    // avoiding this panic would require a mechanism for dealing
+-    // with low-resource scenarios.
+-    let (server, token) = IpcOneShotServer::<IpcSender<UnprivilegedContent>>::new()
+-        .expect("Failed to create IPC one-shot server.");
+-
+-    let path_to_self = env::current_exe().expect("Failed to get current executor.");
++    if CHILDREN_NEVER_CONNECT.load(Ordering::Relaxed) {
++        return Err(SpawnError::NotStarted(Box::new(content)));
++    }
++    let Ok((server, token)) = IpcOneShotServer::<IpcSender<UnprivilegedContent>>::new() else {
++        log::warn!("No IPC server for a content process: run in this process instead.");
++        return Err(SpawnError::NotStarted(Box::new(content)));
++    };
++    let Ok(path_to_self) = env::current_exe() else {
++        return Err(SpawnError::NotStarted(Box::new(content)));
++    };
+     let mut child_process = process::Command::new(path_to_self);
+-    setup_common(&mut child_process, token);
++    setup_common(&mut child_process, token.clone());
+ 
+     #[allow(clippy::zombie_processes)]
+-    let child = child_process
+-        .spawn()
+-        .expect("Failed to start unsandboxed child process!");
+-
+-    let (_receiver, sender) = server.accept().expect("Server failed to accept.");
+-    sender.send(content)?;
+-
+-    Ok(crate::process_manager::Process::Unsandboxed(child))
++    let child = match child_process.spawn() {
++        Ok(child) => child,
++        Err(error) => {
++            log::warn!("A content process could not be started ({error}): run in this process instead.");
++            return Err(SpawnError::NotStarted(Box::new(content)));
++        },
++    };
++    hand_over(server, token, crate::process_manager::Process::Unsandboxed(child), content)
+ }
+ 
+ #[cfg(all(
+@@ -193,7 +198,7 @@ pub fn spawn_multiprocess(
+ ))]
+ pub fn spawn_multiprocess(
+     content: UnprivilegedContent,
+-) -> Result<crate::process_manager::Process, ipc_channel::IpcError> {
++) -> Result<crate::process_manager::Process, SpawnError> {
+     use gaol::sandbox::{self, Sandbox, SandboxMethods};
+     use ipc_channel::ipc::{IpcOneShotServer, IpcSender};
+ 
+@@ -217,46 +222,138 @@ pub fn spawn_multiprocess(
+         }
+     }
+ 
+-    // Note that this function can panic, due to process creation,
+-    // avoiding this panic would require a mechanism for dealing
+-    // with low-resource scenarios.
+-    let (server, token) = IpcOneShotServer::<IpcSender<UnprivilegedContent>>::new()
+-        .expect("Failed to create IPC one-shot server.");
++    if CHILDREN_NEVER_CONNECT.load(Ordering::Relaxed) {
++        return Err(SpawnError::NotStarted(Box::new(content)));
++    }
++    let Ok((server, token)) = IpcOneShotServer::<IpcSender<UnprivilegedContent>>::new() else {
++        log::warn!("No IPC server for a content process: run in this process instead.");
++        return Err(SpawnError::NotStarted(Box::new(content)));
++    };
+ 
+     // If there is a sandbox, use the `gaol` API to create the child process.
+     let process = if content.opts().sandbox {
+-        let mut command = sandbox::Command::me().expect("Failed to get current sandbox.");
+-        setup_common(&mut command, token);
++        let Ok(mut command) = sandbox::Command::me() else {
++            return Err(SpawnError::NotStarted(Box::new(content)));
++        };
++        setup_common(&mut command, token.clone());
+ 
+         let profile = content_process_sandbox_profile();
+-        crate::process_manager::Process::Sandboxed(
+-            Sandbox::new(profile)
+-                .start(&mut command)
+-                .expect("Failed to start sandboxed child process!")
+-                .pid as u32,
+-        )
++        match Sandbox::new(profile).start(&mut command) {
++            Ok(child) => crate::process_manager::Process::Sandboxed(child.pid as u32),
++            Err(error) => {
++                log::warn!("A sandboxed content process could not be started ({error:?}): run in this process instead.");
++                return Err(SpawnError::NotStarted(Box::new(content)));
++            },
++        }
+     } else {
+-        let path_to_self = env::current_exe().expect("Failed to get current executor.");
++        let Ok(path_to_self) = env::current_exe() else {
++            return Err(SpawnError::NotStarted(Box::new(content)));
++        };
+         let mut child_process = process::Command::new(path_to_self);
+-        setup_common(&mut child_process, token);
+-
+-        crate::process_manager::Process::Unsandboxed(
+-            child_process
+-                .spawn()
+-                .expect("Failed to start unsandboxed child process!"),
+-        )
++        setup_common(&mut child_process, token.clone());
++
++        match child_process.spawn() {
++            Ok(child) => crate::process_manager::Process::Unsandboxed(child),
++            Err(error) => {
++                log::warn!("A content process could not be started ({error}): run in this process instead.");
++                return Err(SpawnError::NotStarted(Box::new(content)));
++            },
++        }
+     };
+ 
+-    let (_receiver, sender) = server.accept().expect("Server failed to accept.");
+-    sender.send(content)?;
+-
+-    Ok(process)
++    hand_over(server, token, process, content)
+ }
+ 
+ #[cfg(target_os = "ios")]
+-pub fn spawn_multiprocess(_content: UnprivilegedContent) -> Result<Process, Error> {
+-    log::error!("Multiprocess is not supported on iOS.");
+-    process::exit(1);
++pub fn spawn_multiprocess(
++    content: UnprivilegedContent,
++) -> Result<crate::process_manager::Process, SpawnError> {
++    log::error!("Multiprocess is not supported on iOS: run in this process instead.");
++    Err(SpawnError::NotStarted(Box::new(content)))
++}
++
++/// Why no content process took the content.
++pub enum SpawnError {
++    /// No process took it: one could not be started, or it did not connect in time. The content
++    /// is given back, to be run in this process instead (a site's pages keep working, without
++    /// a process of their own).
++    NotStarted(Box<UnprivilegedContent>),
++    /// A process connected, but the content could not be sent to it.
++    Ipc(ipc_channel::IpcError),
++}
++
++/// Once a child started and never connected, the place does not let children run (an antivirus
++/// holding the program, a policy): later ones go straight to this process, so a page never waits
++/// for [`CONNECT_TIMEOUT`] again.
++static CHILDREN_NEVER_CONNECT: AtomicBool = AtomicBool::new(false);
++
++/// How long a started child has to connect: a large program, from an old disk, with an
++/// antivirus reading it first.
++const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
++
++/// `content` handed to the child that `process` started, through `server`. If the child never
++/// connects in time (it died at its start, or something holds it), it is killed, the thread
++/// waiting for it let go by connecting to `server` itself, and the content given back.
++#[cfg(not(target_os = "ios"))]
++fn hand_over(
++    server: ipc_channel::ipc::IpcOneShotServer<ipc_channel::ipc::IpcSender<UnprivilegedContent>>,
++    token: String,
++    mut process: crate::process_manager::Process,
++    content: UnprivilegedContent,
++) -> Result<crate::process_manager::Process, SpawnError> {
++    use ipc_channel::ipc::{self, IpcSender};
++    let (accepted_sender, accepted) = std::sync::mpsc::channel();
++    let waiting = std::thread::Builder::new()
++        .name("ContentProcessAccept".to_owned())
++        .spawn(move || {
++            let _ = accepted_sender.send(server.accept());
++        });
++    if waiting.is_err() {
++        process.kill();
++        return Err(SpawnError::NotStarted(Box::new(content)));
++    }
++    // waited for in short steps: a child that ended at its start is seen at once
++    let started = std::time::Instant::now();
++    let got = loop {
++        match accepted.recv_timeout(Duration::from_millis(100)) {
++            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {},
++            got => break got.map_err(|_| ()),
++        }
++        if process.ended() {
++            // it died (this once: the next site's child is tried again)
++            log::warn!("A content process ended before it connected: run in this process instead.");
++            break Err(());
++        }
++        if started.elapsed() >= CONNECT_TIMEOUT {
++            // alive and never connecting: something holds children here, none is tried again
++            log::warn!(
++                "A content process did not connect in {CONNECT_TIMEOUT:?}: this and later content run in this process."
++            );
++            CHILDREN_NEVER_CONNECT.store(true, Ordering::Relaxed);
++            break Err(());
++        }
++    };
++    match got {
++        Ok(Ok((_receiver, sender))) => {
++            sender.send(content).map_err(SpawnError::Ipc)?;
++            Ok(process)
++        },
++        Ok(Err(error)) => {
++            log::warn!("A content process did not connect ({error:?}): run in this process instead.");
++            process.kill();
++            Err(SpawnError::NotStarted(Box::new(content)))
++        },
++        Err(()) => {
++            process.kill();
++            // the thread waiting in accept() let go: it ends with what we send
++            if let Ok(server) = IpcSender::<IpcSender<UnprivilegedContent>>::connect(token) {
++                if let Ok((unused, _receiver)) = ipc::channel::<UnprivilegedContent>() {
++                    let _ = server.send(unused);
++                }
++            }
++            Err(SpawnError::NotStarted(Box::new(content)))
++        },
++    }
+ }
+ 
+ fn setup_common<C: CommandMethods>(command: &mut C, token: String) {
+diff --git a/components/constellation/serviceworker.rs b/components/constellation/serviceworker.rs
+index fcf656b74..8d80338c6 100644
+--- a/components/constellation/serviceworker.rs
++++ b/components/constellation/serviceworker.rs
+@@ -2,8 +2,6 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+-#[cfg(feature = "multiprocess")]
+-use ipc_channel::IpcError;
+ use serde::{Deserialize, Serialize};
+ use servo_base::generic_channel::GenericSender;
+ #[cfg(feature = "multiprocess")]
+@@ -60,7 +58,7 @@ impl ServiceWorkerUnprivilegedContent {
+ 
+     /// Start the agent-cluster in it's own process.
+     #[cfg(feature = "multiprocess")]
+-    pub fn spawn_multiprocess(self) -> Result<Process, IpcError> {
++    pub fn spawn_multiprocess(self) -> Result<Process, crate::sandboxing::SpawnError> {
+         spawn_multiprocess(UnprivilegedContent::ServiceWorker(self))
+     }
+ }
+diff --git a/components/constellation/sharedworker.rs b/components/constellation/sharedworker.rs
+index dcc3b993a..d3d2200fe 100644
+--- a/components/constellation/sharedworker.rs
++++ b/components/constellation/sharedworker.rs
+@@ -93,10 +93,19 @@ impl SharedWorkerUnprivilegedContent {
+             origin,
+         };
+         #[cfg(feature = "multiprocess")]
+-        if opts::get().multiprocess {
+-            let process = spawn_multiprocess(UnprivilegedContent::SharedWorker(content))?;
+-            return Ok((sender, SharedWorkerManagerHost::Process(process)));
+-        }
++        let content = if opts::get().multiprocess {
++            match spawn_multiprocess(UnprivilegedContent::SharedWorker(content)) {
++                Ok(process) => return Ok((sender, SharedWorkerManagerHost::Process(process))),
++                // no process took it: the manager runs in this process instead
++                Err(crate::sandboxing::SpawnError::NotStarted(content)) => match *content {
++                    UnprivilegedContent::SharedWorker(content) => content,
++                    _ => return Err(SendError::Disconnected),
++                },
++                Err(crate::sandboxing::SpawnError::Ipc(error)) => return Err(error.into()),
++            }
++        } else {
++            content
++        };
+         let thread = content.start::<STF>(constellation.image_cache_factory.clone());
+         Ok((sender, SharedWorkerManagerHost::Thread(thread)))
+     }
+diff --git a/components/constellation/tracing.rs b/components/constellation/tracing.rs
+index 23d89a108..3ba3d089d 100644
+--- a/components/constellation/tracing.rs
++++ b/components/constellation/tracing.rs
+@@ -85,6 +85,7 @@ mod from_embedder {
+                 Self::ClearSessionHistory(..) => target!("ClearHistory"),
+                 Self::SetNetworkOnlineState(..) => target!("SetNetworkOnlineState"),
+                 Self::StoreCacheToDisk(..) => target!("StoreCacheToDisk"),
++                Self::EndContentProcess(..) => target!("EndContentProcess"),
+             }
+         }
+     }
+diff --git a/components/script/dom/security/csp.rs b/components/script/dom/security/csp.rs
+index 1ee0c47ae..0391ab958 100644
+--- a/components/script/dom/security/csp.rs
++++ b/components/script/dom/security/csp.rs
+@@ -203,14 +203,13 @@ impl CspReporting for Option<CspList> {
+             // Same-origin parents can go via their own script-thread (fast-path)
+             if let Some(container_element) = window_proxy.frame_element() {
+                 let container_document = container_element.owner_document();
+-                let parent_origin = Url::parse(
++                let parent_origin = origin_as_url(
+                     container_document
+                         .origin()
+                         .immutable()
+                         .ascii_serialization()
+                         .as_ref(),
+-                )
+-                .expect("Must always be able to parse document origin");
++                );
+                 parent_navigable_origins.push(parent_origin);
+                 window_proxy = container_document.window().window_proxy();
+                 continue;
+@@ -223,8 +222,7 @@ impl CspReporting for Option<CspList> {
+                     break;
+                 };
+                 let parent_origin = parent_origin.immutable().ascii_serialization();
+-                let parent_origin = Url::parse(&parent_origin)
+-                    .expect("Must always be able to parse document origin");
++                let parent_origin = origin_as_url(&parent_origin);
+                 parent_navigable_origins.push(parent_origin);
+                 window_proxy = DomRoot::from_ref(parent_proxy);
+                 continue;
+@@ -557,3 +555,12 @@ pub(crate) fn parse_csp_list_from_metadata(headers: &Option<Serde<HeaderMap>>) -
+         PolicyDisposition::Report,
+     )
+ }
++
++/// An ancestor's origin as a URL, for `frame-ancestors`. An opaque origin (a `file:` page, a
++/// sandboxed frame, a `data:` page) serializes as "null", which the URL parser fails on (CSP's
++/// "URL parser on the ASCII serialization" then has no URL): it matches no source expression, not
++/// even `*` or 'self', so it is given a URL of a scheme none names, instead of a panic that took
++/// the whole content process down.
++fn origin_as_url(serialized: &str) -> Url {
++    Url::parse(serialized).unwrap_or_else(|_| Url::parse("opaque-origin:").expect("a valid URL"))
++}
+diff --git a/components/shared/constellation/lib.rs b/components/shared/constellation/lib.rs
+index 373d2686f..712bc8007 100644
+--- a/components/shared/constellation/lib.rs
++++ b/components/shared/constellation/lib.rs
+@@ -131,6 +131,10 @@ pub enum EmbedderToConstellationMessage {
+     SetNetworkOnlineState(bool),
+     /// Stores the http cache to disk and sends a message back when it is done.
+     StoreCacheToDisk(GenericSender<()>),
++    /// End the content process that runs this `WebView`'s page (a page that no longer answers):
++    /// every page in that process is gone, and each of their `WebView`s shows the crash page.
++    /// Nothing is done when the page runs in the embedder's own process.
++    EndContentProcess(WebViewId),
+ }
+ 
+ pub enum UserContentManagerAction {
+diff --git a/components/servo/webview.rs b/components/servo/webview.rs
+--- a/components/servo/webview.rs
++++ b/components/servo/webview.rs
+@@ -1141,6 +1141,15 @@ impl WebView {
+         );
+     }
+ 
++    /// Ends the process that runs this [`WebView`]'s page, when it no longer answers (Chrome's
++    /// "Page unresponsive: Exit page"). Every page in that process is gone, and
++    /// [`WebViewDelegate::notify_crashed`] is called for each of their `WebView`s. Nothing
++    /// happens when pages run in this process (`Opts::multiprocess` off).
++    pub fn end_process(&self) {
++        self.servo()
++            .constellation_proxy()
++            .send(EmbedderToConstellationMessage::EndContentProcess(self.id()));
++    }
+ }
+ 
+ /// A structure used to expose a view of the [`WebView`] to the Servo

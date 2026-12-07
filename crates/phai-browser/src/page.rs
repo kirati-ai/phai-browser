@@ -28,6 +28,43 @@ impl EventLoopWaker for Waker {
     }
 }
 
+/// Stylo's switches for what Phai turned on in it: set in each process that reads CSS (the
+/// browser's, and each site's process: `processes::run_child`), before the first stylesheet.
+pub fn style_switches() {
+    // CSS counters (counter-reset, counter-increment, counter-set): Phai's counters in Servo's
+    // layout (patches/servo/0006) need Stylo to read them; Servo's preferences have no switch
+    // for it. Set before Servo starts, so its own stylesheet is read with them.
+    // (PHAI_COUNTERS_OFF=1: without them, to compare in a test)
+    if std::env::var_os("PHAI_COUNTERS_OFF").is_none() {
+        stylo_static_prefs::set_pref!("layout.css.counters.enabled", true);
+    }
+    // CSS containment (contain, content-visibility, contain-intrinsic-size): patches/servo/0008
+    // and patches/stylo/0003; PHAI_CONTAIN_OFF=1 to compare without
+    if std::env::var_os("PHAI_CONTAIN_OFF").is_none() {
+        stylo_static_prefs::set_pref!("layout.css.contain.enabled", true);
+    }
+    // SVG inside a page: transform-box and the SVG properties (stop-color, paint-order...), so
+    // the page's CSS reaches what resvg draws (patches/servo/0009)
+    stylo_static_prefs::set_pref!("layout.css.transform-box.enabled", true);
+    // scrollbar-color and scrollbar-width, which the browser's scrollbar takes
+    stylo_static_prefs::set_pref!("layout.css.scrollbar-styling.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.svg-properties.enabled", true);
+    // Vertical writing (writing-mode, text-orientation, text-combine-upright): Servo's
+    // preference above does not reach Stylo before the first stylesheets are read, so the
+    // property was never parsed; grid lays it out (patches/servo/0011).
+    // PHAI_WRITING_MODE_OFF=1 to compare without
+    if std::env::var_os("PHAI_WRITING_MODE_OFF").is_none() {
+        stylo_static_prefs::set_pref!("layout.css.writing-mode.enabled", true);
+        stylo_static_prefs::set_pref!("layout.css.writing-mode.sideways.enabled", true);
+        stylo_static_prefs::set_pref!("layout.css.writing-mode.text-orientation.enabled", true);
+        stylo_static_prefs::set_pref!("layout.css.text-combine-upright.enabled", true);
+    }
+}
+
+/// Whether a page that fails ends the whole program (Servo's `hard_fail`): only for the
+/// conformance runner, whose parent starts a new part where one ended.
+pub static STOP_ON_CRASH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Hears from the web view: a new frame is ready, the address, the title, loading.
 #[derive(Default)]
 struct Heard {
@@ -64,10 +101,22 @@ struct Heard {
     /// A <select>'s list was taken back as it opened (the first click focuses it, and focusing
     /// closes it in Servo): the click is made again, so one click opens it as in Chrome.
     reopen: Cell<bool>,
+    /// The page failed (its process ended, or it panicked): what Servo said, for the crash page,
+    /// when, and whether Servo's own crash page has loaded since (ours goes after it, or it
+    /// would replace ours).
+    crashed: RefCell<Option<(String, Instant)>>,
+    crash_loaded: Cell<bool>,
+    /// Whether the page answers (Page::unanswering): when the question now waiting was asked,
+    /// when one was last asked, and when the page was last heard from at all (a frame, an
+    /// address, a title, loading).
+    ping: Cell<Option<Instant>>,
+    last_ping: Cell<Option<Instant>>,
+    heard_at: Cell<Option<Instant>>,
 }
 
 impl WebViewDelegate for Heard {
     fn notify_new_frame_ready(&self, _: WebView) {
+        self.heard_at.set(Some(Instant::now()));
         self.ready.set(true);
     }
     fn notify_url_changed(&self, _: WebView, url: url::Url) {
@@ -169,7 +218,19 @@ impl WebViewDelegate for Heard {
             self.changed.set(true);
         }
     }
+    fn notify_crashed(&self, _: WebView, reason: String, _backtrace: Option<String>) {
+        // the first line only: a backtrace is for Servo's people, not for the page
+        let reason: String = reason.lines().next().unwrap_or_default().chars().take(300).collect();
+        *self.crashed.borrow_mut() = Some((reason, Instant::now()));
+        self.crash_loaded.set(false);
+        self.loading.set(false);
+        self.changed.set(true);
+    }
     fn notify_load_status_changed(&self, _: WebView, status: LoadStatus) {
+        self.heard_at.set(Some(Instant::now()));
+        if matches!(status, LoadStatus::Complete) && self.crashed.borrow().is_some() {
+            self.crash_loaded.set(true);
+        }
         if matches!(status, LoadStatus::Complete) {
             self.loaded.set(true);
         }
@@ -515,6 +576,11 @@ impl Page {
         // cookies, logins and site storage kept in the person's profile across starts, as Chrome
         // keeps them (Servo writes them there when it shuts down: components/net resource_thread)
         let mut opts = servo::Opts::default();
+        // a process per site (docs/security.md ส1; PHAI_ONE_PROCESS=1 for one process)
+        opts.multiprocess = crate::processes::per_site();
+        // a page that fails ends its own tab only: it shows the crash page, the browser goes on
+        // (Servo's default ends the whole program, for its test runners; ours asks for that)
+        opts.hard_fail = STOP_ON_CRASH.load(std::sync::atomic::Ordering::Relaxed);
         if private {
             opts.temporary_storage = true;
         } else {
@@ -527,34 +593,8 @@ impl Page {
             prefs.devtools_server_enabled = true;
             prefs.devtools_server_listen_address = "127.0.0.1:7000".to_string();
         }
-        // CSS counters (counter-reset, counter-increment, counter-set): Phai's counters in Servo's
-        // layout (patches/servo/0006) need Stylo to read them; Servo's preferences have no switch
-        // for it. Set before Servo starts, so its own stylesheet is read with them.
-        // (PHAI_COUNTERS_OFF=1: without them, to compare in a test)
-        if std::env::var_os("PHAI_COUNTERS_OFF").is_none() {
-            stylo_static_prefs::set_pref!("layout.css.counters.enabled", true);
-        }
-        // CSS containment (contain, content-visibility, contain-intrinsic-size): patches/servo/0008
-        // and patches/stylo/0003; PHAI_CONTAIN_OFF=1 to compare without
-        if std::env::var_os("PHAI_CONTAIN_OFF").is_none() {
-            stylo_static_prefs::set_pref!("layout.css.contain.enabled", true);
-        }
-        // SVG inside a page: transform-box and the SVG properties (stop-color, paint-order...), so
-        // the page's CSS reaches what resvg draws (patches/servo/0009)
-        stylo_static_prefs::set_pref!("layout.css.transform-box.enabled", true);
-        // scrollbar-color and scrollbar-width, which the browser's scrollbar takes
-        stylo_static_prefs::set_pref!("layout.css.scrollbar-styling.enabled", true);
-        stylo_static_prefs::set_pref!("layout.css.svg-properties.enabled", true);
-        // Vertical writing (writing-mode, text-orientation, text-combine-upright): Servo's
-        // preference above does not reach Stylo before the first stylesheets are read, so the
-        // property was never parsed; grid lays it out (patches/servo/0011).
-        // PHAI_WRITING_MODE_OFF=1 to compare without
-        if std::env::var_os("PHAI_WRITING_MODE_OFF").is_none() {
-            stylo_static_prefs::set_pref!("layout.css.writing-mode.enabled", true);
-            stylo_static_prefs::set_pref!("layout.css.writing-mode.sideways.enabled", true);
-            stylo_static_prefs::set_pref!("layout.css.writing-mode.text-orientation.enabled", true);
-            stylo_static_prefs::set_pref!("layout.css.text-combine-upright.enabled", true);
-        }
+        // Stylo's switches, here and (the same function) in each site's process
+        style_switches();
         let servo = ServoBuilder::default().opts(opts).preferences(prefs).event_loop_waker(Box::new(Waker)).build();
         // a little under the screen's frame, so a frame due is never held a whole one
         let frame_time = std::time::Duration::from_secs_f64(0.9 / phai_app::refresh_rate().max(1) as f64);
@@ -597,6 +637,8 @@ impl Page {
         }
         for (j, t) in self.tabs.iter().enumerate() {
             if j == i {
+                // whether it answers is asked afresh (a hidden tab's question may be old)
+                t.heard.ping.set(None);
                 t.webview.show();
                 t.webview.set_focused(true);
             } else {
@@ -891,6 +933,82 @@ impl Page {
                 Err(e) => format!("error: {e:?}"),
             })
         });
+    }
+
+    /// Tabs whose page failed since last asked: (tab, its address then, what Servo said). Each
+    /// once Servo's own crash page has loaded in it (or 2 s on, if that page never loads), so
+    /// the page loaded in its place is not replaced by Servo's.
+    pub fn take_crashed(&self) -> Vec<(usize, String, String)> {
+        self.tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| {
+                let h = &t.heard;
+                let due = h.crashed.borrow().as_ref().is_some_and(|(_, at)| h.crash_loaded.get() || at.elapsed() >= Duration::from_secs(2));
+                due.then(|| h.crashed.borrow_mut().take()).flatten().map(|(why, _)| (i, h.url.borrow().clone(), why))
+            })
+            .collect()
+    }
+
+    /// Whether the shown page has stopped answering (a script that never ends; Chrome's "Page
+    /// unresponsive"): it is asked a question (a script of nothing) every 2 s, and has stopped
+    /// when one waits 15 s while nothing at all is heard from it. Not counted while the person
+    /// answers what the page asked (alert() holds the page), nor with one process for all (nothing
+    /// could be ended alone). A question lost on the way (the page went to another address) is
+    /// asked again once the page is heard from.
+    pub fn unanswering(&self, waiting_on_person: bool) -> bool {
+        const EVERY: Duration = Duration::from_secs(2);
+        const STOPPED: Duration = Duration::from_secs(15);
+        let t = self.tab();
+        let h = &t.heard;
+        let now = Instant::now();
+        if waiting_on_person || !crate::processes::per_site() {
+            h.ping.set(None);
+            return false;
+        }
+        match h.ping.get() {
+            None => {
+                if h.last_ping.get().is_none_or(|p| now.duration_since(p) >= EVERY) {
+                    h.ping.set(Some(now));
+                    h.last_ping.set(Some(now));
+                    let heard = t.heard.clone();
+                    t.webview.evaluate_javascript("0", move |_| heard.ping.set(None));
+                }
+                false
+            }
+            Some(asked) => {
+                let heard_since = h.heard_at.get().is_some_and(|a| a > asked);
+                if now.duration_since(asked) < STOPPED {
+                    false
+                } else if heard_since {
+                    // alive, the question lost: asked again
+                    h.ping.set(None);
+                    false
+                } else {
+                    true
+                }
+            }
+        }
+    }
+
+    /// The person chose to wait: asked again only after another while.
+    pub fn wait_more(&self) {
+        let h = &self.tab().heard;
+        if h.ping.get().is_some() {
+            h.ping.set(Some(Instant::now()));
+        }
+    }
+
+    /// Ends the shown page's process (it stopped answering): its tabs show the crash page.
+    pub fn end_shown(&self) {
+        self.tab().webview.end_process();
+    }
+
+    /// Loads `url` in tab `i` (shown or not).
+    pub fn load_in(&self, i: usize, url: url::Url) {
+        if let Some(t) = self.tabs.get(i) {
+            t.webview.load(to_show(url));
+        }
     }
 
     /// Markdown files links went to since last asked.

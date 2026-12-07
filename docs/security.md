@@ -53,6 +53,32 @@ and Firefox do it after Spectre), and the sandbox needs the processes first.
   - Test262, WPT and the Thai sites list (`docs/sites.md`) give the same results as in one process.
 - **Done when**: Task Manager shows one process per site; killing one by hand leaves the others
   working; the measured memory per extra site is written here.
+- **Written (2026-12-07)**, phai-browser: `processes.rs` (the child's entry, first thing in
+  `main`; the child ends with the browser: on Windows it waits on an inherited handle to the
+  browser's process, on Linux `PR_SET_PDEATHSIG` and a check of `getppid()`; a job object was not
+  used, since it would also end the new windows and the updater the browser starts); Stylo's
+  switches set in each site's process as in the browser's (`page::style_switches`); `hard_fail`
+  off (Servo's default ends the whole program when one page fails; only the test runners keep
+  it); the crash page `places::crashed_page` (Thai, the address and reason put in as text, one
+  page for every tab); the hang question (`Page::unanswering`: a question every 2 s, none
+  answered in 15 s while nothing is heard: "รอ / ปิดหน้านี้"); `PHAI_ONE_PROCESS=1` for one
+  process. Servo (patches/servo/0023): a child that cannot start or never connects gives its
+  content back to run in the browser's process (a dead child: this once; a child alive that
+  never connects in 20 s: every later one too), never a panic; a site's process that ends with
+  its pages open shows the crash page at once (Servo waited for the next message to fail); a
+  site's process ended at the embedder's word (`WebView::end_process`).
+- **Tested (2026-12-07, Windows 11)**: a page with frames of two sites runs in four processes
+  (the browser 210-260 MB; example.com about 39 MB; th.wikipedia.org about 89 MB; the `file:`
+  page about 37 MB), all ended with the window; a site's process killed by hand (`taskkill /F`):
+  its tab shows "หน้านี้หยุดทำงาน", the browser goes on; a page that loops for ever: "หน้านี้ไม่
+  ตอบสนอง" after 15 s, "ปิดหน้านี้" ends its process and shows the crash page; the window closed
+  with the page still looping leaves no process. Found on the way and fixed: Servo's
+  `frame-ancestors` panicked on an opaque origin (a frame in a `file:` page), which in one process
+  would have ended the whole browser.
+- **Still to do in ส1**: a limit on processes for hundreds of tabs (each tab is its own browsing
+  context group today, so two tabs of one site are two processes; Chrome shares a site's process
+  between tabs beyond a limit); a frame's process that fails takes its whole tab to the crash page
+  (Chrome shows a "sad frame" only in the frame); WPT and the sites list in this mode.
 
 ### ส2. The sandbox on Linux and Phai OS (see "On Linux and Phai OS" below)
 - Not written again: phai-os already walls a program in with Landlock and namespaces

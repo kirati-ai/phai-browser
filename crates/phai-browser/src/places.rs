@@ -736,6 +736,40 @@ pub fn set_setting(name: &str, value: &str) -> std::io::Result<()> {
     std::fs::write(file, lines.join("\n") + "\n")
 }
 
+/// The page a tab shows when its page failed (its process ended or it broke; Chrome's "Aw,
+/// Snap!"): what happened, that the other tabs go on, a button to load it again, and what Servo
+/// said under "details". One page for every tab: the address and the reason are in its query
+/// (`?u=...&r=...`), put in by its script as text, never as HTML; the button goes only to a web
+/// page or a file.
+pub fn crashed_page(en: bool) -> String {
+    let w = |th: &str, e: &str| if en { e.to_string() } else { th.to_string() };
+    format!(
+        "<!doctype html><html lang=\"{lang}\"><head><meta charset=\"utf-8\"><title>{t}</title><style>{STYLE}{CRASHED_STYLE}</style></head><body><div class=\"cr\"><div class=\"face\">:(</div><h1>{t}</h1><p class=\"sub\">{sub}</p><p class=\"at\" id=\"at\"></p><p><a class=\"btn\" id=\"again\" hidden>{again}</a></p><details><summary>{more}</summary><pre id=\"why\"></pre></details></div><script>(function(){{var q=new URLSearchParams(location.search),u=q.get('u')||'',r=q.get('r')||'';document.getElementById('at').textContent=u;document.getElementById('why').textContent=r;if(/^(https?|file):/i.test(u)){{var a=document.getElementById('again');a.href=u;a.hidden=false}}}})()</script></body></html>
+",
+        lang = if en { "en" } else { "th" },
+        t = escape(&w("หน้านี้หยุดทำงาน", "This page stopped working")),
+        sub = escape(&w("เกิดปัญหาระหว่างแสดงหน้าเว็บนี้ แท็บอื่นยังทำงานตามปกติ ลองโหลดใหม่อีกครั้ง", "Something went wrong while showing this page. Your other tabs are fine. Try loading it again.")),
+        again = escape(&w("โหลดใหม่", "Reload")),
+        more = escape(&w("รายละเอียด", "Details")),
+    )
+}
+
+const CRASHED_STYLE: &str = ".cr{max-width:560px;margin:14vh auto 0;padding:0 20px}.face{font-size:40px;color:#08775a;margin-bottom:14px}.cr h1{font-size:22px;font-weight:500;margin:0 0 8px}.sub{color:#5d6a64;font-size:14px;margin:0 0 6px}.at{color:#5d6a64;font-size:12px;word-break:break-all;margin:0 0 20px}.btn{display:inline-block;background:#08775a;color:#fff;border-radius:16px;padding:7px 18px;font-size:13px;text-decoration:none}.btn:hover{background:#06604a}details{margin-top:26px;font-size:12px;color:#5d6a64}pre{white-space:pre-wrap;word-break:break-all;background:#eaf0ed;border-radius:6px;padding:8px}";
+
+/// The crash page's address for a tab that was at `url`, Servo having said `why`.
+pub fn crashed_address(en: bool, url: &str, why: &str) -> Option<url::Url> {
+    let mut u = write_page("crashed", &crashed_page(en)).ok()?;
+    // a long address or reason cut, so the query stays small
+    let cut = |s: &str, n: usize| s.chars().take(n).collect::<String>();
+    u.query_pairs_mut().append_pair("u", &cut(url, 2000)).append_pair("r", &cut(why, 300));
+    Some(u)
+}
+
+/// Whether `url` is the crash page (so a tab already there is not sent to it again).
+pub fn is_crashed_page(url: &str) -> bool {
+    url.contains("/page-crashed.html")
+}
+
 /// Writes a page of Phai Browser's own to the folder (`page-NAME.html`) and gives its address.
 pub fn write_page(name: &str, html: &str) -> std::io::Result<url::Url> {
     let dir = folder();
@@ -748,6 +782,19 @@ pub fn write_page(name: &str, html: &str) -> std::io::Result<url::Url> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_crash_page_is_thai_and_takes_its_words_as_text() {
+        let th = crashed_page(false);
+        assert!(th.contains("หน้านี้หยุดทำงาน") && th.contains("โหลดใหม่") && th.contains("lang=\"th\""));
+        let en = crashed_page(true);
+        assert!(en.contains("This page stopped working") && en.contains("lang=\"en\""));
+        // what came from the page is put in as text, and the button goes only to the web or a file
+        assert!(th.contains("textContent=u") && th.contains("textContent=r") && !th.contains("innerHTML"));
+        assert!(th.contains("/^(https?|file):/i"));
+        assert!(is_crashed_page("file:///C:/x/page-crashed.html?u=a"));
+        assert!(!is_crashed_page("https://example.com/"));
+    }
 
     #[test]
     fn places_go_to_a_file_and_come_back() {

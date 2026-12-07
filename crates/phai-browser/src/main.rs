@@ -23,6 +23,7 @@ mod markdown_inline;
 mod page;
 mod passwords;
 mod places;
+mod processes;
 
 use std::time::{Duration, Instant};
 
@@ -42,6 +43,11 @@ fn parent_console() {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // a site's own process, started by Servo (docs/security.md ส1): Servo's part only
+    if args.first().is_some_and(|a| a == "--content-process") {
+        return processes::run_child(args.get(1).cloned().unwrap_or_default());
+    }
+    processes::as_parent();
     #[cfg(windows)]
     if args.first().is_some_and(|a| a.starts_with("--") && a != "--private") {
         parent_console();

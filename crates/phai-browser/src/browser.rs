@@ -446,6 +446,35 @@ impl Browser {
         true
     }
 
+    /// The shown page stopped answering: "รอ" or "ปิดหน้านี้" asked, as Chrome asks; the question
+    /// taken away when the page answers again or another tab is shown.
+    fn ask_if_unanswering(&mut self) -> bool {
+        let Some(page) = &self.page else { return false };
+        let hung = page.unanswering(self.control.is_some());
+        let asking = self.live.dialog.as_ref().is_some_and(|d| d.buttons.first().is_some_and(|b| b.0 == "hang_end"));
+        if hung && self.live.dialog.is_none() {
+            let host = page.host();
+            let mut d = Dialog::confirm(
+                self.w("หน้านี้ไม่ตอบสนอง", "Page unresponsive"),
+                &format!("{}{}", if host.is_empty() { self.w("หน้านี้", "This page ").to_string() } else { format!("{host} ") }, self.w("ไม่ตอบสนอง จะรอต่อ หรือปิดหน้านี้ก็ได้ (แท็บอื่นไม่เป็นไร)", "is not responding. Wait for it, or exit the page (your other tabs are fine).")),
+                self.w("ปิดหน้านี้", "Exit page"),
+                self.w("รอ", "Wait"),
+            );
+            d.buttons[0].0 = "hang_end".into();
+            d.buttons[1].0 = "hang_wait".into();
+            // Escape and Enter both wait, as Chrome's default is to wait
+            d.cancel = Some(1);
+            d.top = self.page_rect().y + 6;
+            self.live.dialog = Some(d);
+            return true;
+        }
+        if asking && !hung {
+            self.live.dialog = None;
+            return true;
+        }
+        false
+    }
+
     /// A right-click menu's words in the window's language (Servo's are English).
     fn context_words(&self, label: &str) -> String {
         if self.live.english.is_some() {
@@ -969,6 +998,19 @@ input{{flex:1;font:12px Consolas,monospace;border:1px solid #cfd8d3;border-radiu
         let dir = places::folder();
         match id {
             "new_tab" => self.tab("tabs", TabHit::New),
+            // the shown page stopped answering: ended (its tab shows the crash page), or waited for
+            "hang_end" => {
+                if let Some(p) = &self.page {
+                    if p.unanswering(false) {
+                        p.end_shown();
+                    }
+                }
+            }
+            "hang_wait" => {
+                if let Some(p) = &self.page {
+                    p.wait_more();
+                }
+            }
             "new_window" => self.new_window(false),
             "private_window" => self.new_window(true),
             "history" => {
@@ -1551,7 +1593,17 @@ impl Program for Browser {
         }
         let mut news = p.tick() || tested;
         news |= self.take_control();
+        news |= self.ask_if_unanswering();
         let Some(p) = &mut self.page else { return news };
+        // a tab whose page failed (its site's process ended): the crash page, in that tab only
+        for (i, url, why) in p.take_crashed() {
+            if !places::is_crashed_page(&url) {
+                if let Some(u) = places::crashed_address(self.live.english.is_some(), &url, &why) {
+                    p.load_in(i, u);
+                }
+            }
+            news = true;
+        }
         for u in p.take_downloads() {
             self.downloads.push(crate::download::Download::start(u, crate::download::folder()));
             news = true;

@@ -1239,3 +1239,39 @@ the pointer. (Line 924's `scrollbars` / `paint_scrollbar` in browser.rs are gone
     needs `--content-process TOKEN` → `servo::run_content_process(token)` before anything else,
     and `page.rs` `opts.multiprocess = true`. On Windows Servo's child process has no sandbox
     (`components/constellation/sandboxing.rs`).
+
+## 2026-12-07, afternoon: Test262 with the fixes, ส1 a process per site
+
+- **Test262, the whole suite with the fixes**: 100,715 / 103,400 (97.4 %), 1,016 more than in the
+  morning, none worse test by test (docs/conformance.md; `2026-12-07-fixed.jsonl`).
+- **ส1 written and tried** (docs/security.md ส1, patches/servo/0023):
+  - `processes.rs`: `--content-process TOKEN` is the first thing in `main`. The child ends with
+    the browser: on Windows it waits on an inherited handle to the browser's process; on Linux
+    it uses `PR_SET_PDEATHSIG` and checks `getppid()`. `PHAI_ONE_PROCESS=1` runs everything in
+    one process.
+  - `page::style_switches()`: Stylo's switches are now set in every process. Before, a site's
+    process would have read CSS without counters, `writing-mode` and the rest.
+  - `opts.hard_fail` is off. Servo's default ended the whole browser when one page failed. The
+    test runners keep it on (`page::STOP_ON_CRASH`).
+  - The crash page `places::crashed_page` (Thai; the address and reason are in its query, put in
+    as text). It is loaded after Servo's own crash page, which would otherwise replace it.
+  - The hang question (`Page::unanswering`): a script of nothing is sent every 2 s; if none is
+    answered within 15 s while nothing is heard from the page, "รอ / ปิดหน้านี้" is asked.
+    "ปิดหน้านี้" calls `WebView::end_process`.
+  - Servo (0023):
+    - A child that cannot start, or never connects, runs in the browser's process instead of
+      panicking.
+    - A process that ends shows the crash page at once.
+    - `EndContentProcess` is a new message (what `WebView::end_process` sends).
+    - `frame-ancestors` no longer panics on an opaque origin.
+  - Tried on Windows:
+    - A page with frames of two sites runs in 4 processes; all end with the window.
+    - A killed site process shows the crash page; the browser goes on.
+    - A looping page gets the question after 15 s, and "ปิดหน้านี้" works.
+  - `cargo test --release -p phai-browser`: 17 passed.
+- **Next in ส1**:
+  - A limit on processes for hundreds of tabs.
+  - A "sad frame" for a frame's own process. Today a failed frame takes its whole tab to the
+    crash page.
+  - WPT and the sites list in this mode.
+  - Then ส2 (phai-box).
