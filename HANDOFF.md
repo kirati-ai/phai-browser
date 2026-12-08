@@ -1312,3 +1312,11 @@ the pointer. (Line 924's `scrollbars` / `paint_scrollbar` in browser.rs are gone
     child is made (Servo's `sandboxing.rs`, Windows branch), with Servo's named pipes opened to
     it. Then the person's files are walled as on Linux.
   - Then ส4 (COOP/COEP, `SharedArrayBuffer`), ส5, ส6 and ส7, in order (docs/security.md).
+
+## 2026-12-09: Phai Studio's string tables (phai-os's session, the mother changing her children)
+
+phai-studio f779bff: a Phai form's other languages are tables beside it (`browser.en.phs`, `key = words`; keys
+`<id>.Text`, `menu.main.<id>`), built into `browser_ui.rs` (`set_language(&mut live, "en")`, `words("en")`). `text_en`
+and `label_en` in browser.phf still give the English when no table does. `Live::english` (a table by id) is gone:
+browser.rs now calls `set_language` and asks `live.english()` (30e0ab6). Built here (20 min, Servo cached); the
+browser's own tests were not run. `phai-studio --words en crates/phai-browser/src/browser.phf` writes a whole table.
