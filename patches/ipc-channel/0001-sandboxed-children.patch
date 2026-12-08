@@ -1,0 +1,925 @@
+diff --git a/src/platform/windows/broker.rs b/src/platform/windows/broker.rs
+new file mode 100644
+index 0000000..8602d7b
+--- /dev/null
++++ b/src/platform/windows/broker.rs
+@@ -0,0 +1,534 @@
++// Copyright 2026 The Servo Project Developers. See the COPYRIGHT
++// file at the top-level directory of this distribution.
++//
++// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
++// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
++// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
++// option. This file may not be copied, modified, or distributed
++// except according to those terms.
++
++//! A handle broker, for children in an AppContainer.
++//!
++//! Sending a channel or shared memory puts handles into the receiving process
++//! (`DuplicateHandle`, which needs `PROCESS_DUP_HANDLE` on it), or leaves them in the sender for
++//! the receiver to take (`recover_handles`). A sandboxed child may not open a process above it;
++//! two children in the same AppContainer must not open each other at all (with
++//! `PROCESS_DUP_HANDLE` one could take every handle the other has); and a sender cannot know
++//! its receiver anyway (a pipe's server process is the one that made it, and its receiving end
++//! may since have been sent to another process, a child in a container among them).
++//!
++//! So wherever there is a broker (the parent outside the container, which may open every
++//! child), a sender that leaves handles in its own process *offers* them under a ticket, a
++//! random number it puts in the message. Whoever receives the message, and only they, have the
++//! ticket: a receiver in the container *redeems* it, and the broker moves exactly those handles
++//! into it (from a child of the same container, or from the parent itself); a receiver whose
++//! handles they already are (the sender itself) or that can take them itself (the parent)
++//! *forgets* the offer. A child can never take handles that were not offered, never from another
++//! process of the person's, and never put any into the parent. The broker knows who asks from the
++//! pipe (`GetNamedPipeClientProcessId`), never from what they say. A child's offers are dropped
++//! with its connection; at most `MOST_OFFERS` wait for each child and for the parent, the oldest
++//! dropped first (their handles stay where they are, as a message never read always left them).
++//!
++//! Offers and forgets are sent without waiting for an answer (a send to a process's own pipe
++//! costs one write); a redeem waits for its answer, and for an offer still on its way (from
++//! another pipe) up to `OFFER_WAIT`.
++//!
++//! `IPC_CHANNEL_BROKER` names the pipe: the parent sets it before starting children, which
++//! inherit it. A process outside an AppContainer that has it serves it; one inside uses it.
++//!
++//! Requests (little-endian): `1, ticket: u64, count: u32, handles: u64...` (offer);
++//! `3, ticket: u64` (forget); `2, ticket: u64, count: u32` (redeem), answered `0, handles:
++//! u64...` (their values in the asker) or a non-zero code alone. All or nothing.
++
++use std::collections::{HashMap, VecDeque};
++use std::ffi::c_void;
++use std::fs::File;
++use std::io::{Read, Write};
++use std::os::windows::io::FromRawHandle;
++use std::sync::{Condvar, LazyLock, Mutex};
++use std::time::Duration;
++
++type Handle = *mut c_void;
++
++extern "system" {
++    fn CreateNamedPipeW(
++        name: *const u16,
++        open: u32,
++        mode: u32,
++        max: u32,
++        out: u32,
++        inn: u32,
++        timeout: u32,
++        sa: *const c_void,
++    ) -> Handle;
++    fn ConnectNamedPipe(pipe: Handle, overlapped: *mut c_void) -> i32;
++    fn GetNamedPipeClientProcessId(pipe: Handle, pid: *mut u32) -> i32;
++    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
++    fn CloseHandle(h: Handle) -> i32;
++    fn DuplicateHandle(
++        sp: Handle,
++        s: Handle,
++        tp: Handle,
++        t: *mut Handle,
++        access: u32,
++        inherit: i32,
++        options: u32,
++    ) -> i32;
++    fn GetLastError() -> u32;
++}
++
++#[link(name = "advapi32")]
++extern "system" {
++    fn OpenProcessToken(process: Handle, access: u32, token: *mut Handle) -> i32;
++    fn GetTokenInformation(
++        token: Handle,
++        class: u32,
++        info: *mut c_void,
++        size: u32,
++        needed: *mut u32,
++    ) -> i32;
++    fn EqualSid(a: *mut c_void, b: *mut c_void) -> i32;
++}
++
++const PROCESS_DUP_HANDLE: u32 = 0x0040;
++const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
++const DUPLICATE_CLOSE_SOURCE: u32 = 1;
++const DUPLICATE_SAME_ACCESS: u32 = 2;
++const PIPE_ACCESS_DUPLEX: u32 = 3;
++const PIPE_REJECT_REMOTE_CLIENTS: u32 = 8;
++const PIPE_UNLIMITED_INSTANCES: u32 = 255;
++const ERROR_PIPE_CONNECTED: u32 = 535;
++/// More handles than any one message carries: a request past it ends the connection.
++const MOST_HANDLES: u32 = 4096;
++/// Offers one child may have waiting.
++const MOST_OFFERS: usize = 65536;
++const OFFER: u32 = 1;
++const REDEEM: u32 = 2;
++const FORGET: u32 = 3;
++/// How long a redeem waits for its offer, sent by another process on another pipe.
++const OFFER_WAIT: Duration = Duration::from_secs(2);
++const REFUSED: u32 = 1;
++const FAILED: u32 = 2;
++
++fn pipe_name() -> Option<String> {
++    std::env::var("IPC_CHANNEL_BROKER").ok().filter(|n| !n.is_empty())
++}
++
++#[repr(C)]
++struct SecurityAttributes {
++    length: u32,
++    descriptor: *mut c_void,
++    inherit: i32,
++}
++
++struct Offer {
++    from: u32,
++    handles: Vec<u64>,
++}
++
++/// The broker's offers, by ticket; told when one comes.
++static OFFERS: LazyLock<(Mutex<HashMap<u64, Offer>>, Condvar)> = LazyLock::new(Default::default);
++/// The parent's own offers, oldest first.
++static OWN_OFFERS: LazyLock<Mutex<VecDeque<u64>>> = LazyLock::new(Default::default);
++
++/// In a process outside a container: serves the broker if it is named (once; started by the
++/// first channel made, before any child can need it).
++pub(super) static SERVED: LazyLock<bool> = LazyLock::new(|| {
++    if *super::IN_APP_CONTAINER {
++        return false;
++    }
++    let Some(name) = pipe_name() else {
++        return false;
++    };
++    let name = format!(r"\\.\pipe\{name}");
++    std::thread::Builder::new()
++        .name("IpcHandleBroker".to_owned())
++        .spawn(move || serve(name))
++        .is_ok()
++});
++
++/// Each child that connects gets a thread of its own, until it goes.
++fn serve(name: String) {
++    let w: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
++    loop {
++        // the descriptor that lets the container in (IPC_CHANNEL_PIPE_SDDL), as every pipe
++        let sa = super::PIPE_SECURITY.as_ref().map(|security| SecurityAttributes {
++            length: std::mem::size_of::<SecurityAttributes>() as u32,
++            descriptor: security.0,
++            inherit: 0,
++        });
++        // SAFETY: a NUL-ended name; attributes that live through the call
++        let pipe = unsafe {
++            CreateNamedPipeW(
++                w.as_ptr(),
++                PIPE_ACCESS_DUPLEX,
++                PIPE_REJECT_REMOTE_CLIENTS,
++                PIPE_UNLIMITED_INSTANCES,
++                4096,
++                4096,
++                0,
++                sa.as_ref()
++                    .map_or(std::ptr::null(), |a| a as *const SecurityAttributes as *const c_void),
++            )
++        };
++        if pipe as isize == -1 {
++            // the name taken by something else, or the system out of pipes: no broker
++            return;
++        }
++        // SAFETY: the instance just made; a client already there is connected too
++        let connected = unsafe {
++            ConnectNamedPipe(pipe, std::ptr::null_mut()) != 0 ||
++                GetLastError() == ERROR_PIPE_CONNECTED
++        };
++        if !connected {
++            unsafe { CloseHandle(pipe) };
++            continue;
++        }
++        let pipe = pipe as usize;
++        let _ = std::thread::Builder::new()
++            .name("IpcHandleBrokerClient".to_owned())
++            .spawn(move || answer(pipe as Handle));
++    }
++}
++
++fn read_u32(file: &mut File) -> Option<u32> {
++    let mut b = [0u8; 4];
++    file.read_exact(&mut b).ok()?;
++    Some(u32::from_le_bytes(b))
++}
++
++fn read_u64(file: &mut File) -> Option<u64> {
++    let mut b = [0u8; 8];
++    file.read_exact(&mut b).ok()?;
++    Some(u64::from_le_bytes(b))
++}
++
++/// Answers one child's requests until it goes; then drops the offers it left.
++fn answer(pipe: Handle) {
++    let mut asker = 0u32;
++    // SAFETY: a connected instance of the broker's pipe
++    if unsafe { GetNamedPipeClientProcessId(pipe, &mut asker) } == 0 {
++        unsafe { CloseHandle(pipe) };
++        return;
++    }
++    // SAFETY: the instance is this thread's alone from here; the File closes it
++    let mut file = unsafe { File::from_raw_handle(pipe as _) };
++    let mut mine: VecDeque<u64> = VecDeque::new();
++    loop {
++        let Some(op) = read_u32(&mut file) else { break };
++        match op {
++            OFFER => {
++                let (Some(ticket), Some(count)) = (read_u64(&mut file), read_u32(&mut file)) else {
++                    break;
++                };
++                if ticket == 0 || count == 0 || count > MOST_HANDLES {
++                    break;
++                }
++                let mut handles = Vec::with_capacity(count as usize);
++                for _ in 0..count {
++                    let Some(h) = read_u64(&mut file) else { break };
++                    handles.push(h);
++                }
++                if handles.len() != count as usize {
++                    break;
++                }
++                let (offers, came) = &*OFFERS;
++                let mut offers = offers.lock().unwrap_or_else(|e| e.into_inner());
++                // a ticket already there is never replaced (it is someone else's)
++                if offers.contains_key(&ticket) {
++                    continue;
++                }
++                offers.insert(ticket, Offer { from: asker, handles });
++                mine.push_back(ticket);
++                while mine.len() > MOST_OFFERS {
++                    if let Some(old) = mine.pop_front() {
++                        offers.remove(&old);
++                    }
++                }
++                came.notify_all();
++            },
++            FORGET => {
++                let Some(ticket) = read_u64(&mut file) else { break };
++                let (offers, _) = &*OFFERS;
++                let mut offers = offers.lock().unwrap_or_else(|e| e.into_inner());
++                // only its own
++                if offers.get(&ticket).is_some_and(|o| o.from == asker) {
++                    offers.remove(&ticket);
++                }
++            },
++            REDEEM => {
++                let (Some(ticket), Some(count)) = (read_u64(&mut file), read_u32(&mut file)) else {
++                    break;
++                };
++                let reply = match take_offer(ticket) {
++                    Some(offer) if offer.handles.len() == count as usize => {
++                        match move_between(offer.from, asker, &offer.handles) {
++                            Ok(moved) => {
++                                let mut r = 0u32.to_le_bytes().to_vec();
++                                for h in moved {
++                                    r.extend_from_slice(&h.to_le_bytes());
++                                }
++                                r
++                            },
++                            Err(code) => code.to_le_bytes().to_vec(),
++                        }
++                    },
++                    // unknown, already redeemed, or not what the message says
++                    _ => REFUSED.to_le_bytes().to_vec(),
++                };
++                if file.write_all(&reply).is_err() {
++                    break;
++                }
++            },
++            _ => break,
++        }
++    }
++    let (offers, _) = &*OFFERS;
++    let mut offers = offers.lock().unwrap_or_else(|e| e.into_inner());
++    for ticket in mine {
++        offers.remove(&ticket);
++    }
++}
++
++/// The offer under `ticket`, taken; waited for a while when it has not come yet.
++fn take_offer(ticket: u64) -> Option<Offer> {
++    let (offers, came) = &*OFFERS;
++    let mut guard = offers.lock().unwrap_or_else(|e| e.into_inner());
++    let start = std::time::Instant::now();
++    loop {
++        if let Some(offer) = guard.remove(&ticket) {
++            return Some(offer);
++        }
++        let left = OFFER_WAIT.checked_sub(start.elapsed())?;
++        guard = came.wait_timeout(guard, left).unwrap_or_else(|e| e.into_inner()).0;
++    }
++}
++
++/// A ticket no one can guess (never 0).
++fn new_ticket() -> u64 {
++    loop {
++        let (a, b) = uuid::Uuid::new_v4().as_u64_pair();
++        let t = a ^ b.rotate_left(17);
++        if t != 0 {
++            return t;
++        }
++    }
++}
++
++/// Whether a process is in an AppContainer.
++fn in_a_container(process: Handle) -> bool {
++    same_container(process, process)
++}
++
++/// Whether two processes are in the same AppContainer.
++fn same_container(a: Handle, b: Handle) -> bool {
++    let sid = |process: Handle, buf: &mut [u64; 16]| -> *mut c_void {
++        // SAFETY: a process handle with PROCESS_QUERY_LIMITED_INFORMATION; its token queried for
++        // TokenAppContainerSid (31) into a buffer large enough for any SID
++        unsafe {
++            let mut token = std::ptr::null_mut();
++            if OpenProcessToken(process, 8, &mut token) == 0 {
++                return std::ptr::null_mut();
++            }
++            let mut needed = 0;
++            let ok = GetTokenInformation(token, 31, buf.as_mut_ptr().cast(), 128, &mut needed) != 0;
++            CloseHandle(token);
++            if ok {
++                *(buf.as_ptr() as *const *mut c_void)
++            } else {
++                std::ptr::null_mut()
++            }
++        }
++    };
++    let (mut ba, mut bb) = ([0u64; 16], [0u64; 16]);
++    let (sa, sb) = (sid(a, &mut ba), sid(b, &mut bb));
++    // SAFETY: two SIDs inside the buffers just filled
++    !sa.is_null() && !sb.is_null() && unsafe { EqualSid(sa, sb) } != 0
++}
++
++/// Moves `handles` from `from` into `to`, both in the same AppContainer (or the same process:
++/// nothing to move): their values there, or an error code.
++/// `IPC_CHANNEL_BROKER_TRACE` set: what the broker and its users do, on stderr.
++pub(super) static TRACE: LazyLock<bool> =
++    LazyLock::new(|| std::env::var_os("IPC_CHANNEL_BROKER_TRACE").is_some());
++
++macro_rules! trace {
++    ($($t:tt)*) => { if *TRACE { eprintln!("[broker {}] {}", std::process::id(), format!($($t)*)); } };
++}
++
++fn move_between(from: u32, to: u32, handles: &[u64]) -> Result<Vec<u64>, u32> {
++    trace!("move {handles:x?} from {from} to {to}");
++    if from == to {
++        return Ok(handles.to_vec());
++    }
++    // never into the parent; out of it only what it offered itself
++    if to == std::process::id() {
++        return Err(REFUSED);
++    }
++    let from_here = from == std::process::id();
++    // SAFETY: processes opened here and closed here; handles duplicated between them, the
++    // copies closed again if any one fails, the sources closed only once all are moved
++    unsafe {
++        let access = PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION;
++        let source = OpenProcess(access, 0, from);
++        if source.is_null() {
++            return Err(FAILED);
++        }
++        let target = OpenProcess(access, 0, to);
++        if target.is_null() {
++            CloseHandle(source);
++            return Err(FAILED);
++        }
++        let allowed = if from_here { in_a_container(target) } else { same_container(source, target) };
++        let result = if !allowed {
++            Err(REFUSED)
++        } else {
++            let mut moved = Vec::with_capacity(handles.len());
++            for &h in handles {
++                let mut copy = std::ptr::null_mut();
++                if DuplicateHandle(source, h as Handle, target, &mut copy, 0, 0, DUPLICATE_SAME_ACCESS) ==
++                    0
++                {
++                    break;
++                }
++                moved.push(copy as u64);
++            }
++            if moved.len() != handles.len() {
++                for &c in &moved {
++                    DuplicateHandle(
++                        target,
++                        c as Handle,
++                        std::ptr::null_mut(),
++                        std::ptr::null_mut(),
++                        0,
++                        0,
++                        DUPLICATE_CLOSE_SOURCE,
++                    );
++                }
++                Err(FAILED)
++            } else {
++                for &h in handles {
++                    DuplicateHandle(
++                        source,
++                        h as Handle,
++                        std::ptr::null_mut(),
++                        std::ptr::null_mut(),
++                        0,
++                        0,
++                        DUPLICATE_CLOSE_SOURCE,
++                    );
++                }
++                Ok(moved)
++            }
++        };
++        CloseHandle(source);
++        CloseHandle(target);
++        result
++    }
++}
++
++/// One request sent; with `answer_words`, its answer read (the first word 0, then that many
++/// u64s); without, nothing waited for.
++fn send(request: &[u8], answer_words: Option<usize>) -> Option<Vec<u64>> {
++    let mut guard = CONNECTION.lock().ok()?;
++    let file = guard.as_mut()?;
++    let asked = (|| -> std::io::Result<Option<Vec<u64>>> {
++        file.write_all(request)?;
++        let Some(words) = answer_words else {
++            return Ok(Some(Vec::new()));
++        };
++        let mut code = [0u8; 4];
++        file.read_exact(&mut code)?;
++        if u32::from_le_bytes(code) != 0 {
++            return Ok(None);
++        }
++        let mut raw = vec![0u8; words * 8];
++        file.read_exact(&mut raw)?;
++        Ok(Some(
++            raw.chunks_exact(8)
++                .map(|c| u64::from_le_bytes(c.try_into().unwrap()))
++                .collect(),
++        ))
++    })();
++    match asked {
++        Ok(answer) => answer,
++        Err(_) => {
++            // the broker is gone (the parent ending): not asked again
++            *guard = None;
++            None
++        },
++    }
++}
++
++/// In a child: the connection to the broker, made at its first use (none: no broker named, or
++/// it could not be reached).
++static CONNECTION: LazyLock<Mutex<Option<File>>> = LazyLock::new(|| {
++    let file = pipe_name().filter(|_| *super::IN_APP_CONTAINER).and_then(|name| {
++        std::fs::OpenOptions::new()
++            .read(true)
++            .write(true)
++            .open(format!(r"\\.\pipe\{name}"))
++            .ok()
++    });
++    Mutex::new(file)
++});
++
++/// `handles`, left in this process, offered to whoever receives the message: the ticket. None
++/// where there is no broker.
++pub(super) fn offer(handles: &[u64]) -> Option<u64> {
++    trace!("offer {handles:x?}");
++    if handles.is_empty() || handles.len() > MOST_HANDLES as usize {
++        return None;
++    }
++    let ticket = new_ticket();
++    if *SERVED {
++        // the parent's own: kept here
++        let (offers, came) = &*OFFERS;
++        let mut offers = offers.lock().unwrap_or_else(|e| e.into_inner());
++        offers.insert(ticket, Offer { from: std::process::id(), handles: handles.to_vec() });
++        let mut own = OWN_OFFERS.lock().unwrap_or_else(|e| e.into_inner());
++        own.push_back(ticket);
++        while own.len() > MOST_OFFERS {
++            if let Some(old) = own.pop_front() {
++                offers.remove(&old);
++            }
++        }
++        came.notify_all();
++        return Some(ticket);
++    }
++    if !*super::IN_APP_CONTAINER {
++        return None;
++    }
++    let mut request = OFFER.to_le_bytes().to_vec();
++    request.extend_from_slice(&ticket.to_le_bytes());
++    request.extend_from_slice(&(handles.len() as u32).to_le_bytes());
++    for h in handles {
++        request.extend_from_slice(&h.to_le_bytes());
++    }
++    send(&request, None).map(|_| ticket)
++}
++
++/// The offer under `ticket` let go: the handles were the receiver's own, or it took them itself.
++pub(super) fn forget(ticket: u64) {
++    trace!("forget {ticket:x}");
++    if *SERVED {
++        let (offers, _) = &*OFFERS;
++        offers.lock().unwrap_or_else(|e| e.into_inner()).remove(&ticket);
++        return;
++    }
++    if *super::IN_APP_CONTAINER {
++        let mut request = FORGET.to_le_bytes().to_vec();
++        request.extend_from_slice(&ticket.to_le_bytes());
++        let _ = send(&request, None);
++    }
++}
++
++/// In a child: the handles offered under `ticket` (`count` of them), moved into this process;
++/// their values here.
++pub(super) fn redeem(ticket: u64, count: usize) -> Option<Vec<u64>> {
++    trace!("redeem {ticket:x}");
++    let mut request = REDEEM.to_le_bytes().to_vec();
++    request.extend_from_slice(&ticket.to_le_bytes());
++    request.extend_from_slice(&(count as u32).to_le_bytes());
++    send(&request, Some(count))
++}
+diff --git a/src/platform/windows/mod.rs b/src/platform/windows/mod.rs
+index 009d32f..846e08b 100644
+--- a/src/platform/windows/mod.rs
++++ b/src/platform/windows/mod.rs
+@@ -36,6 +36,7 @@ use windows::{
+             ERROR_BROKEN_PIPE, ERROR_IO_INCOMPLETE, ERROR_IO_PENDING, ERROR_NOT_FOUND,
+             ERROR_NO_DATA, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
+         },
++        Security::SECURITY_ATTRIBUTES,
+         Storage::FileSystem::{
+             CreateFileA, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OVERLAPPED,
+             FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_MODE, OPEN_EXISTING,
+@@ -63,6 +64,7 @@ use windows::{
+ };
+ 
+ mod aliased_cell;
++mod broker;
+ 
+ use self::aliased_cell::AliasedCell;
+ 
+@@ -78,6 +80,45 @@ pub enum OsTrySelectError {
+ }
+ 
+ static CURRENT_PROCESS_ID: LazyLock<u32> = LazyLock::new(std::process::id);
++
++/// The security every pipe this process makes is given, from `IPC_CHANNEL_PIPE_SDDL` (a security
++/// descriptor in SDDL), read once: so a sandboxed child (low integrity, or an AppContainer)
++/// can be let open the pipes its parent made, which the default security refuses it. Not
++/// set, or not a descriptor Windows reads: the default security, as before. The descriptor is
++/// kept for the life of the process.
++static PIPE_SECURITY: LazyLock<Option<PipeSecurity>> = LazyLock::new(|| {
++    let sddl = env::var("IPC_CHANNEL_PIPE_SDDL").ok()?;
++    let wide: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
++    let mut descriptor: *mut std::ffi::c_void = ptr::null_mut();
++    // SAFETY: a NUL-ended UTF-16 string; Windows allocates the descriptor, never freed
++    let ok = unsafe {
++        ConvertStringSecurityDescriptorToSecurityDescriptorW(
++            wide.as_ptr(),
++            1, // SDDL_REVISION_1
++            &mut descriptor,
++            ptr::null_mut(),
++        )
++    };
++    (ok != 0 && !descriptor.is_null()).then_some(PipeSecurity(descriptor))
++});
++
++struct PipeSecurity(*mut std::ffi::c_void);
++// SAFETY: a security descriptor only read, never changed after it is made
++unsafe impl Send for PipeSecurity {}
++unsafe impl Sync for PipeSecurity {}
++
++#[link(name = "advapi32")]
++extern "system" {
++    fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
++        sddl: *const u16,
++        revision: u32,
++        descriptor: *mut *mut std::ffi::c_void,
++        size: *mut u32,
++    ) -> i32;
++}
++
++/// `ERROR_ACCESS_DENIED` as the `windows` crate gives it.
++const ACCESS_DENIED: HRESULT = HRESULT(0x8007_0005_u32 as i32);
+ static CURRENT_PROCESS_HANDLE: LazyLock<WinHandle> =
+     LazyLock::new(|| WinHandle::new(unsafe { GetCurrentProcess() }));
+ 
+@@ -129,8 +170,10 @@ const MAX_FRAGMENT_SIZE: usize = 64 * 1024;
+ const PIPE_BUFFER_SIZE: usize = MAX_FRAGMENT_SIZE + 4 * 1024;
+ 
+ pub fn channel() -> Result<(OsIpcSender, OsIpcReceiver), WinError> {
++    // the handle broker served before any child can need it (`broker.rs`)
++    let _ = *broker::SERVED;
+     let pipe_id = make_pipe_id();
+-    let pipe_name = make_pipe_name(&pipe_id);
++    let pipe_name = make_pipe_name(&pipe_id, true);
+ 
+     let receiver = OsIpcReceiver::new_named(&pipe_name)?;
+     let sender = OsIpcSender::connect_named(&pipe_name)?;
+@@ -151,6 +194,12 @@ unsafe fn create_duplex(pipe_name: &CString) -> Result<HANDLE, WinError> {
+         None,
+     )
+     .or_else(|_| {
++        // made here and borrowed below, so it lives through the call
++        let attributes = PIPE_SECURITY.as_ref().map(|security| SECURITY_ATTRIBUTES {
++            nLength: mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
++            lpSecurityDescriptor: security.0,
++            bInheritHandle: false.into(),
++        });
+         CreateNamedPipeA(
+             PCSTR::from_raw(pipe_name.as_ptr() as *const u8),
+             PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+@@ -161,7 +210,7 @@ unsafe fn create_duplex(pipe_name: &CString) -> Result<HANDLE, WinError> {
+             0,
+             PIPE_BUFFER_SIZE as u32,
+             0, // default timeout for WaitNamedPipe (0 == 50ms as default)
+-            None,
++            attributes.as_ref().map(|a| a as *const SECURITY_ATTRIBUTES),
+         )
+     })
+ }
+@@ -246,6 +295,8 @@ struct OutOfBandMessage {
+     channel_handles: Vec<isize>,
+     shmem_handles: Vec<(isize, u64)>, // handle and size
+     big_data_receiver_handle: Option<(isize, u64)>, // handle and size
++    /// The broker's ticket for handles left in the sender's process (0: none; `broker.rs`).
++    ticket: u64,
+ }
+ 
+ impl OutOfBandMessage {
+@@ -255,6 +306,29 @@ impl OutOfBandMessage {
+             channel_handles: vec![],
+             shmem_handles: vec![],
+             big_data_receiver_handle: None,
++            ticket: 0,
++        }
++    }
++
++    /// Every handle it carries, in one order (channels, shared memory, the big data receiver).
++    fn handle_values(&self) -> Vec<u64> {
++        let mut handles: Vec<u64> = self.channel_handles.iter().map(|&h| h as u64).collect();
++        handles.extend(self.shmem_handles.iter().map(|&(h, _)| h as u64));
++        handles.extend(self.big_data_receiver_handle.iter().map(|&(h, _)| h as u64));
++        handles
++    }
++
++    /// The handles replaced, in the order `handle_values` gives them.
++    fn set_handle_values(&mut self, values: &[u64]) {
++        let mut values = values.iter().copied();
++        for h in self.channel_handles.iter_mut() {
++            *h = values.next().unwrap_or(0) as _;
++        }
++        for (h, _) in self.shmem_handles.iter_mut() {
++            *h = values.next().unwrap_or(0) as _;
++        }
++        if let Some((h, _)) = self.big_data_receiver_handle.as_mut() {
++            *h = values.next().unwrap_or(0) as _;
+         }
+     }
+ 
+@@ -266,7 +340,42 @@ impl OutOfBandMessage {
+ 
+     /// Recover handles that are no longer valid in the current process via duplication.
+     /// Duplicates the handle from the target process to the current process.
++    ///
++    /// When the handles were left in this process's own (sent to it, or by a sender that could
++    /// not reach it: see `get_pipe_server_process_handle_and_pid`), they are valid here already.
++    /// Otherwise they are moved: closed in the process they were in (nothing there uses them).
++    ///
++    /// Handles a sandboxed sender left in its own process under a ticket (`broker.rs`): a
++    /// receiver in a container redeems the ticket with the broker; one outside takes them
++    /// itself, and the ticket is forgotten.
+     fn recover_handles(&mut self) -> Result<(), WinError> {
++        if *broker::TRACE {
++            eprintln!(
++                "[broker {}] recover ticket {:x} from pid {} {:x?}",
++                std::process::id(),
++                self.ticket,
++                self.target_process_id,
++                self.handle_values()
++            );
++        }
++        if self.ticket != 0 {
++            if self.target_process_id == *CURRENT_PROCESS_ID {
++                // they were in this process all along: the offer let go
++                broker::forget(self.ticket);
++                return Ok(());
++            }
++            if *IN_APP_CONTAINER {
++                let values = broker::redeem(self.ticket, self.handle_values().len())
++                    .ok_or_else(|| WinError::from_hresult(ACCESS_DENIED))?;
++                self.set_handle_values(&values);
++                return Ok(());
++            }
++            // outside: taken below, and the offer let go
++            broker::forget(self.ticket);
++        }
++        if self.target_process_id == *CURRENT_PROCESS_ID {
++            return Ok(());
++        }
+         // get current process id and target process.
+         let current_process = unsafe { GetCurrentProcess() };
+         let target_process =
+@@ -283,7 +392,7 @@ impl OutOfBandMessage {
+                     &mut new_handle,
+                     0,
+                     false,
+-                    DUPLICATE_SAME_ACCESS,
++                    DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE,
+                 )?;
+             }
+             *handle = new_handle.0 as isize;
+@@ -300,7 +409,7 @@ impl OutOfBandMessage {
+                     &mut new_handle,
+                     0,
+                     false,
+-                    DUPLICATE_SAME_ACCESS,
++                    DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE,
+                 )?;
+             }
+             *handle = new_handle.0 as isize;
+@@ -317,7 +426,7 @@ impl OutOfBandMessage {
+                     &mut new_handle,
+                     0,
+                     false,
+-                    DUPLICATE_SAME_ACCESS,
++                    DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE,
+                 )?;
+             }
+             *handle = new_handle.0 as isize;
+@@ -339,6 +448,7 @@ impl serde_core::Serialize for OutOfBandMessage {
+             &self.channel_handles,
+             &self.shmem_handles,
+             &self.big_data_receiver_handle,
++            self.ticket,
+         )
+             .serialize(serializer)
+     }
+@@ -349,13 +459,14 @@ impl<'de> serde_core::Deserialize<'de> for OutOfBandMessage {
+     where
+         D: serde_core::Deserializer<'de>,
+     {
+-        let (target_process_id, channel_handles, shmem_handles, big_data_receiver_handle) =
++        let (target_process_id, channel_handles, shmem_handles, big_data_receiver_handle, ticket) =
+             serde_core::Deserialize::deserialize(deserializer)?;
+         Ok(OutOfBandMessage {
+             target_process_id,
+             channel_handles,
+             shmem_handles,
+             big_data_receiver_handle,
++            ticket,
+         })
+     }
+ }
+@@ -364,9 +475,41 @@ fn make_pipe_id() -> Uuid {
+     Uuid::new_v4()
+ }
+ 
+-fn make_pipe_name(pipe_id: &Uuid) -> CString {
+-    CString::new(format!("\\\\.\\pipe\\rust-ipc-{}", pipe_id)).unwrap()
+-}
++fn make_pipe_name(pipe_id: &Uuid, this_process_only: bool) -> CString {
++    // A process in an AppContainer may make pipes only in its container's own namespace
++    // (`LOCAL\`). The pipes of `channel()` serve only this process by name (they reach others
++    // as handles), so they are made there. A name given from or to another process (a one-shot
++    // server's, `connect`) is the machine's: a server is never made inside a container, and a
++    // contained child connects to its parent's by the machine's name.
++    let local = if this_process_only && *IN_APP_CONTAINER { "LOCAL\\" } else { "" };
++    CString::new(format!("\\\\.\\pipe\\{}rust-ipc-{}", local, pipe_id)).unwrap()
++}
++
++/// Whether this process runs in an AppContainer (its token says so), read once.
++static IN_APP_CONTAINER: LazyLock<bool> = LazyLock::new(|| {
++    #[link(name = "advapi32")]
++    extern "system" {
++        fn OpenProcessToken(process: HANDLE, access: u32, token: *mut HANDLE) -> i32;
++        fn GetTokenInformation(
++            token: HANDLE,
++            class: u32,
++            info: *mut std::ffi::c_void,
++            size: u32,
++            needed: *mut u32,
++        ) -> i32;
++    }
++    // SAFETY: this process's token (TOKEN_QUERY), asked for TokenIsAppContainer (29), a u32
++    unsafe {
++        let mut token = HANDLE::default();
++        if OpenProcessToken(GetCurrentProcess(), 8, &mut token) == 0 {
++            return false;
++        }
++        let (mut is, mut needed) = (0u32, 0u32);
++        let ok = GetTokenInformation(token, 29, (&mut is as *mut u32).cast(), 4, &mut needed) != 0;
++        let _ = CloseHandle(token);
++        ok && is != 0
++    }
++});
+ 
+ /// Duplicate a given handle from this process to the target one, passing the
+ /// given flags to DuplicateHandle.
+@@ -1019,7 +1162,9 @@ impl MessageReader {
+         unsafe {
+             assert!(self.entry_id.is_none());
+ 
+-            let completion_key = self.handle.as_raw().0;
++            // the entry's id (plus one: never 0), never reused: a late notice for a reader that
++            // is gone can never be taken for another that has its handle's number since
++            let completion_key = entry_id + 1;
+             CreateIoCompletionPort(
+                 self.handle.as_raw(),
+                 Some(iocp.as_raw()),
+@@ -1309,7 +1454,7 @@ impl Clone for OsIpcSender {
+ 
+ impl OsIpcSender {
+     pub fn connect(name: String) -> Result<OsIpcSender, WinError> {
+-        let pipe_name = make_pipe_name(&Uuid::parse_str(&name).unwrap());
++        let pipe_name = make_pipe_name(&Uuid::parse_str(&name).unwrap(), false);
+         OsIpcSender::connect_named(&pipe_name)
+     }
+ 
+@@ -1346,9 +1491,18 @@ impl OsIpcSender {
+                 return Ok((WinHandle::new(CURRENT_PROCESS_HANDLE.as_raw()), server_pid));
+             }
+ 
+-            let raw_handle = OpenProcess(PROCESS_DUP_HANDLE, false, server_pid)?;
+-
+-            Ok((WinHandle::new(raw_handle), server_pid))
++            match OpenProcess(PROCESS_DUP_HANDLE, false, server_pid) {
++                Ok(raw_handle) => Ok((WinHandle::new(raw_handle), server_pid)),
++                // A sandboxed sender (low integrity, an AppContainer) may not put handles in a
++                // process above it. They stay in this process instead, under this process's id,
++                // and the receiver takes them from here (`recover_handles`), which a process
++                // above may do.
++                Err(error) if error.code() == ACCESS_DENIED => Ok((
++                    WinHandle::new(CURRENT_PROCESS_HANDLE.as_raw()),
++                    *CURRENT_PROCESS_ID,
++                )),
++                Err(error) => Err(error),
++            }
+         }
+     }
+ 
+@@ -1456,6 +1610,19 @@ impl OsIpcSender {
+                 None
+             };
+ 
++        // Handles left in this process: for a receiver it may not reach (see
++        // `get_pipe_server_process_handle_and_pid`), or for the pipe's server, this process,
++        // whose receiving end may since have gone to a child in a container, which cannot take
++        // them from here. Where there is a broker they are offered to it under a ticket only the
++        // message's receiver has (`broker.rs`); the receiver redeems it, or, when the handles
++        // are its own already, lets the offer go. No broker: as before.
++        if oob.needs_to_be_sent() && oob.target_process_id == *CURRENT_PROCESS_ID {
++            oob.ticket = broker::offer(&oob.handle_values()).unwrap_or(0);
++            if *broker::TRACE {
++                eprintln!("[broker {}] ticket {:x} to pid {}", std::process::id(), oob.ticket, oob.target_process_id);
++            }
++        }
++
+         // If we need to send OOB data, serialize it
+         let mut oob_data: Vec<u8> = vec![];
+         if oob.needs_to_be_sent() {
+@@ -1655,18 +1822,24 @@ impl OsIpcReceiverSet {
+             assert!(!ov_ptr.is_null());
+             assert!(completion_key != 0);
+ 
+-            // Find the matching receiver
+-            let (reader_index, _) = self
++            // Find the matching receiver. None: a late notice for a reader this set has
++            // already let go (a sender that ended while the read was being started again gives
++            // the pipe's end twice, "broken pipe"): the kernel has finished with that read, so
++            // the notice is passed over (never its OVERLAPPED) and the next one waited for.
++            let Some(reader_index) = self
+                 .readers
+                 .iter()
+-                .enumerate()
+-                .find(|(_, reader)| {
+-                    let raw_handle = reader.r#async.as_ref().unwrap().alias().handle.as_raw();
+-                    raw_handle.0 as usize == completion_key
+-                })
+-                .expect(
+-                    "Windows IPC ReceiverSet got notification for a receiver it doesn't know about",
++                .position(|reader| reader.entry_id.map(|id| id as usize + 1) == Some(completion_key))
++            else {
++                win32_trace!(
++                    "[# {:?}] a late notice for a reader no longer here: key {:?}, {:?}",
++                    self.iocp.as_raw(),
++                    completion_key,
++                    io_result
+                 );
++                let _ = io_result;
++                return self.fetch_iocp_result(wait);
++            };
+ 
+             // Remove the entry from the set for now -- we will re-add it later,
+             // if we can successfully initiate another async read operation.
+@@ -2060,8 +2233,9 @@ pub struct OsIpcOneShotServer {
+ 
+ impl OsIpcOneShotServer {
+     pub fn new() -> Result<(OsIpcOneShotServer, String), WinError> {
++        let _ = *broker::SERVED;
+         let pipe_id = make_pipe_id();
+-        let pipe_name = make_pipe_name(&pipe_id);
++        let pipe_name = make_pipe_name(&pipe_id, false);
+         let receiver = OsIpcReceiver::new_named(&pipe_name)?;
+         Ok((OsIpcOneShotServer { receiver }, pipe_id.to_string()))
+     }

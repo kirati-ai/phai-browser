@@ -2721,8 +2721,6 @@ dependencies = [
 [[package]]
 name = "ipc-channel"
 version = "0.23.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf1d9c442a2ec790209da8a49f99f7dae0fad31ba24c9947b01ce5e8de8bddcb"
 dependencies = [
  "crossbeam-channel",
  "libc",
@@ -4013,10 +4011,19 @@ name = "phai-dbus"
 version = "0.1.0"
 
 [[package]]
+name = "phai-directory"
+version = "0.1.0"
+dependencies = [
+ "phai-crypto",
+ "phai-json",
+]
+
+[[package]]
 name = "phai-display"
 version = "0.1.0"
 dependencies = [
  "phai-crypto",
+ "phai-directory",
  "phai-drm",
  "phai-font",
  "phai-icon",
@@ -4025,6 +4032,7 @@ dependencies = [
  "phai-input",
  "phai-install",
  "phai-ipc",
+ "phai-json",
  "phai-surface",
  "phai-sys",
  "phai-wayland",
@@ -4049,7 +4057,7 @@ version = "0.1.0"
 
 [[package]]
 name = "phai-icon"
-version = "0.2.24"
+version = "0.2.25"
 
 [[package]]
 name = "phai-image"
@@ -4088,15 +4096,16 @@ version = "0.1.0"
 
 [[package]]
 name = "phai-pack"
-version = "0.2.24"
+version = "0.2.25"
 dependencies = [
  "miniz_oxide",
 ]
 
 [[package]]
 name = "phai-surface"
-version = "0.2.24"
+version = "0.2.25"
 dependencies = [
+ "phai-icon",
  "phai-theme",
 ]
 
@@ -4106,11 +4115,11 @@ version = "0.1.0"
 
 [[package]]
 name = "phai-theme"
-version = "0.2.24"
+version = "0.2.25"
 
 [[package]]
 name = "phai-update"
-version = "0.2.24"
+version = "0.2.25"
 dependencies = [
  "serde_json",
  "sha2 0.10.9",
@@ -4137,7 +4146,7 @@ dependencies = [
 
 [[package]]
 name = "phai-webview"
-version = "0.2.24"
+version = "0.2.25"
 
 [[package]]
 name = "phai-wifi"

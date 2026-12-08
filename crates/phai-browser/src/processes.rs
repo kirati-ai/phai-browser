@@ -39,7 +39,8 @@ fn limit_for(memory_mb: u64) -> usize {
     ((mb / 2 / 80) as usize).clamp(4, 80)
 }
 
-/// In the browser, before Servo starts: what its children are to watch.
+/// In the browser, before Servo starts: what its children are to watch, and (Windows) the
+/// AppContainer they start in.
 pub fn as_parent() {
     if !per_site() {
         return;
@@ -47,6 +48,120 @@ pub fn as_parent() {
     if let Some(me) = own_mark() {
         // SAFETY: at the start of main, before any other thread reads the environment
         unsafe { std::env::set_var(PARENT, me) };
+    }
+    #[cfg(windows)]
+    if std::env::var_os("PHAI_BOX_TRY").is_some() {
+        // SAFETY: at the start of main, before any other thread
+        unsafe { std::env::set_var("PHAI_TRY_PARENT", std::process::id().to_string()) };
+    }
+    #[cfg(windows)]
+    contained::set_up();
+}
+
+/// Windows (docs/security.md ส3): a site's process starts in an AppContainer of the browser's
+/// own (`phai.browser.site`), made by phai-box: none of the person's files, no network, no other
+/// process (another site's included), no programs. What it must read is given by name: the
+/// program and the libraries beside it (the folder itself only to pass through, never to list).
+/// The channel to it (ipc-channel's named pipes) is made so the container may open it, and what
+/// it hands up is taken from it by the browser (ipc-channel, patches/ipc-channel).
+/// `PHAI_NO_BOX=1`: started as before, outside (to find whether a fault is the wall's).
+#[cfg(windows)]
+mod contained {
+    use std::ffi::OsString;
+    use std::path::Path;
+    use std::sync::OnceLock;
+
+    static CONTAINER: OnceLock<phai_box::container::Container> = OnceLock::new();
+
+    pub fn set_up() {
+        if std::env::var_os("PHAI_NO_BOX").is_some() {
+            return;
+        }
+        let said = std::env::var_os("PHAI_BROWSER_DEBUG").is_some();
+        let container = match phai_box::container::Container::open("phai.browser.site", "Phai Browser: เว็บไซต์") {
+            Ok(c) => c,
+            Err(e) => {
+                // no container (an old Windows, a policy): sites still get a process each, unwalled
+                eprintln!("phai-browser: no AppContainer for the sites' processes: {e}");
+                return;
+            }
+        };
+        let Ok(exe) = std::env::current_exe() else { return };
+        let mut given = 0;
+        for p in own_files(&exe) {
+            match container.grant_read(&p) {
+                Ok(true) => given += 1,
+                Ok(false) => {}
+                Err(e) => eprintln!("phai-browser: the sites' processes cannot be given {}: {e}", p.display()),
+            }
+        }
+        if said && given > 0 {
+            eprintln!("phai-browser: {given} of the program's files given to the sites' processes");
+        }
+        let sddl = match container.shared_sddl() {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("phai-browser: no security for the sites' channels: {e}");
+                return;
+            }
+        };
+        // SAFETY: at the start of main, before any thread (ipc-channel reads it once, later)
+        unsafe { std::env::set_var("IPC_CHANNEL_PIPE_SDDL", sddl) };
+        // the handle broker (ipc-channel's broker.rs): two sites' processes may not open each
+        // other, so the browser moves the handles one sends the other (only between processes
+        // of this container). Its name: this browser's own, not guessed by another program.
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        // SAFETY: as above
+        unsafe { std::env::set_var("IPC_CHANNEL_BROKER", format!("phai-browser-broker-{}-{nanos:x}", std::process::id())) };
+        let _ = CONTAINER.set(container);
+        servo::set_content_process_spawner(spawn);
+    }
+
+    /// The program, its folder, and the libraries beside it (Servo's GStreamer and the rest).
+    fn own_files(exe: &Path) -> Vec<std::path::PathBuf> {
+        let mut files = vec![exe.to_path_buf()];
+        if let Some(dir) = exe.parent() {
+            files.push(dir.to_path_buf());
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                files.extend(
+                    entries
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("dll"))),
+                );
+            }
+        }
+        files
+    }
+
+    struct Child(phai_box::container::Child);
+
+    impl servo::ContentProcess for Child {
+        fn pid(&self) -> u32 {
+            self.0.pid()
+        }
+        fn kill(&mut self) {
+            self.0.kill()
+        }
+        fn ended(&mut self) -> bool {
+            self.0.ended()
+        }
+        fn wait(&mut self) {
+            self.0.wait()
+        }
+    }
+
+    fn spawn(exe: &Path, args: &[OsString], env: &[(OsString, OsString)]) -> std::io::Result<Box<dyn servo::ContentProcess>> {
+        let container = CONTAINER.get().ok_or_else(|| std::io::Error::other("no container"))?;
+        // the one handle it inherits: the browser's own, to end with it
+        let mark: Vec<phai_box::container::Handle> = std::env::var(super::PARENT)
+            .ok()
+            .and_then(|m| m.parse::<usize>().ok())
+            .map(|n| n as phai_box::container::Handle)
+            .into_iter()
+            .collect();
+        let child = container.spawn(exe, args, env, &mark)?;
+        Ok(Box::new(Child(child)))
     }
 }
 
@@ -61,6 +176,16 @@ pub fn run_child(token: String) {
     }
     // the walls (docs/security.md ส2): first, while this process has one thread
     wall_in();
+    // `PHAI_BOX_TRY=1`: what a hole in a page would try, tried from here, and said (the test
+    // that the walls hold in the browser itself, docs/security.md ส3)
+    #[cfg(windows)]
+    if std::env::var_os("PHAI_BOX_TRY").is_some() {
+        let walled = phai_box::windows::in_container();
+        eprintln!("phai-browser: a site's process {}, in an AppContainer: {walled}", std::process::id());
+        for t in phai_box::tries::tries(walled) {
+            eprintln!("phai-browser: {:12} {}", t.word(), t.what);
+        }
+    }
     // the CSS this process reads is read as in the browser's own
     crate::page::style_switches();
     servo::run_content_process(token);
@@ -68,8 +193,9 @@ pub fn run_child(token: String) {
 
 /// A site's process walls itself in with phai-box (Phai OS's crate, docs/security.md ส2, ส3).
 /// On Linux and Phai OS: none of the person's files, no network of its own, no programs, no
-/// other process. On Windows (ส3's first part): no programs, no clipboard, no other programs'
-/// windows, its memory capped, DLL injection and wrong handles stopped. A wall the system cannot
+/// other process. On Windows: inside the AppContainer it was started in (`contained`), no
+/// programs, no clipboard, no other programs' windows, its memory capped, DLL injection and
+/// wrong handles stopped. A wall the system cannot
 /// put up leaves the others standing (said with PHAI_BROWSER_DEBUG). `PHAI_NO_BOX=1` leaves
 /// them down (to find whether a fault is the wall's).
 #[cfg(any(target_os = "linux", windows))]

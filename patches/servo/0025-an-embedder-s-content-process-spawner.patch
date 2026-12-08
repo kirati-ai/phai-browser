@@ -1,0 +1,165 @@
+diff --git a/components/constellation/sandboxing.rs b/components/constellation/sandboxing.rs
+index 03cfb4273..58fe893ef 100644
+--- a/components/constellation/sandboxing.rs
++++ b/components/constellation/sandboxing.rs
+@@ -26,6 +26,61 @@ use servo_config::opts::Opts;
+ use servo_config::prefs::Preferences;
+ 
+ use crate::event_loop::NewScriptEventLoopProcessInfo;
++
++/// A content process the embedder started itself, inside a sandbox of its own (Windows has none
++/// in Servo): what Servo asks of it.
++pub trait ContentProcess: Send {
++    /// Its process id.
++    fn pid(&self) -> u32;
++    /// Ends it at once.
++    fn kill(&mut self);
++    /// Whether it has ended.
++    fn ended(&mut self) -> bool;
++    /// Waits for it to end.
++    fn wait(&mut self);
++}
++
++/// How the embedder starts a content process: this program, its arguments, and the variables
++/// to add to its environment (the rest inherited).
++pub type ContentProcessSpawner = fn(
++    &std::path::Path,
++    &[std::ffi::OsString],
++    &[(std::ffi::OsString, std::ffi::OsString)],
++) -> std::io::Result<Box<dyn ContentProcess>>;
++
++#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
++static SPAWNER: std::sync::OnceLock<ContentProcessSpawner> = std::sync::OnceLock::new();
++
++/// Content processes are started by `spawner` from now on (on Windows, where Servo has no
++/// sandbox of its own); set once, before the first one.
++pub fn set_content_process_spawner(spawner: ContentProcessSpawner) {
++    let _ = SPAWNER.set(spawner);
++}
++
++/// The arguments and environment `setup_common` gives a child, for an embedder's spawner.
++#[derive(Default)]
++#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
++struct Recorded {
++    args: Vec<std::ffi::OsString>,
++    env: Vec<(std::ffi::OsString, std::ffi::OsString)>,
++}
++
++impl CommandMethods for Recorded {
++    fn arg<T>(&mut self, arg: T)
++    where
++        T: AsRef<OsStr>,
++    {
++        self.args.push(arg.as_ref().to_owned());
++    }
++
++    fn env<T, U>(&mut self, key: T, val: U)
++    where
++        T: AsRef<OsStr>,
++        U: AsRef<OsStr>,
++    {
++        self.env.push((key.as_ref().to_owned(), val.as_ref().to_owned()));
++    }
++}
+ use crate::serviceworker::ServiceWorkerUnprivilegedContent;
+ use crate::sharedworker::SharedWorkerUnprivilegedContent;
+ 
+@@ -172,6 +227,18 @@ pub fn spawn_multiprocess(
+     let Ok(path_to_self) = env::current_exe() else {
+         return Err(SpawnError::NotStarted(Box::new(content)));
+     };
++    // the embedder's own sandbox, when it has one
++    if let Some(spawner) = SPAWNER.get() {
++        let mut recorded = Recorded::default();
++        setup_common(&mut recorded, token.clone());
++        return match spawner(&path_to_self, &recorded.args, &recorded.env) {
++            Ok(child) => hand_over(server, token, crate::process_manager::Process::Contained(child), content),
++            Err(error) => {
++                log::warn!("A sandboxed content process could not be started ({error}): run in this process instead.");
++                Err(SpawnError::NotStarted(Box::new(content)))
++            },
++        };
++    }
+     let mut child_process = process::Command::new(path_to_self);
+     setup_common(&mut child_process, token.clone());
+ 
+diff --git a/components/constellation/process_manager.rs b/components/constellation/process_manager.rs
+index a613453be..ef1e7e34c 100644
+--- a/components/constellation/process_manager.rs
++++ b/components/constellation/process_manager.rs
+@@ -13,6 +13,8 @@ use servo_base::id::ScriptEventLoopId;
+ pub enum Process {
+     Unsandboxed(Child),
+     Sandboxed(u32),
++    /// Started by the embedder, in its own sandbox (`set_content_process_spawner`).
++    Contained(Box<dyn crate::sandboxing::ContentProcess>),
+ }
+ 
+ impl Process {
+@@ -20,6 +22,7 @@ impl Process {
+         match self {
+             Self::Unsandboxed(child) => child.id(),
+             Self::Sandboxed(pid) => *pid,
++            Self::Contained(child) => child.pid(),
+         }
+     }
+ 
+@@ -40,6 +43,10 @@ impl Process {
+             },
+             #[cfg(not(unix))]
+             Self::Sandboxed(_pid) => {},
++            Self::Contained(child) => {
++                child.kill();
++                child.wait();
++            },
+         }
+     }
+ 
+@@ -48,6 +55,7 @@ impl Process {
+         match self {
+             Self::Unsandboxed(child) => matches!(child.try_wait(), Ok(Some(_))),
+             Self::Sandboxed(_pid) => false,
++            Self::Contained(child) => child.ended(),
+         }
+     }
+ 
+@@ -67,6 +75,7 @@ impl Process {
+             },
+             #[cfg(not(unix))]
+             Self::Sandboxed(_pid) => {},
++            Self::Contained(child) => child.kill(),
+         }
+     }
+ 
+@@ -79,6 +88,7 @@ impl Process {
+                 // TODO: use nix::waitpid() on supported platforms.
+                 warn!("wait() is not yet implemented for sandboxed processes.");
+             },
++            Self::Contained(child) => child.wait(),
+         }
+     }
+ }
+diff --git a/components/constellation/lib.rs b/components/constellation/lib.rs
+index 77cbafb7b..601ee3273 100644
+--- a/components/constellation/lib.rs
++++ b/components/constellation/lib.rs
+@@ -29,6 +29,7 @@ mod sharedworker;
+ pub use crate::constellation::{Constellation, InitialConstellationState};
+ pub use crate::embedder::ConstellationToEmbedderMsg;
+ pub use crate::event_loop::EventLoop;
++pub use crate::sandboxing::{ContentProcess, ContentProcessSpawner, set_content_process_spawner};
+ #[cfg(feature = "multiprocess")]
+ pub use crate::event_loop::NewScriptEventLoopProcessInfo;
+ pub use crate::logging::{FromEmbedderLogger, FromScriptLogger};
+diff --git a/components/servo/lib.rs b/components/servo/lib.rs
+index c235000af..9d5e70c92 100644
+--- a/components/servo/lib.rs
++++ b/components/servo/lib.rs
+@@ -116,6 +116,7 @@ pub use crate::geolocation_delegate::{GeolocationDelegate, PositionRequest, Posi
+ pub use crate::network_manager::{CacheEntry, NetworkManager};
+ #[cfg(feature = "multiprocess")]
+ pub use crate::servo::run_content_process;
++pub use servo_constellation::{ContentProcess, ContentProcessSpawner, set_content_process_spawner};
+ pub use crate::servo::{Servo, ServoBuilder};
+ pub use crate::servo_delegate::{ServoDelegate, ServoError};
+ pub use crate::site_data_manager::{SiteData, SiteDataManager, StorageType};

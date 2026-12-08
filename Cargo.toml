@@ -26,6 +26,8 @@ PYTHON3 = "python"
 # cargo cache in servo-deps/ (not in git), its changes kept in patches/webrender/
 [patch.crates-io]
 webrender = { path = "servo-deps/webrender" }
+# ipc-channel: pipes a sandboxed child may open, handles it may hand up (patches/ipc-channel/)
+ipc-channel = { path = "servo-deps/ipc-channel" }
 
 # phai-css-style: Stylo (Servo's style engine, MPL 2.0) with Phai's changes, in git at
 # crates/phai-css-style (NOTICE.md there: where it comes from, Phai's changes). Its packages keep

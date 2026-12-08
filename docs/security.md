@@ -124,10 +124,42 @@ and Firefox do it after Spectre), and the sandbox needs the processes first.
   - mitigation policies: no extension points, strict handle checks, no DLLs from the network or
     of low integrity.
 
-  `phai-box-try.exe`: starting `cmd.exe` and reading the clipboard refused. Still open: the
-  person's files. A restricted token at low integrity or an AppContainer must be given when the
-  process is made, and the channel from Servo's parent (named pipes made with the default
-  security) must then be opened to it. That is the next part.
+  `phai-box-try.exe`: starting `cmd.exe` and reading the clipboard refused.
+- **The second part, written and tested (2026-12-09)**: each site's process is started in an
+  AppContainer of the browser's own, `phai.browser.site` (phai-box's `container.rs`, from
+  Microsoft's documentation of AppContainer isolation, `SECURITY_CAPABILITIES` and
+  `UpdateProcThreadAttribute`), with no capabilities:
+  - none of the person's files: only what is given to the container by name, the program and
+    the libraries beside it (read and run), its folder (to pass through, never to list);
+    Windows' own files and fonts are readable to every container;
+  - no network (fetching is the browser's), not even this machine's ports;
+  - no other process: its own process and thread objects are given to the person and the
+    system only, so no other site's process (same container) can open it;
+  - no programs (`PROCESS_CREATION_CHILD_PROCESS_RESTRICTED`, and the job object inside);
+  - only the handles given to it (the browser's own, to end with it; the standard ones);
+  - low integrity, so it writes nothing above it.
+
+  Servo had no sandbox on Windows: it now asks the embedder to start a content process
+  (patches/servo/0025). Its channels (ipc-channel) were changed so a contained child can use
+  them (patches/ipc-channel/0001): the browser's pipes allow the system, the person and the
+  container at low integrity; a child that may not put handles into the browser leaves them in
+  its own process and the browser takes them; inside the container a child's own pipes are made
+  in its namespace (`LOCAL\`). Two sites' processes may not open each other, so the handles one
+  sends the other go through the browser as a broker: every sender that keeps handles for its
+  receiver (a site's process, and the browser too, since a receiving end it made may since have
+  gone to a site) offers them under a random ticket only the message carries, without waiting;
+  the receiver redeems it, and the broker moves exactly those handles, only between processes of
+  this container or out of the browser into one, never into the browser or any other program; a
+  receiver that holds them already forgets the offer. Offers are capped and dropped with the
+  process that made them.
+
+  `phai-box-try.exe` (it starts itself in the container): the person's folder, Documents,
+  Desktop and a file of theirs, the program's folder listed, the person's temporary folder and
+  `C:\Users\Public` written, a port on this machine and 1.1.1.1:80 connected, the parent opened
+  to put handles in or read its memory, `cmd.exe` and the clipboard: all refused; Windows' fonts
+  and its own program read. The same tries from a real site's process of the browser:
+  `PHAI_BOX_TRY=1`. Not done: a desktop of its own (the job object already keeps it from other
+  programs' windows and the clipboard).
 
 ### ส4. Cross-origin isolation, then `SharedArrayBuffer`
 - In Servo: read `Cross-Origin-Opener-Policy`, `Cross-Origin-Embedder-Policy` and

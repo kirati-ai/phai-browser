@@ -1320,3 +1320,46 @@ phai-studio f779bff: a Phai form's other languages are tables beside it (`browse
 and `label_en` in browser.phf still give the English when no table does. `Live::english` (a table by id) is gone:
 browser.rs now calls `set_language` and asks `live.english()` (30e0ab6). Built here (20 min, Servo cached); the
 browser's own tests were not run. `phai-studio --words en crates/phai-browser/src/browser.phf` writes a whole table.
+
+## 2026-12-09: ส3 finished, each site's process in an AppContainer (Windows)
+
+- **The walls** (phai-os `crates/phai-box/src/container.rs`, committed there as 669f419): every site's
+  process starts in one AppContainer, `phai.browser.site`, with no capabilities
+  (`processes::contained`, through Servo's new spawner hook, patches/servo/0025). It is given
+  only the program and the libraries beside it (read and run; its folder passed through,
+  never listed). No network, no programs, no clipboard, low integrity; its process and thread
+  objects are kept to the person and the system, so one site's process cannot open another's.
+  `PHAI_NO_BOX=1` starts them as before.
+- **ipc-channel** (servo-deps/ipc-channel, `[patch.crates-io]`; patches/ipc-channel/0001, README there):
+  - Pipes take `IPC_CHANNEL_PIPE_SDDL`. Inside the container a child's own pipes are under `LOCAL\`.
+  - A sender that may not put handles into its receiver leaves them in its own process.
+  - **A handle broker in the browser** (`broker.rs`, `IPC_CHANNEL_BROKER`):
+    - Every sender that leaves handles in its own process offers them under a random ticket it
+      puts in the message, without waiting. This includes the browser, whose pipes' receiving
+      ends may have gone to a site.
+    - A contained receiver redeems the ticket: the broker moves exactly those handles, only
+      within the container or out of the browser into it. A receiver that has them already
+      forgets the ticket.
+    - Guessed tickets and oversized requests are refused. The broker caps the offers it keeps
+      and drops a child's when it disconnects.
+    - Tried with a probe (scratchpad `ipcprobe`): up, down, child to child, and through a
+      receiver sent on.
+  - **A crash fixed that was there without the walls too**: `ReceiverSet got notification for a
+    receiver it doesn't know about`. It hit the browser's ResourceManager about one run in
+    four on a page with a `data:` frame. A sender ending during a re-read gives a second "broken
+    pipe" notice for a reader already gone. Late notices are now passed over, and notices are
+    keyed by the entry's never-reused id. That page: 24 runs, walled and not, no panic, frame
+    drawn.
+  - `IPC_CHANNEL_BROKER_TRACE=1` logs offers, redeems, forgets and moves on stderr.
+- **Measured** (same build): WPT css-writing-modes, walled 887 / not walled 889 of 1,258. Run
+  one by one, the two that differed are flaky either way: `svg-aliasing-001` passed 2 of 3
+  walled, and `progress-...-rtl` failed 3 of 3 without the walls. Timeouts are 3, down from 4
+  walled before and 10 in one process. Earlier this week: counter-styles 232 and lists 162,
+  the same walled; Test262 dynamic-import 1,781/1,900 walled.
+  `PHAI_BOX_TRY=1`: every try from a real site's process refused.
+- **Next**: ส4 is written (patches/servo/0026, `crossOriginIsolated`, COEP credentialless,
+  shared memory only in an isolated realm, a dedicated worker inherits it). The Test262 runner
+  has `$262.agent` on workers (conformance.rs, not committed yet). Still to measure: Test262
+  `SharedArrayBuffer`/`Atomics`, and WPT `html/cross-origin-*` and
+  `fetch/cross-origin-resource-policy`. Still open: a `SharedArrayBuffer` sent to a worker by
+  `postMessage`, and two COEP headers (must count as none).
