@@ -37,11 +37,57 @@ pub static FORM: Form = Form {
     ],
 };
 
-/// The controls' words in English, by id: `live.english = Some(ENGLISH)` shows the form in English.
-pub static ENGLISH: &[(&str, &str)] = &[
-    ("address", "Search or type a web address"),
-    ("find", "Find in page"),
+/// The languages the form has words in besides its own (Thai): a table beside it each
+/// (`<form>.<lang>.phs`), and English from its controls' `text_en` too.
+pub const LANGUAGES: &[&str] = &["en"];
+
+/// The form's words in en, by key (`ok.Text`, `menu.file.new`), sorted.
+pub static WORDS_EN: phai_surface::words::Table = &[
+    ("address.Text", "Search or type a web address"),
+    ("find.Text", "Find in page"),
+    ("menu.main.10", "Zoom"),
+    ("menu.main.16", "Theme"),
+    ("menu.main.17", "Language"),
+    ("menu.main.about", "About Phai Browser"),
+    ("menu.main.bookmarks", "Bookmarks"),
+    ("menu.main.clear_history", "Clear browsing history"),
+    ("menu.main.devtools", "Developer tools"),
+    ("menu.main.downloads", "Downloads"),
+    ("menu.main.find_open", "Find in page"),
+    ("menu.main.history", "History"),
+    ("menu.main.new_tab", "New tab"),
+    ("menu.main.new_window", "New window"),
+    ("menu.main.print", "Print…"),
+    ("menu.main.private_window", "New private window"),
+    ("menu.main.profiles", "Profiles"),
+    ("menu.main.quit", "Exit"),
+    ("menu.main.save_image", "Save page as picture"),
+    ("menu.main.save_page", "Save page"),
+    ("menu.main.settings", "Settings"),
+    ("menu.main.show_bookmarks_bar", "Bookmarks bar"),
+    ("menu.main.theme_dark", "Dark"),
+    ("menu.main.theme_light", "Light"),
+    ("menu.main.theme_phai", "Phai"),
 ];
+
+/// The form's words in `lang` (`en`); none when it has none in that language: its own then.
+pub fn words(lang: &str) -> Option<phai_surface::words::Table> {
+    match lang {
+        "en" => Some(WORDS_EN),
+        _ => None,
+    }
+}
+
+/// Shows the form in `lang` (`en`; empty, or one it has no words in: its own, Thai): every
+/// word changes at once, on the next drawing.
+pub fn set_language(live: &mut phai_surface::Live, lang: &str) {
+    live.set_words(lang, words(lang));
+}
+
+/// The form's title in the language of `table` (`live.words`).
+pub fn title_in(table: Option<phai_surface::words::Table>) -> &'static str {
+    phai_surface::words::word(table, "form.Title", FORM.title)
+}
 
 /// The form's theme as designed (its `theme`, the project's sheet): laid over Phai OS's own look.
 pub const THEME_CSS: &str = "";
@@ -53,49 +99,61 @@ pub fn sheet() -> Option<std::sync::Arc<phai_surface::sheet::Sheet>> {
     SHEET.get_or_init(|| phai_surface::sheet::layered(THEME_CSS, OWN_CSS)).clone()
 }
 
-/// A menu by its name (`file` for `menu_file`), for a menu bar's titles (a panel of class `menubar`).
+/// A menu by its name (`file` for `menu_file`), for a menu bar's titles (a panel of class `menubar`),
+/// in English when `english` (`live.english()`).
 pub fn menu_named(name: &str, english: bool) -> Option<Vec<phai_surface::MenuItem>> {
-    let _ = english;
+    menu_named_in(name, if english { words("en") } else { None })
+}
+
+/// A menu by its name in the language of `table` (`live.words`; none: the form's own words).
+pub fn menu_named_in(name: &str, table: Option<phai_surface::words::Table>) -> Option<Vec<phai_surface::MenuItem>> {
+    let _ = table;
     match name {
-        "main" => Some(menu_main_for(english)),
+        "main" => Some(menu_main_in(table)),
         _ => None,
     }
 }
 
 /// The menu "main" as designed.
 pub fn menu_main() -> Vec<phai_surface::MenuItem> {
-    menu_main_for(false)
+    menu_main_in(None)
 }
 
-/// The menu "main", its words in English when `english` (each item's label_en; none: its Thai).
+/// The menu "main", in English when `english`.
 pub fn menu_main_for(english: bool) -> Vec<phai_surface::MenuItem> {
+    menu_main_in(if english { words("en") } else { None })
+}
+
+/// The menu "main" in the language of `table` (`live.words`; none: the form's own words).
+pub fn menu_main_in(table: Option<phai_surface::words::Table>) -> Vec<phai_surface::MenuItem> {
     use phai_surface::MenuItem;
-    let _ = english;
+    use phai_surface::words::word;
+    let _ = table;
     vec![
-        MenuItem::new("new_tab", if english { "New tab" } else { "แท็บใหม่" }).icon("add").keys("Ctrl+T"),
-        MenuItem::new("new_window", if english { "New window" } else { "หน้าต่างใหม่" }).icon("window").keys("Ctrl+N"),
-        MenuItem::new("private_window", if english { "New private window" } else { "หน้าต่างส่วนตัวใหม่" }).icon("key").keys("Ctrl+Shift+N"),
+        MenuItem::new("new_tab", word(table, "menu.main.new_tab", "แท็บใหม่")).icon("add").keys("Ctrl+T"),
+        MenuItem::new("new_window", word(table, "menu.main.new_window", "หน้าต่างใหม่")).icon("window").keys("Ctrl+N"),
+        MenuItem::new("private_window", word(table, "menu.main.private_window", "หน้าต่างส่วนตัวใหม่")).icon("key").keys("Ctrl+Shift+N"),
         MenuItem::line(),
-        MenuItem::new("history", if english { "History" } else { "ประวัติ" }).icon("clock").keys("Ctrl+H"),
-        MenuItem::new("downloads", if english { "Downloads" } else { "ดาวน์โหลด" }).icon("disk").keys("Ctrl+J"),
-        MenuItem::new("bookmarks", if english { "Bookmarks" } else { "ที่คั่นหน้า" }).icon("bookmark").keys("Ctrl+Shift+O"),
-        MenuItem::new("show_bookmarks_bar", if english { "Bookmarks bar" } else { "แถบที่คั่นหน้า" }).icon("bookmark").keys("Ctrl+Shift+B"),
-        MenuItem::new("clear_history", if english { "Clear browsing history" } else { "ล้างประวัติการท่องเว็บ" }).icon("delete").keys(""),
+        MenuItem::new("history", word(table, "menu.main.history", "ประวัติ")).icon("clock").keys("Ctrl+H"),
+        MenuItem::new("downloads", word(table, "menu.main.downloads", "ดาวน์โหลด")).icon("disk").keys("Ctrl+J"),
+        MenuItem::new("bookmarks", word(table, "menu.main.bookmarks", "ที่คั่นหน้า")).icon("bookmark").keys("Ctrl+Shift+O"),
+        MenuItem::new("show_bookmarks_bar", word(table, "menu.main.show_bookmarks_bar", "แถบที่คั่นหน้า")).icon("bookmark").keys("Ctrl+Shift+B"),
+        MenuItem::new("clear_history", word(table, "menu.main.clear_history", "ล้างประวัติการท่องเว็บ")).icon("delete").keys(""),
         MenuItem::line(),
-        MenuItem::new("", if english { "Zoom" } else { "ซูม" }).icon("").parts(&[("zoom_out", "−"), ("", "100%"), ("zoom_in", "+"), ("fullscreen", "@restore")]),
+        MenuItem::new("", word(table, "menu.main.10", "ซูม")).icon("").parts(&[("zoom_out", word(table, "menu.main.zoom_out", "−")), ("", word(table, "menu.main.zoom_level", "100%")), ("zoom_in", word(table, "menu.main.zoom_in", "+")), ("fullscreen", word(table, "menu.main.fullscreen", "@restore"))]),
         MenuItem::line(),
-        MenuItem::new("print", if english { "Print…" } else { "พิมพ์…" }).icon("office").keys("Ctrl+P"),
-        MenuItem::new("find_open", if english { "Find in page" } else { "ค้นหาในหน้า" }).icon("search").keys("Ctrl+F"),
-        MenuItem::new("save_page", if english { "Save page" } else { "บันทึกหน้านี้" }).icon("backup").keys("Ctrl+S"),
-        MenuItem::new("save_image", if english { "Save page as picture" } else { "บันทึกหน้าเป็นรูปภาพ" }).icon("disk").keys("Ctrl+Shift+S"),
-        MenuItem::new("", if english { "Theme" } else { "ธีม" }).icon("").parts(&[("theme_light", if english { "Light" } else { "สว่าง" }), ("theme_dark", if english { "Dark" } else { "มืด" }), ("theme_phai", if english { "Phai" } else { "มรกต" })]),
-        MenuItem::new("", if english { "Language" } else { "ภาษา" }).icon("lang-th").parts(&[("lang_th", "ไทย"), ("lang_en", "English")]),
+        MenuItem::new("print", word(table, "menu.main.print", "พิมพ์…")).icon("office").keys("Ctrl+P"),
+        MenuItem::new("find_open", word(table, "menu.main.find_open", "ค้นหาในหน้า")).icon("search").keys("Ctrl+F"),
+        MenuItem::new("save_page", word(table, "menu.main.save_page", "บันทึกหน้านี้")).icon("backup").keys("Ctrl+S"),
+        MenuItem::new("save_image", word(table, "menu.main.save_image", "บันทึกหน้าเป็นรูปภาพ")).icon("disk").keys("Ctrl+Shift+S"),
+        MenuItem::new("", word(table, "menu.main.16", "ธีม")).icon("").parts(&[("theme_light", word(table, "menu.main.theme_light", "สว่าง")), ("theme_dark", word(table, "menu.main.theme_dark", "มืด")), ("theme_phai", word(table, "menu.main.theme_phai", "มรกต"))]),
+        MenuItem::new("", word(table, "menu.main.17", "ภาษา")).icon("lang-th").parts(&[("lang_th", word(table, "menu.main.lang_th", "ไทย")), ("lang_en", word(table, "menu.main.lang_en", "English"))]),
         MenuItem::line(),
-        MenuItem::new("devtools", if english { "Developer tools" } else { "เครื่องมือนักพัฒนา" }).icon("edit").keys("F12"),
-        MenuItem::new("settings", if english { "Settings" } else { "การตั้งค่า" }).icon("settings").keys(""),
-        MenuItem::new("profiles", if english { "Profiles" } else { "โปรไฟล์" }).icon("user").keys(""),
-        MenuItem::new("about", if english { "About Phai Browser" } else { "เกี่ยวกับ Phai Browser" }).icon("help").keys(""),
-        MenuItem::new("quit", if english { "Exit" } else { "ออก" }).icon("power").keys(""),
+        MenuItem::new("devtools", word(table, "menu.main.devtools", "เครื่องมือนักพัฒนา")).icon("edit").keys("F12"),
+        MenuItem::new("settings", word(table, "menu.main.settings", "การตั้งค่า")).icon("settings").keys(""),
+        MenuItem::new("profiles", word(table, "menu.main.profiles", "โปรไฟล์")).icon("user").keys(""),
+        MenuItem::new("about", word(table, "menu.main.about", "เกี่ยวกับ Phai Browser")).icon("help").keys(""),
+        MenuItem::new("quit", word(table, "menu.main.quit", "ออก")).icon("power").keys(""),
     ]
 }
 

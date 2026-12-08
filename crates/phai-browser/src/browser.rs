@@ -2,7 +2,7 @@
 //! The form itself is in browser_ui.rs, which Phai Studio writes from browser.phf; the page in
 //! the panel "page" is Servo's pixels (page.rs).
 
-use crate::browser_ui::{clicked, menu_main_for, BrowserEvents, ENGLISH, FORM};
+use crate::browser_ui::{clicked, menu_main_for, set_language, BrowserEvents, FORM};
 use crate::page::{self, Page};
 use crate::places;
 use phai_app::{Key, Order, Pointer, Program};
@@ -177,7 +177,7 @@ impl Browser {
         b.live.theme = places::setting("theme").and_then(|t| Theme::named(&t)).unwrap_or(Theme::LIGHT);
         // Thai unless English was chosen (the owner: "มีเปลี่ยนภาษาไหม?")
         if places::setting("lang").as_deref() == Some("en") {
-            b.live.english = Some(ENGLISH);
+            set_language(&mut b.live, "en");
         }
         b.live.edits.insert("address".into(), Edit::new(url));
         // in a window the page waits for it (opened), to be drawn there by the graphics card
@@ -477,7 +477,7 @@ impl Browser {
 
     /// A right-click menu's words in the window's language (Servo's are English).
     fn context_words(&self, label: &str) -> String {
-        if self.live.english.is_some() {
+        if self.live.english() {
             return label.to_string();
         }
         match label {
@@ -595,19 +595,19 @@ impl Browser {
     fn settings_page(&mut self) {
         let get = |k: &str| match k {
             "theme" => self.live.theme.name.to_string(),
-            "lang" => if self.live.english.is_some() { "en".into() } else { "th".into() },
+            "lang" => if self.live.english() { "en".into() } else { "th".into() },
             "start" => places::setting("start").unwrap_or_else(|| "blank".into()),
             "search" => places::setting("search").unwrap_or_else(|| "none".into()),
             "zoom" => places::setting("zoom").unwrap_or_else(|| "1".into()),
             k => places::setting(k).unwrap_or_default(),
         };
-        let html = places::settings_page(self.live.english.is_some(), &get, env!("CARGO_PKG_VERSION"));
+        let html = places::settings_page(self.live.english(), &get, env!("CARGO_PKG_VERSION"));
         self.own_page("settings", &html);
     }
 
     /// The profile picker (Chrome's "Who's using Chrome?"), in the tab shown.
     fn profiles_page(&mut self) {
-        let html = places::profiles_page(self.live.english.is_some());
+        let html = places::profiles_page(self.live.english());
         self.own_page("profiles", &html);
     }
 
@@ -661,7 +661,7 @@ impl Browser {
             false
         };
         if changed {
-            let html = places::newtab_page(self.live.english.is_some());
+            let html = places::newtab_page(self.live.english());
             self.own_page("newtab", &html);
         }
         changed
@@ -678,7 +678,7 @@ impl Browser {
                 }
             }
             "lang" => {
-                self.live.english = (v == "en").then_some(ENGLISH);
+                set_language(&mut self.live, if v == "en" { "en" } else { "" });
                 let _ = places::set_setting("lang", if v == "en" { "en" } else { "th" });
             }
             "bookmarks_bar" => {
@@ -941,7 +941,7 @@ input{{flex:1;font:12px Consolas,monospace;border:1px solid #cfd8d3;border-radiu
 
     /// Words in the window's language: Thai, or English when chosen.
     fn w(&self, th: &'static str, en: &'static str) -> &'static str {
-        if self.live.english.is_some() {
+        if self.live.english() {
             en
         } else {
             th
@@ -1014,15 +1014,15 @@ input{{flex:1;font:12px Consolas,monospace;border:1px solid #cfd8d3;border-radiu
             "new_window" => self.new_window(false),
             "private_window" => self.new_window(true),
             "history" => {
-                let html = places::list_page(self.live.english.is_some(), places::List::History, &places::read(&dir.join("history.txt")), 1000);
+                let html = places::list_page(self.live.english(), places::List::History, &places::read(&dir.join("history.txt")), 1000);
                 self.own_page("history", &html);
             }
             "bookmarks" => {
-                let html = places::list_page(self.live.english.is_some(), places::List::Bookmarks, &places::read(&dir.join("bookmarks.txt")), 1000);
+                let html = places::list_page(self.live.english(), places::List::Bookmarks, &places::read(&dir.join("bookmarks.txt")), 1000);
                 self.own_page("bookmarks", &html);
             }
             "downloads" => {
-                let html = places::list_page(self.live.english.is_some(), places::List::Downloads, &places::files(&crate::download::folder()), 1000);
+                let html = places::list_page(self.live.english(), places::List::Downloads, &places::files(&crate::download::folder()), 1000);
                 self.own_page("downloads", &html);
             }
             "clear_history" => {
@@ -1112,7 +1112,7 @@ input{{flex:1;font:12px Consolas,monospace;border:1px solid #cfd8d3;border-radiu
             }
             "lang_th" | "lang_en" => {
                 let en = id == "lang_en";
-                self.live.english = en.then_some(ENGLISH);
+                set_language(&mut self.live, if en { "en" } else { "" });
                 let _ = places::set_setting("lang", if en { "en" } else { "th" });
                 // the language asked of web sites (Accept-Language) is set as Servo starts
                 self.say(self.w("เปลี่ยนภาษาแล้ว: หน้าเว็บจะขอภาษานี้เมื่อเปิดโปรแกรมครั้งหน้า", "Language changed: web sites are asked for it from the next start"));
@@ -1220,7 +1220,7 @@ impl BrowserEvents for Browser {
     fn open_menu(&mut self, _sender: &Control) {
         // the ⋮ menu (designed in browser.phf), its top-right corner under the button
         let Some(r) = FORM.rect(self.area, "menu") else { return };
-        let mut items = menu_main_for(self.live.english.is_some());
+        let mut items = menu_main_for(self.live.english());
         // a newer Phai Browser: its row first, as Chrome's "Update" row
         if let Some(r) = self.newer.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             let words = format!("{} {}", self.w("อัปเดต Phai Browser เป็นรุ่น", "Update Phai Browser to"), r.version);
@@ -1444,7 +1444,7 @@ impl Program for Browser {
             }
             TabHit::New => {
                 // the new tab page with its shortcuts (as Chrome's), else a blank page
-                let newtab = places::write_page("newtab", &places::newtab_page(self.live.english.is_some())).ok();
+                let newtab = places::write_page("newtab", &places::newtab_page(self.live.english())).ok();
                 if let Some(u) = newtab.or_else(|| page::address(crate::HOME)) {
                     p.new_tab(u);
                     // the address box has the keyboard, empty, for where to go
@@ -1598,7 +1598,7 @@ impl Program for Browser {
         // a tab whose page failed (its site's process ended): the crash page, in that tab only
         for (i, url, why) in p.take_crashed() {
             if !places::is_crashed_page(&url) {
-                if let Some(u) = places::crashed_address(self.live.english.is_some(), &url, &why) {
+                if let Some(u) = places::crashed_address(self.live.english(), &url, &why) {
                     p.load_in(i, u);
                 }
             }
