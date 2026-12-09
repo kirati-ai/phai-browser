@@ -85,6 +85,53 @@ above), `language/module-code` (35.8 %, the runner), `built-ins/Iterator` (82.1 
 | Iterator `drop`/`take` RangeError order | 12 | SpiderMonkey (a recent change to the standard) | a newer mozjs |
 | `global-code`, DataView/TypedArray corners, `annexB` and the rest | to be listed one by one after the full run with the fixes | the engine or Servo | each looked at, Servo's fixed in patches/servo |
 
+### 2026-12-09: the whole suite again, every failure by cause, `document.all`
+
+- **Phai Browser at e49a34f** (after security steps ส5-ส7), the same suite, 31 minutes:
+  **101,701 / 103,400 (98.4 %)**, the same as after ส4 test by test (none worse, none better).
+  `servo-deps/test262-results/2026-12-09-s7.jsonl`.
+- **Fixed the same day** (`2026-12-09-document-all.jsonl`, the folders touched run again: 6,883
+  runs, **94 better, none worse**): **101,795 / 103,400 (98.45 %)**.
+  - Servo, `patches/servo/0031`: **`document.all`** (HTMLAllCollection) did not exist. It is now
+    as HTML says: every element by index, by id and by the name of "all"-named elements, one
+    element or a collection; `document.all("x")` callable; and [[IsHTMLDDA]], so it is falsy,
+    `typeof` gives "undefined" and `== undefined` holds (SpiderMonkey's proxy class with
+    `JSCLASS_EMULATES_UNDEFINED`). The runner's `$262.IsHTMLDDA` is `document.all`, so annexB's
+    tests of it ran on nothing before: +52. WPT
+    `html/infrastructure/common-dom-interfaces/collections/htmlallcollection.html` **41/41**.
+    Old pages test `if (document.all)` to tell old Internet Explorer apart, and use
+    `document.all.x` or `document.all("x")`: now as in every browser.
+  - The runner (conformance.rs), three of its own faults:
+    - `$262.evalScript`'s SyntaxError, which the test expects and catches, was also caught by the
+      frame's error listener and counted as the test's failure (global-code, +16);
+    - a test file written with CR alone between lines had its metadata not read, so its harness
+      file was missing (`Function.prototype.toString`, +2);
+    - a module test was run as inline text, so a fixture that imports the test back loaded a
+      second copy and the cycle it tests never happened (module-code, +8); now it is loaded by
+      its address, which the server ends with the line that says it ran.
+
+**Every run still failing (1,605), by cause:**
+
+| cause | runs | whose | the way |
+|---|---:|---|---|
+| proposals SpiderMonkey 153 does not have: `import defer` 211, `Promise.allKeyed` 174, Iterator chunking 146, immutable ArrayBuffer 131, ShadowRealm 124, `Iterator.prototype.includes` 80, decorators 42, `Error.prototype.stack` accessor 34, `Iterator.prototype.join` 32, source phase imports 13 | 987 | SpiderMonkey (not yet in Firefox 153) | a newer mozjs, when the owner says to download it |
+| `Atomics.waitAsync` | 202 | Phai's choice (ส4) | off: with a timeout it needs a delayed dispatch mozjs's glue does not give, and it ended the process; on with that glue |
+| completion values (what `eval` gives back after `switch`, `if`, loops, `try`, ...: `cptn-*`) | 94 | SpiderMonkey | its own long-standing difference; offered upstream if fixed here |
+| order of evaluation in assignments (`x op= y` and `x++` read the reference before the value; PutValue on a binding deleted meanwhile) | 76 | SpiderMonkey | as above |
+| legacy RegExp statics (`RegExp.$1`... as the annexB proposal describes them) | 52 | SpiderMonkey (it keeps its own older form) | a newer mozjs |
+| proper tail calls | 35 | every engine but Safari's | none plans them |
+| `$262.gc` (tests that need a garbage collection) | 28 | the runner | offer `JS_GC` to test pages only |
+| time zones and Temporal limits (ICU data names, ZonedDateTime's range) | 24 | SpiderMonkey and its ICU data | a newer mozjs |
+| the global is a WindowProxy, which cannot be made non-extensible (`Object.preventExtensions(this)`) | 14 | the browser, by HTML's rules | stays: a browser's global must not be, as in Chrome and Firefox |
+| Iterator helpers' argument order, resizable ArrayBuffer and DataView corners, `Function.prototype.caller`/`arguments` accessors, class static member order, the rest | 91 | SpiderMonkey | to look at one by one |
+| `Function.prototype.toString` LF test | 2 | **our checkout**: `servo-deps/test262` was checked out with `core.autocrlf=true`, so its "LF" file holds CRLF | check the suite out again with LF (53,828 files rewritten: done when the disk is quiet) |
+
+So, of 1,605 runs: **1,189 are features or choices** (proposals not in this SpiderMonkey,
+`waitAsync` off, tail calls, a browser's global), **about 340 are SpiderMonkey's differences in
+features it has**, about 30 the runner's (`$262.gc`, the checkout), and none Servo's or Phai's
+code left that is known. Without the proposals and `waitAsync`, the rest of the suite passes
+**99.6 %** (101,795 of 102,211).
+
 ## CSS: Web Platform Tests
 
 - Suite: the Web Platform Tests in `servo/tests/wpt/tests` (Servo's copy; Servo's own list of

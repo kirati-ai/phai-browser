@@ -1492,3 +1492,23 @@ browser's own tests were not run. `phai-studio --words en crates/phai-browser/sr
   one line in `FEEDS` with the key.
 - Tests: the shell's 31 (3 new); `a_real_list` (ignored; `PHAI_SAFELIST=<file>`) measures a real
   list. Next: Thai scam sites (a report button, Phai's own list), Phai Server handing lists out.
+
+## 2026-12-09, night: Test262 again, every failure by cause, document.all
+
+- The whole Test262 after ส5-ส7: 101,701 / 103,400, the same as after ส4 test by test.
+- **`document.all`** (the owner: "ทำ document.all ให้ด้วยเลย"): Servo had none.
+  `patches/servo/0031` (README there): HTMLAllCollection with [[Call]] and [[IsHTMLDDA]]
+  (SpiderMonkey's proxy class with `JSCLASS_EMULATES_UNDEFINED`, no change to mozjs). WPT
+  htmlallcollection.html 41/41.
+- The Test262 runner (conformance.rs) had three faults of its own: `$262.evalScript`'s errors
+  counted as the test's, metadata of CR-only files not read, module tests run inline (their
+  fixtures' cycles broken). Fixed; the folders touched run again: 94 better, none worse:
+  **101,795 / 103,400 (98.45 %)** (`servo-deps/test262-results/2026-12-09-document-all.jsonl`).
+- Every failure by cause: docs/conformance.md "2026-12-09". In short: 987 are proposals
+  SpiderMonkey 153 lacks, 202 `waitAsync` (off), about 340 SpiderMonkey's own differences
+  (completion values 94, assignment order 76, legacy RegExp 52...), 35 tail calls, 14 the
+  WindowProxy global, 28 `$262.gc` and 2 our checkout's CRLF (servo-deps/test262 was checked out
+  with autocrlf: to check out again with LF when the disk is quiet).
+- Next: `$262.gc` for test pages; the checkout with LF; SpiderMonkey's completion values and
+  assignment order, to fix in mozjs and offer back, or with a newer mozjs (the owner's word to
+  download).

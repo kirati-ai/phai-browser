@@ -46,6 +46,9 @@ fn list(block: &str, key: &str) -> Vec<String> {
 }
 
 fn meta(source: &str) -> Meta {
+    // a file written with CR alone between lines (Function.prototype.toString's
+    // line-terminator tests) has its block read as lines too
+    let source = &source.replace("\r\n", "\n").replace('\r', "\n");
     let Some(start) = source.find("/*---") else { return Meta::default() };
     let Some(len) = source[start..].find("---*/") else { return Meta::default() };
     let block = &source[start + 5..start + len];
@@ -94,7 +97,8 @@ function runOne(i) {
   var w = f.contentWindow, d = w.document;
   var err = null, timer = null;
   var done = function (ok, msg) { if (timer) clearTimeout(timer); finish(i, ok, msg, f); };
-  w.addEventListener('error', function (e) { if (err === null) err = e.error || new Error(e.message); e.preventDefault(); });
+  // an error of a script $262.evalScript added is evalScript's to throw, not the test's
+  w.addEventListener('error', function (e) { if (w.__evalDepth > 0) return; if (err === null) err = e.error || new Error(e.message); e.preventDefault(); });
   w.print = function (m) {
     m = String(m);
     if (m.indexOf('Test262:AsyncTestComplete') === 0) judge(null);
@@ -128,7 +132,10 @@ function runOne(i) {
       for (var k = 0; k < r.inc.length; k++) add(H[r.inc[k]]);
     }
     if (r.module) {
-      var s = add(r.src + '\n;globalThis.__moduleDone = 1;', 'module');
+      // loaded by its address (the server adds the line that says it ran), so a fixture that
+      // imports the test back gets this same module, as the suite's cycles expect
+      var s = d.createElement('script'); s.type = 'module'; s.src = r.file;
+      (d.head || d.documentElement).appendChild(s);
       s.onerror = function () { if (err === null) err = new w.Error('module fetch or link failed'); };
       var started = Date.now();
       (function wait() {
@@ -154,10 +161,15 @@ var $262 = {
   gc: function () { throw new Test262Error('gc() is not offered'); },
   detachArrayBuffer: function (b) { structuredClone(b, { transfer: [b] }); },
   evalScript: function (src) {
-    var e = null, h = function (ev) { e = ev.error; ev.preventDefault(); };
+    var e = null, h = function (ev) { if (e === null) e = ev.error; ev.preventDefault(); };
     window.addEventListener('error', h);
-    var s = document.createElement('script'); s.text = src; document.documentElement.appendChild(s);
-    window.removeEventListener('error', h);
+    window.__evalDepth = (window.__evalDepth || 0) + 1;
+    try {
+      var s = document.createElement('script'); s.text = src; document.documentElement.appendChild(s);
+    } finally {
+      window.__evalDepth--;
+      window.removeEventListener('error', h);
+    }
     if (e) throw e;
   },
   createRealm: function () {
@@ -288,6 +300,20 @@ fn served_file(path: &str, suite: &Path, work: &Path) -> Option<PathBuf> {
     Some(file)
 }
 
+/// The line a test's file ends with when served, so the runner knows a module test ran.
+const DONE_LINE: &str = "\n;globalThis.__moduleDone = 1;\n";
+
+/// A test file of the suite (not a fixture nor a harness file) served with `DONE_LINE` after it:
+/// a module test is loaded by its address, and a test that imports a test file gets the line too,
+/// which says nothing to it.
+fn with_done_line(path: &str, mut body: Vec<u8>) -> Vec<u8> {
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    if path.starts_with("/suite/test/") && path.ends_with(".js") && !path.contains("_FIXTURE") {
+        body.extend_from_slice(DONE_LINE.as_bytes());
+    }
+    body
+}
+
 /// What a file is served as, by its name.
 fn content_type(file: &Path) -> &'static str {
     match file.extension().and_then(|e| e.to_str()).unwrap_or("") {
@@ -325,7 +351,7 @@ fn serve(suite: PathBuf, work: PathBuf) -> Result<String, String> {
                 let mut parts = first.split_whitespace();
                 let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
                 let file = served_file(path, &suite, &work).filter(|f| f.is_file());
-                let body = file.as_ref().and_then(|f| std::fs::read(f).ok());
+                let body = file.as_ref().and_then(|f| std::fs::read(f).ok()).map(|b| with_done_line(path, b));
                 let mut out = &stream;
                 let head = |status: &str, kind: &str, len: usize| {
                     format!(
@@ -424,8 +450,9 @@ fn batch_page(suite: &Path, runs: &[Run]) -> String {
         .iter()
         .map(|r| {
             format!(
-                "{{src:{},strict:{},module:{},raw:{},async:{},inc:{},neg:{},dir:{}}}",
-                js_string(&r.source),
+                "{{src:{},file:{},strict:{},module:{},raw:{},async:{},inc:{},neg:{},dir:{}}}",
+                if r.module { "''".to_string() } else { js_string(&r.source) },
+                js_string(&format!("/suite/{}", r.path)),
                 r.strict,
                 r.module,
                 r.raw,
@@ -637,6 +664,19 @@ mod tests {
         assert_eq!(served_file("/suite/C:/Windows/win.ini", suite, work), None);
         assert_eq!(served_file("/etc/passwd", suite, work), None);
         assert_eq!(served_file("/suite/a%zz.js", suite, work), Some(Path::new("S").join("a%zz.js")));
+    }
+
+    #[test]
+    fn a_test_file_says_it_ran_and_a_fixture_does_not() {
+        let t = |p: &str| String::from_utf8(with_done_line(p, b"x;".to_vec())).unwrap();
+        assert!(t("/suite/test/language/module-code/instn-iee-bndng-let.js").ends_with(DONE_LINE));
+        assert_eq!(t("/suite/test/language/module-code/instn-iee-bndng-let_FIXTURE.js"), "x;");
+        assert_eq!(t("/suite/harness/assert.js"), "x;");
+        assert_eq!(t("/batch/batch-0.html"), "x;");
+        // a block written with CR alone between lines
+        let m = meta("/*---\rdescription: x\rincludes: [nativeFunctionMatcher.js]\rflags: [onlyStrict]\r---*/\rf();");
+        assert_eq!(m.includes, ["nativeFunctionMatcher.js"]);
+        assert_eq!(m.flags, ["onlyStrict"]);
     }
 
     #[test]
