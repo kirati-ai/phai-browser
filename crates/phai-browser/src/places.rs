@@ -165,7 +165,24 @@ fn safety_rows(en: bool) -> Vec<String> {
         "<div class=\"row item\"><span>{}</span><div class=\"seg\">{read_again}</div></div>",
         escape(&if en { format!("{count} sites from {} lists, checked on this computer", files.iter().filter(|f| f.1 > 0).count()) } else { format!("{count} เว็บ จาก {} รายชื่อ ตรวจในเครื่องนี้ ไม่ส่งไปถามที่ใด", files.iter().filter(|f| f.1 > 0).count()) })
     )];
-    for (file, n) in files.iter().filter(|f| f.1 > 0) {
+    // the lists the browser fetches itself: whose, when last fetched, fetched again daily
+    let fetch_now = format!("<a href=\"page-settings.html?do=safelist_fetch\">{}</a>", escape(&w("ดาวน์โหลดตอนนี้", "Download now")));
+    for feed in crate::safelist::FEEDS {
+        let (file, when) = crate::safelist::fetched(feed);
+        let n = files.iter().find(|f| f.0 == file).map(|f| f.1).unwrap_or(0);
+        let date = when.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| thai_time(d.as_secs() + THAI_HOURS * 3600)).unwrap_or_else(|| w("ยังไม่ได้ดาวน์โหลด", "not downloaded yet"));
+        let words = if en { format!("{} - {n} sites, {date}, fetched again each day", feed.source) } else { format!("{} - {n} เว็บ, {date}, ดาวน์โหลดใหม่ทุกวัน", feed.source) };
+        rows.push(format!("<div class=\"row item\"><span>{}</span><div class=\"seg\">{fetch_now}</div></div>", escape(&words)));
+    }
+    let left = crate::safelist::left_out_count();
+    if left > 0 {
+        rows.push(format!(
+            "<div class=\"row item\"><span>{}</span></div>",
+            escape(&if en { format!("{left} names of big services and shared platforms (such as docs.google.com) left out of the downloaded lists, so they are never blocked whole") } else { format!("ไม่นับ {left} ชื่อที่เป็นบริการใหญ่หรือแพลตฟอร์มที่หลายคนใช้ร่วมกัน (เช่น docs.google.com) จากรายชื่อที่ดาวน์โหลด จึงไม่ถูกบล็อกทั้งบริการ") })
+        ));
+    }
+    let fetched: Vec<PathBuf> = crate::safelist::FEEDS.iter().map(|f| crate::safelist::fetched(f).0).collect();
+    for (file, n) in files.iter().filter(|f| f.1 > 0 && !fetched.contains(&f.0)) {
         rows.push(format!("<div class=\"row item\"><span>{}</span><span>{}</span></div>", escape(&file.display().to_string()), escape(&format!("{n} {}", w("เว็บ", "sites")))));
     }
     let folder = folder().join("blocked");
@@ -812,7 +829,7 @@ const CRASHED_STYLE: &str = ".cr{max-width:560px;margin:14vh auto 0;padding:0 20
 pub fn blocked_page(en: bool) -> String {
     let w = |th: &str, e: &str| if en { e.to_string() } else { th.to_string() };
     format!(
-        "<!doctype html><html lang=\"{lang}\"><head><meta charset=\"utf-8\"><title>{t}</title><style>{STYLE}{CRASHED_STYLE}{BLOCKED_STYLE}</style></head><body class=\"danger\"><div class=\"cr\"><div class=\"face\">⚠</div><h1>{t}</h1><p class=\"sub\">{sub}</p><p class=\"at\" id=\"at\"></p><p><a class=\"btn\" href=\"?back=1\">{back}</a></p><details><summary>{more}</summary><p>{why}</p><p><a id=\"on\" class=\"on\" hidden>{on}</a></p></details></div><script>(function(){{var q=new URLSearchParams(location.search),u=q.get('u')||'',s=q.get('s')||'';document.getElementById('at').textContent=u;if(/^(https?|wss?):/i.test(u)){{var a=document.getElementById('on');a.href='?go_on='+encodeURIComponent(u)+'&s='+encodeURIComponent(s);a.hidden=false}}}})()</script></body></html>
+        "<!doctype html><html lang=\"{lang}\"><head><meta charset=\"utf-8\"><title>{t}</title><style>{STYLE}{CRASHED_STYLE}{BLOCKED_STYLE}</style></head><body class=\"danger\"><div class=\"cr\"><div class=\"face\">⚠</div><h1 id=\"t\">{t}</h1><p class=\"sub\" id=\"sub\">{sub}</p><template id=\"soft\"><b>{t2}</b><i>{sub2}</i></template><p class=\"at\" id=\"at\"></p><p><a class=\"btn\" href=\"?back=1\">{back}</a></p><details><summary>{more}</summary><p>{why}</p><p><a id=\"on\" class=\"on\" data-soft=\"{on2}\" hidden>{on}</a></p></details></div><script>(function(){{var q=new URLSearchParams(location.search),u=q.get('u')||'',s=q.get('s')||'';document.getElementById('at').textContent=u;if(/^(https?|wss?):/i.test(u)){{var a=document.getElementById('on');a.href='?go_on='+encodeURIComponent(u)+'&s='+encodeURIComponent(s);a.hidden=false;if(q.get('k')==='soft'){{var f=document.getElementById('soft').content;document.getElementById('t').textContent=document.title=f.querySelector('b').textContent;document.getElementById('sub').textContent=f.querySelector('i').textContent;document.body.className='caution';a.textContent=a.dataset.soft;document.querySelector('.cr').insertBefore(a,document.querySelector('details'))}}}}}})()</script></body></html>
 ",
         lang = if en { "en" } else { "th" },
         t = escape(&w("เว็บไซต์นี้อันตราย", "Dangerous site")),
@@ -821,17 +838,30 @@ pub fn blocked_page(en: bool) -> String {
         more = escape(&w("รายละเอียด", "Details")),
         why = escape(&w("รายชื่อนี้เก็บไว้ในเครื่องนี้ (ดูได้ในการตั้งค่า) ไม่มีการส่งเว็บที่คุณเปิดไปถามที่ใด", "The list is kept on this computer (see Settings); the sites you visit are not sent anywhere to be checked.")),
         on = escape(&w("ไปที่เว็บนี้ต่อ (ไม่แนะนำ)", "Visit this site anyway (not recommended)")),
+        // a public body's own site broken into (safelist::soft): a warning to pass at once
+        t2 = escape(&w("เว็บไซต์นี้อาจถูกเจาะ", "This site may have been broken into")),
+        sub2 = escape(&w("เว็บนี้เป็นของหน่วยงานจริง แต่มีรายงานว่ามีหน้าหลอกลวงฝากอยู่ ถ้าเข้าต่อ อย่ากรอกรหัสผ่าน เลขบัตร หรือข้อมูลส่วนตัว", "This is a real organisation's site, but pages that deceive were reported on it. If you go on, do not type passwords, card numbers or personal details.")),
+        on2 = escape(&w("ไปต่ออย่างระวัง", "Go on carefully")),
     )
 }
 
-const BLOCKED_STYLE: &str = "body.danger{background:#fbeeee}.danger .face{color:#b3261e}.danger .btn{background:#b3261e}.danger .btn:hover{background:#8c1d18}.on{color:#b3261e;font-size:12px}";
+const BLOCKED_STYLE: &str = "body.caution{background:#fdf6e3}.caution .face{color:#a15c00}.caution .on{display:inline-block;margin:0 0 12px;font-size:13px;color:#a15c00}body.danger{background:#fbeeee}.danger .face{color:#b3261e}.danger .btn{background:#b3261e}.danger .btn:hover{background:#8c1d18}.on{color:#b3261e;font-size:12px}";
 
 /// The warning page's address for a tab sent to `url`, listed as `site`.
 pub fn blocked_address(en: bool, url: &str, site: &str) -> Option<url::Url> {
-    let mut u = write_page("blocked", &blocked_page(en)).ok()?;
+    let page = write_page("blocked", &blocked_page(en)).ok()?;
+    Some(blocked_words(page, url, site))
+}
+
+/// The warning page's address with what it shows: where the tab was going, the listed site, and
+/// `k=soft` for a public body's site.
+fn blocked_words(mut u: url::Url, url: &str, site: &str) -> url::Url {
     let cut = |s: &str, n: usize| s.chars().take(n).collect::<String>();
     u.query_pairs_mut().append_pair("u", &cut(url, 2000)).append_pair("s", &cut(site, 300));
-    Some(u)
+    if crate::safelist::soft(site) {
+        u.query_pairs_mut().append_pair("k", "soft");
+    }
+    u
 }
 
 /// The crash page's address for a tab that was at `url`, Servo having said `why`.
@@ -882,6 +912,11 @@ mod tests {
         assert!(th.contains("textContent=u") && !th.contains("innerHTML"));
         // the way on only to a web address, and only through the browser
         assert!(th.contains("/^(https?|wss?):/i") && th.contains("'?go_on='+encodeURIComponent(u)"));
+        // a public body's site broken into: its own words, set as text
+        assert!(th.contains("เว็บไซต์นี้อาจถูกเจาะ") && th.contains("ไปต่ออย่างระวัง") && th.contains("q.get('k')==='soft'"));
+        let page = url::Url::parse("file:///C:/p/page-blocked.html").unwrap();
+        assert!(blocked_words(page.clone(), "https://banann.go.th/x", "banann.go.th").query().is_some_and(|q| q.ends_with("k=soft")));
+        assert!(!blocked_words(page, "https://bad.example/", "bad.example").as_str().contains("k=soft"));
     }
 
     #[test]

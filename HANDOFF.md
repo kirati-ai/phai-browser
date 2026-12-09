@@ -1476,3 +1476,19 @@ browser's own tests were not run. `phai-studio --words en crates/phai-browser/sr
 - WPT css-writing-modes per site, same as ส6's: 964 of 1,258 (ส6 963 / 962), 3 timeouts.
 - Next (docs/security.md ส7 "What is missing"): which lists ship, HSTS kept, mixed content
   checked, the fuzz run as a step of a release build.
+
+## 2026-12-09, later: the dangerous-site list fetched by the browser itself
+
+- The owner (asked which lists): "โหลดเลย" (each machine downloads, rather than asking a service
+  per site). `safelist::FEEDS`: Phishing.Database's active domains (MIT), into the profile's
+  `blocked\phishing-database.txt`, once a day (`safelist::keep` on a thread from start; curl
+  https only, `--compressed`; kept only if it gives 1,000+ sites and half the old count).
+  Settings: its source, count, date and "ดาวน์โหลดตอนนี้" (`do=safelist_fetch`).
+- Found in it: `docs.google.com`, `sites.google.com` (would have blocked Google Docs for all).
+  Fetched lists now skip big services (`OWNED`) and shared platforms' own names (`PLATFORMS`);
+  Thai public bodies' sites broken into get a soft amber warning (`SOFT`, `k=soft` on the page).
+- Sites kept as 64-bit hashes: 387,654 sites in about 3 MB, read in about 1 s.
+- URLhaus needs a free Auth-Key since 2026-10-21: the owner's to ask for (auth.abuse.ch), then
+  one line in `FEEDS` with the key.
+- Tests: the shell's 31 (3 new); `a_real_list` (ignored; `PHAI_SAFELIST=<file>`) measures a real
+  list. Next: Thai scam sites (a report button, Phai's own list), Phai Server handing lists out.

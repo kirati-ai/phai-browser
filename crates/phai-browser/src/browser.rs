@@ -195,8 +195,9 @@ impl Browser {
                 }
             });
         }
-        // the lists of sites known to harm, read on a thread of their own (safelist.rs)
-        std::thread::spawn(crate::safelist::load);
+        // the lists of sites known to harm, read on a thread of their own, then fetched once a
+        // day for as long as the browser runs (safelist.rs)
+        std::thread::spawn(crate::safelist::keep);
         // the theme chosen last, light when none was (the owner: "default theme เป็นสีสว่าง")
         b.live.theme = places::setting("theme").and_then(|t| Theme::named(&t)).unwrap_or(Theme::LIGHT);
         // Thai unless English was chosen (the owner: "มีเปลี่ยนภาษาไหม?")
@@ -927,6 +928,12 @@ Do not send passwords or card numbers.")
                     crate::safelist::load();
                     let n = crate::safelist::counts().0;
                     self.say(&format!("{} {n}", self.w("อ่านรายชื่อเว็บอันตรายแล้ว:", "Dangerous-site lists read:")));
+                }
+                // the fetched lists downloaded now, on a thread (the tabs are looked at again
+                // when they arrive; the settings page shows each list's date)
+                "safelist_fetch" => {
+                    std::thread::spawn(|| crate::safelist::update(true));
+                    self.say(&self.w("กำลังดาวน์โหลดรายชื่อเว็บอันตราย", "Downloading the dangerous-site lists"));
                 }
                 // Windows' own page: a program may offer itself, the person makes it the default
                 "default_apps" => {

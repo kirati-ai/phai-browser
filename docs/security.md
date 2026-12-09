@@ -355,7 +355,24 @@ and Firefox do it after Spectre), and the sandbox needs the processes first.
   - WPT css-writing-modes, a process per site: 964 of 1,258 (ส6: 963 one process, 962 per site),
     3 timeouts as before; nothing worse (two flaky tests passed); the flexbox `unreachable` panic
     seen in ส6's run too (Servo's layout, not these walls).
-- **What is missing**: shipped lists and their updates (the owner's choice, then Phai Server's);
+- **The lists fetched (2026-12-09, the owner: "โหลดเลย")**: each copy of the browser downloads
+  Phishing.Database's active domains (Mitchell Krog and its contributors, MIT; 11 MB, 387,654
+  sites) into the profile's `blocked` folder once a day, the whole list, https only, compressed
+  on the way; a download replaces the list kept only when it gives at least 1,000 sites and half
+  the old count. URLhaus (malware) has needed a free Auth-Key since 21 October 2026, which only
+  the owner can ask for: added when there is one. Such lists name a whole service when one of its
+  people's pages deceives (on 2026-12-09: `docs.google.com`, `sites.google.com`,
+  `cloudflare-ipfs.com`), so a fetched list never blocks a big service (`OWNED`: the name and
+  every name below) or a shared platform's own name (`PLATFORMS`: a person's name below it still
+  is); the person's own list is taken as written. 121 of its names were Thai public bodies' and
+  companies' own sites broken into (`.go.th`, `.ac.th`, `.or.th`...): a public body's site
+  (`SOFT`) gets "เว็บไซต์นี้อาจถูกเจาะ", amber, with "ไปต่ออย่างระวัง" at once. Measured: read in
+  0.5-1.4 s on its own thread, kept as 64-bit hashes in about 3 MB (strings would be about
+  30 MB), 100,000 looks in 0.06-0.16 s; in the window: downloaded at first start, not again
+  within the day, `soft-test.go.th` the amber page, `red-test.example` the red one, Google Docs
+  opened as ever; the settings show the list, its date, "ดาวน์โหลดตอนนี้" and the 9 names left out.
+- **What is missing**: Thai scam sites (no open Thai list is known: Phai's own, from a "report
+  this site" button, would be next), Phai Server handing the lists to the office's machines;
   HSTS kept between runs; mixed content (an https page's `http:` pictures and scripts) is
   Servo's, not checked here yet; the fuzzing before each release is a step of `tools/build.ps1`'s
   release to add.
