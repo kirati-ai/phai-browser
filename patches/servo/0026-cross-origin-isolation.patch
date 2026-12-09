@@ -1,0 +1,784 @@
+diff --git a/components/net/http_loader.rs b/components/net/http_loader.rs
+index cd37583..454d5b5 100644
+--- a/components/net/http_loader.rs
++++ b/components/net/http_loader.rs
+@@ -1439,7 +1439,7 @@ async fn http_network_or_cache_fetch(
+ 
+     // Step 8.4: If Cross-Origin-Embedder-Policy allows credentials with request returns false, then
+     // set includeCredentials to false.
+-    // TODO(#33616): Requires request's client object
++    let include_credentials = include_credentials && coep_allows_credentials(http_request);
+ 
+     // Step 8.5 Let contentLength be httpRequest’s body’s length, if httpRequest’s body is non-null;
+     // otherwise null.
+@@ -2044,6 +2044,36 @@ enum ForNavigation {
+     No,
+ }
+ 
++/// <https://html.spec.whatwg.org/multipage/#cross-origin-embedder-policy-allows-credentials>
++fn coep_allows_credentials(request: &Request) -> bool {
++    // Step 1. If request's mode is not "no-cors", then return true.
++    if request.mode != RequestMode::NoCors {
++        return true;
++    }
++    // Step 2. If request's client is null, then return true.
++    let Some(client) = request.client.as_ref() else {
++        return true;
++    };
++    // Step 3. If request's client's policy container's embedder policy's value is not
++    // "credentialless", then return true.
++    if !matches!(
++        client.policy_container.embedder_policy.value,
++        EmbedderPolicyValue::Credentialless
++    ) {
++        return true;
++    }
++    // Step 4. If request's origin is same origin with request's current URL's origin and
++    // request does not have a redirect-tainted origin, then return true.
++    if let Origin::Origin(origin) = &request.origin &&
++        *origin == request.current_url().origin() &&
++        request.response_tainting != ResponseTainting::Opaque
++    {
++        return true;
++    }
++    // Step 5. Return false.
++    false
++}
++
+ /// <https://fetch.spec.whatwg.org/#cross-origin-resource-policy-check>
+ fn cross_origin_resource_policy_check(
+     origin: &Origin,
+@@ -2123,6 +2153,15 @@ fn cross_origin_resource_policy_internal_check(
+             EmbedderPolicyValue::UnsafeNone => None,
+             // Set policy to `same-origin`.
+             EmbedderPolicyValue::RequireCorp => Some("same-origin"),
++            // Set policy to `same-origin` if response's request-includes-credentials is true
++            // or forNavigation is true.
++            EmbedderPolicyValue::Credentialless
++                if response.request_includes_credentials ||
++                    matches!(for_navigation, ForNavigation::Yes) =>
++            {
++                Some("same-origin")
++            },
++            EmbedderPolicyValue::Credentialless => None,
+         });
+ 
+     // Step 5. Switch on policy:
+diff --git a/components/script/browsing_context.rs b/components/script/browsing_context.rs
+index f792375..3fd2aa5 100644
+--- a/components/script/browsing_context.rs
++++ b/components/script/browsing_context.rs
+@@ -22,6 +22,7 @@ use crate::dom::document::{Document, HasBrowsingContext, IsHTMLDocument};
+ use crate::dom::element::Element;
+ use crate::dom::globalscope::GlobalScope;
+ use crate::dom::html::embedded_content::htmliframeelement::HTMLIFrameElement;
++use crate::dom::node::NodeTraits;
+ use crate::dom::servoparser::populate_about_blank;
+ use crate::dom::window::PerformReflow;
+ use crate::event_loop::document_loader::DocumentLoader;
+@@ -126,6 +127,14 @@ pub(crate) fn create_a_new_browsing_context_and_document(
+         // * For the global this binding, use browsingContext's WindowProxy object.
+         // Step 13. Set up a window environment settings object with about:blank, realm execution
+         //   context, null, topLevelCreationURL, and topLevelOrigin.
++        // its cross-origin isolated capability: a frame's first about:blank takes its parent's
++        // policy container, so it is isolated when its parent is and it is the parent's origin
++        // (never a sandboxed one, whose origin is opaque)
++        let isolated = details.frame_element.is_some_and(|frame| {
++            let parent = frame.owner_global();
++            parent.cross_origin_isolated() && parent.origin().same_origin(&origin)
++        });
++        script_bindings::interface::give_next_global_shared_memory(isolated);
+         let window = script_thread.create_window_and_browsing_context(
+             cx,
+             details.webview_state,
+@@ -147,6 +156,9 @@ pub(crate) fn create_a_new_browsing_context_and_document(
+             details.frame_element,
+         );
+ 
++        // never left for another global, should this one not have taken it
++        script_bindings::interface::give_next_global_shared_memory(false);
++        window.as_global_scope().set_cross_origin_isolated(isolated);
+         script_thread.post_create_realm(cx, details.new_pipeline_id, &window);
+ 
+         Some((window, image_cache))
+diff --git a/components/script/dom/bindings/structuredclone.rs b/components/script/dom/bindings/structuredclone.rs
+index 7dc461e..b730dca 100644
+--- a/components/script/dom/bindings/structuredclone.rs
++++ b/components/script/dom/bindings/structuredclone.rs
+@@ -36,7 +36,8 @@ use script_bindings::structuredclone::{
+ };
+ use servo_base::id::{Index, NamespaceIndex, PipelineNamespaceId};
+ use servo_constellation_traits::{
+-    Serializable as SerializableInterface, StructuredSerializedData,
++    InProcessClone, RELEASE_IN_PROCESS_CLONE, Serializable as SerializableInterface,
++    StructuredSerializedData,
+     Transferrable as TransferrableInterface,
+ };
+ use strum::IntoEnumIterator;
+@@ -620,12 +621,48 @@ unsafe extern "C" fn report_error_callback(
+     }
+ }
+ 
++/// A `SharedArrayBuffer` written or read: only ever asked in a clone kept in this process
++/// (`write_in_process`), whose policy allows shared memory; never with the default policy,
++/// which refuses it before asking.
+ unsafe extern "C" fn sab_cloned_callback(
+     _cx: *mut RawJSContext,
+     _receiving: bool,
+     _closure: *mut ::std::os::raw::c_void,
+ ) -> bool {
+-    false
++    true
++}
++
++/// A clone kept in this process, its bytes (and the shared memory they point at) held by
++/// SpiderMonkey's buffer until it is read or its message dropped.
++struct Kept(JSAutoStructuredCloneBufferWrapper);
++
++// SAFETY: the buffer is plain memory owned by this process (and references to shared memory,
++// counted atomically); it is written on one thread and then only read, or dropped, on another
++// after it was handed over whole, never by two at once (it is taken out of `KEPT` first).
++unsafe impl Send for Kept {}
++
++/// The clones kept in this process, by their random key. Each lives as long as its message.
++static KEPT: std::sync::LazyLock<std::sync::Mutex<rustc_hash::FxHashMap<u64, Kept>>> =
++    std::sync::LazyLock::new(Default::default);
++
++/// A message dropped unread: its kept clone let go.
++fn release_kept(id: u64) {
++    let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
++    // dropped outside the lock
++    drop(kept);
++}
++
++fn keep(buffer: JSAutoStructuredCloneBufferWrapper) -> InProcessClone {
++    RELEASE_IN_PROCESS_CLONE.get_or_init(|| release_kept);
++    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
++    let id = loop {
++        let id = uuid::Uuid::new_v4().as_u64_pair().0;
++        if id != 0 && !kept.contains_key(&id) {
++            break id;
++        }
++    };
++    kept.insert(id, Kept(buffer));
++    InProcessClone { id }
+ }
+ 
+ static STRUCTURED_CLONE_CALLBACKS: JSStructuredCloneCallbacks = JSStructuredCloneCallbacks {
+@@ -645,6 +682,31 @@ pub(crate) fn write(
+     message: HandleValue,
+     transfer: Option<CustomAutoRooterGuard<Vec<*mut JSObject>>>,
+ ) -> Fallible<StructuredSerializedData> {
++    write_scoped(cx, message, transfer, false)
++}
++
++/// Writes a structured clone for a receiver in this process and its agent cluster (a
++/// dedicated worker and its owner): shared memory (`SharedArrayBuffer`) may go in it, as HTML
++/// allows when the sender is cross-origin isolated. Kept in this process, never sent out.
++pub(crate) fn write_in_process(
++    cx: &mut JSContext,
++    message: HandleValue,
++    transfer: Option<CustomAutoRooterGuard<Vec<*mut JSObject>>>,
++) -> Fallible<StructuredSerializedData> {
++    write_scoped(cx, message, transfer, true)
++}
++
++fn write_scoped(
++    cx: &mut JSContext,
++    message: HandleValue,
++    transfer: Option<CustomAutoRooterGuard<Vec<*mut JSObject>>>,
++    in_process: bool,
++) -> Fallible<StructuredSerializedData> {
++    let scope = if in_process {
++        StructuredCloneScope::SameProcess
++    } else {
++        StructuredCloneScope::DifferentProcess
++    };
+     unsafe {
+         rooted!(&in(cx) let mut val = UndefinedValue());
+         if let Some(transfer) = transfer {
+@@ -653,20 +715,17 @@ pub(crate) fn write(
+         let mut sc_writer = StructuredDataWriter::default();
+         let sc_writer_ptr = &mut sc_writer as *mut _;
+ 
+-        let scbuf = JSAutoStructuredCloneBufferWrapper::new(
+-            StructuredCloneScope::DifferentProcess,
+-            &STRUCTURED_CLONE_CALLBACKS,
+-        );
++        let scbuf = JSAutoStructuredCloneBufferWrapper::new(scope, &STRUCTURED_CLONE_CALLBACKS);
+         let scdata = &mut ((*scbuf.as_raw_ptr()).data_);
+         let policy = CloneDataPolicy {
+-            allowIntraClusterClonableSharedObjects_: false,
+-            allowSharedMemoryObjects_: false,
++            allowIntraClusterClonableSharedObjects_: in_process,
++            allowSharedMemoryObjects_: in_process,
+         };
+         let result = JS_WriteStructuredClone(
+             cx,
+             message,
+             scdata,
+-            StructuredCloneScope::DifferentProcess,
++            scope,
+             &policy,
+             &STRUCTURED_CLONE_CALLBACKS,
+             sc_writer_ptr as *mut raw::c_void,
+@@ -682,13 +741,20 @@ pub(crate) fn write(
+             return Err(error);
+         }
+ 
+-        let nbytes = GetLengthOfJSStructuredCloneData(scdata);
+-        let mut data = Vec::with_capacity(nbytes);
+-        CopyJSStructuredCloneData(scdata, data.as_mut_ptr());
+-        data.set_len(nbytes);
++        let (data, kept) = if in_process {
++            // the bytes stay in SpiderMonkey's buffer, which holds the shared memory alive
++            (Vec::new(), Some(keep(scbuf)))
++        } else {
++            let nbytes = GetLengthOfJSStructuredCloneData(scdata);
++            let mut data = Vec::with_capacity(nbytes);
++            CopyJSStructuredCloneData(scdata, data.as_mut_ptr());
++            data.set_len(nbytes);
++            (data, None)
++        };
+ 
+         let data = StructuredSerializedData {
+             serialized: data,
++            in_process: kept,
+             ports: sc_writer.ports.take(),
+             transform_streams: sc_writer.transform_streams_port.take(),
+             points: sc_writer.points.take(),
+@@ -744,28 +810,50 @@ pub(crate) fn read(
+         crypto_keys: data.crypto_keys.take(),
+     };
+     let sc_reader_ptr = &mut sc_reader as *mut _;
++    // a clone kept in this process: taken out (once), read with shared memory allowed when
++    // this global is cross-origin isolated; one not found (sent on to another process, or
++    // read already) is an error, never another message's
++    let kept = match data.in_process.take() {
++        Some(ticket) => {
++            let kept = KEPT
++                .lock()
++                .unwrap_or_else(|e| e.into_inner())
++                .remove(&ticket.id);
++            match kept {
++                Some(kept) => Some(kept),
++                None => return Err(Error::DataClone(None)),
++            }
++        },
++        None => None,
++    };
++    let shared = kept.is_some() && global.cross_origin_isolated();
+     unsafe {
+-        let scbuf = JSAutoStructuredCloneBufferWrapper::new(
+-            StructuredCloneScope::DifferentProcess,
+-            &STRUCTURED_CLONE_CALLBACKS,
+-        );
++        let (scbuf, scope) = match kept {
++            Some(Kept(buffer)) => (buffer, StructuredCloneScope::SameProcess),
++            None => {
++                let scbuf = JSAutoStructuredCloneBufferWrapper::new(
++                    StructuredCloneScope::DifferentProcess,
++                    &STRUCTURED_CLONE_CALLBACKS,
++                );
++                WriteBytesToJSStructuredCloneData(
++                    data.serialized.as_mut_ptr() as *const u8,
++                    data.serialized.len(),
++                    &mut ((*scbuf.as_raw_ptr()).data_),
++                );
++                (scbuf, StructuredCloneScope::DifferentProcess)
++            },
++        };
+         let scdata = &mut ((*scbuf.as_raw_ptr()).data_);
+ 
+-        WriteBytesToJSStructuredCloneData(
+-            data.serialized.as_mut_ptr() as *const u8,
+-            data.serialized.len(),
+-            scdata,
+-        );
+-
+         let result = JS_ReadStructuredClone(
+             cx,
+             scdata,
+             JS_STRUCTURED_CLONE_VERSION,
+-            StructuredCloneScope::DifferentProcess,
++            scope,
+             rval,
+             &CloneDataPolicy {
+-                allowIntraClusterClonableSharedObjects_: false,
+-                allowSharedMemoryObjects_: false,
++                allowIntraClusterClonableSharedObjects_: shared,
++                allowSharedMemoryObjects_: shared,
+             },
+             &STRUCTURED_CLONE_CALLBACKS,
+             sc_reader_ptr as *mut raw::c_void,
+diff --git a/components/script/dom/globalscope/globalscope.rs b/components/script/dom/globalscope/globalscope.rs
+index 940c4fa..5a2e90c 100644
+--- a/components/script/dom/globalscope/globalscope.rs
++++ b/components/script/dom/globalscope/globalscope.rs
+@@ -307,6 +307,10 @@ pub(crate) struct GlobalScope {
+     /// Is considered in a secure context
+     inherited_secure_context: Option<bool>,
+ 
++    /// <https://html.spec.whatwg.org/multipage/#concept-settings-object-cross-origin-isolated-capability>
++    /// Given once, when the global is made (with shared memory in its realm, or not).
++    cross_origin_isolated: Cell<bool>,
++
+     /// Directory to store unminified scripts for this window if unminify-js
+     /// opt is enabled.
+     unminified_js_dir: Option<String>,
+@@ -460,6 +464,7 @@ impl GlobalScope {
+             console_group_stack: DomRefCell::new(Vec::new()),
+             console_count_map: Default::default(),
+             inherited_secure_context,
++            cross_origin_isolated: Cell::new(false),
+             unminified_js_dir: unminify_js.then(|| unminified_path("unminified-js")),
+             byte_length_queuing_strategy_size_function: OnceCell::new(),
+             count_queuing_strategy_size_function: OnceCell::new(),
+@@ -2962,6 +2967,16 @@ impl GlobalScope {
+         self.inherited_secure_context
+     }
+ 
++    /// <https://html.spec.whatwg.org/multipage/#concept-settings-object-cross-origin-isolated-capability>
++    pub(crate) fn cross_origin_isolated(&self) -> bool {
++        self.cross_origin_isolated.get()
++    }
++
++    /// Said when the global is made, as its realm was given shared memory or not.
++    pub(crate) fn set_cross_origin_isolated(&self, isolated: bool) {
++        self.cross_origin_isolated.set(isolated);
++    }
++
+     /// <https://html.spec.whatwg.org/multipage/#secure-context>
+     pub(crate) fn is_secure_context(&self) -> bool {
+         // This differs from the specification, but it seems that
+diff --git a/components/script/dom/servoparser/mod.rs b/components/script/dom/servoparser/mod.rs
+index b83713d..488ac65 100644
+--- a/components/script/dom/servoparser/mod.rs
++++ b/components/script/dom/servoparser/mod.rs
+@@ -1059,10 +1059,10 @@ impl ParserContext {
+         PolicyContainer {
+             // Step 3. Set result's CSP list to the result of parsing a response's Content Security Policies given response.
+             csp_list: parse_csp_list_from_metadata(&metadata.headers),
+-            // TODO Step 4. If environment is non-null, then set result's embedder policy to the
++            // Step 4. If environment is non-null, then set result's embedder policy to the
+             // result of obtaining an embedder policy given response and environment.
+             // Otherwise, set it to "unsafe-none".
+-            embedder_policy: Default::default(),
++            embedder_policy: obtain_embedder_policy(metadata),
+             // Step 5. Set result's referrer policy to the result of parsing the `Referrer-Policy` header given response. [REFERRERPOLICY]
+             referrer_policy: ReferrerPolicy::parse_header_for_response(&metadata.headers),
+         }
+@@ -2502,3 +2502,31 @@ impl Document {
+         DOMStringList::new(cx, &self.global(), output)
+     }
+ }
++
++/// <https://html.spec.whatwg.org/multipage/#obtain-an-embedder-policy>
++pub(crate) fn obtain_embedder_policy(metadata: &Metadata) -> net_traits::policy_container::EmbedderPolicy {
++    use net_traits::policy_container::{EmbedderPolicy, EmbedderPolicyValue};
++    // Step 1. Let policy be a new embedder policy.
++    // Step 2. If environment is a non-secure context, then return policy.
++    if !metadata.final_url.is_potentially_trustworthy() {
++        return EmbedderPolicy::default();
++    }
++    // Step 3. Let parsedItem be the result of getting a structured field value with
++    // `Cross-Origin-Embedder-Policy` and "item" from response's header list.
++    // Step 4. If parsedItem is non-null and parsedItem[0] is compatible with cross-origin
++    // isolation, then set policy's value to parsedItem[0].
++    // (an item: a header sent twice is a list, and gives no value)
++    let value = metadata
++        .headers
++        .as_ref()
++        .and_then(|headers| {
++            let mut values = headers.get_all("cross-origin-embedder-policy").iter();
++            let first = values.next()?;
++            values.next().is_none().then_some(first)
++        })
++        .and_then(|value| value.to_str().ok())
++        .map(EmbedderPolicyValue::from_header)
++        .unwrap_or_default();
++    // TODO the report-only value and reporting endpoints
++    EmbedderPolicy { value }
++}
+diff --git a/components/script/dom/window/window.rs b/components/script/dom/window/window.rs
+index a7f56d2..70b0f1d 100644
+--- a/components/script/dom/window/window.rs
++++ b/components/script/dom/window/window.rs
+@@ -2443,6 +2443,11 @@ impl WindowMethods<crate::DomTypeHolder> for Window {
+         self.as_global_scope().is_secure_context()
+     }
+ 
++    /// <https://html.spec.whatwg.org/multipage/#dom-crossoriginisolated>
++    fn CrossOriginIsolated(&self) -> bool {
++        self.as_global_scope().cross_origin_isolated()
++    }
++
+     /// <https://html.spec.whatwg.org/multipage/#dom-window-nameditem>
+     fn NamedGetter(&self, cx: &mut JSContext, name: DOMString) -> Option<NamedPropertyValue> {
+         if name.is_empty() {
+diff --git a/components/script/dom/workers/dedicatedworkerglobalscope.rs b/components/script/dom/workers/dedicatedworkerglobalscope.rs
+index f8dee57..2a62026 100644
+--- a/components/script/dom/workers/dedicatedworkerglobalscope.rs
++++ b/components/script/dom/workers/dedicatedworkerglobalscope.rs
+@@ -373,6 +373,9 @@ impl DedicatedWorkerGlobalScope {
+         #[cfg(feature = "devtools")] debugger_global: Option<&DebuggerGlobalScope>,
+         cx: &mut js::context::JSContext,
+     ) -> DomRoot<DedicatedWorkerGlobalScope> {
++        // <https://html.spec.whatwg.org/multipage/#set-up-a-worker-environment-settings-object>:
++        // a dedicated worker is cross-origin isolated when its owner is
++        let isolated = init.cross_origin_isolated;
+         let scope = Box::new(DedicatedWorkerGlobalScope::new_inherited(
+             init,
+             webview_id,
+@@ -396,11 +399,14 @@ impl DedicatedWorkerGlobalScope {
+             insecure_requests_policy,
+             font_context,
+         ));
++        script_bindings::interface::give_next_global_shared_memory(isolated);
+         let scope = DedicatedWorkerGlobalScopeBinding::Wrap::<crate::DomTypeHolder>(
+             cx,
+             &scope.origin(),
+             scope,
+         );
++        script_bindings::interface::give_next_global_shared_memory(false);
++        scope.upcast::<GlobalScope>().set_cross_origin_isolated(isolated);
+         #[cfg(feature = "devtools")]
+         scope
+             .upcast::<WorkerGlobalScope>()
+@@ -493,6 +499,10 @@ impl DedicatedWorkerGlobalScope {
+                 // because it will never outlive it (runtime destruction happens at the end of this function)
+                 let mut cx = unsafe { runtime.cx() };
+                 let cx = &mut cx;
++                // HTML: a dedicated worker's agent may block ([[CanBlock]] true), so
++                // `Atomics.wait` waits here (it never may on a window's thread)
++                // SAFETY: this thread's own context, before any script runs on it
++                unsafe { js::rust::wrappers2::JS_SetFutexCanWait(cx) };
+ 
+                 #[cfg(feature = "devtools")]
+                 let debugger_global = DebuggerGlobalScope::new_if_needed(
+@@ -1058,7 +1068,13 @@ impl DedicatedWorkerGlobalScope {
+         message: HandleValue,
+         transfer: CustomAutoRooterGuard<Vec<*mut JSObject>>,
+     ) -> ErrorResult {
+-        let data = structuredclone::write(cx, message, Some(transfer))?;
++        // a dedicated worker and its owner are one agent cluster in this process: when it is
++        // cross-origin isolated, shared memory may go between them (kept in this process)
++        let data = if self.upcast::<GlobalScope>().cross_origin_isolated() {
++            structuredclone::write_in_process(cx, message, Some(transfer))?
++        } else {
++            structuredclone::write(cx, message, Some(transfer))?
++        };
+         let worker = self.worker.borrow().as_ref().unwrap().clone();
+         let global_scope = self.upcast::<GlobalScope>();
+         let pipeline_id = global_scope.pipeline_id();
+diff --git a/components/script/dom/workers/worker.rs b/components/script/dom/workers/worker.rs
+index 7099e8c..7432f96 100644
+--- a/components/script/dom/workers/worker.rs
++++ b/components/script/dom/workers/worker.rs
+@@ -145,7 +145,13 @@ impl Worker {
+         message: HandleValue,
+         transfer: CustomAutoRooterGuard<Vec<*mut JSObject>>,
+     ) -> ErrorResult {
+-        let data = structuredclone::write(cx, message, Some(transfer))?;
++        // a dedicated worker and its owner are one agent cluster in this process: when it is
++        // cross-origin isolated, shared memory may go between them (kept in this process)
++        let data = if self.global().cross_origin_isolated() {
++            structuredclone::write_in_process(cx, message, Some(transfer))?
++        } else {
++            structuredclone::write(cx, message, Some(transfer))?
++        };
+         let address = Trusted::new(self);
+ 
+         // NOTE: step 9 of https://html.spec.whatwg.org/multipage/#dom-messageport-postmessage
+diff --git a/components/script/dom/workers/workerglobalscope.rs b/components/script/dom/workers/workerglobalscope.rs
+index 145eb5f..f77a930 100644
+--- a/components/script/dom/workers/workerglobalscope.rs
++++ b/components/script/dom/workers/workerglobalscope.rs
+@@ -172,6 +172,7 @@ pub(crate) fn prepare_workerscope_init(
+         #[cfg(feature = "webgl")]
+         webgl_chan,
+         online: global.online(),
++        cross_origin_isolated: global.cross_origin_isolated(),
+     }
+ }
+ 
+@@ -1190,6 +1191,11 @@ impl WorkerGlobalScopeMethods<crate::DomTypeHolder> for WorkerGlobalScope {
+         self.upcast::<GlobalScope>().is_secure_context()
+     }
+ 
++    /// <https://html.spec.whatwg.org/multipage/#dom-crossoriginisolated>
++    fn CrossOriginIsolated(&self) -> bool {
++        self.upcast::<GlobalScope>().cross_origin_isolated()
++    }
++
+     /// <https://html.spec.whatwg.org/multipage/#dom-structuredclone>
+     fn StructuredClone(
+         &self,
+diff --git a/components/script/engine/handle.rs b/components/script/engine/handle.rs
+index b22a964..81b3584 100644
+--- a/components/script/engine/handle.rs
++++ b/components/script/engine/handle.rs
+@@ -17,7 +17,15 @@ pub(crate) fn current_js_engine_handle() -> JSEngineHandle {
+ pub struct JSEngineSetup(JSEngine);
+ 
+ impl Default for JSEngineSetup {
++    #[expect(unsafe_code)]
+     fn default() -> Self {
++        // `Atomics.waitAsync` with a timeout asks the embedder to dispatch a task later
++        // (SpiderMonkey's DelayedDispatchToEventLoopCallback), which mozjs's glue does not give
++        // yet (`SetUpEventLoopDispatch` passes none): it would call a null pointer and end the
++        // process. Off until it does (pages with shared memory can reach it: cross-origin
++        // isolated ones).
++        // SAFETY: a startup pref, set before the engine starts and any thread reads it
++        unsafe { js::jsapi::JS::Prefs_atomics_wait_async_ = false };
+         let engine = JSEngine::init().unwrap();
+         *JS_ENGINE.lock().unwrap() = Some(engine.handle());
+         Self(engine)
+diff --git a/components/script/event_loop/script_thread.rs b/components/script/event_loop/script_thread.rs
+index c44b4ab..97f17fb 100644
+--- a/components/script/event_loop/script_thread.rs
++++ b/components/script/event_loop/script_thread.rs
+@@ -3631,7 +3631,11 @@ impl ScriptThread {
+                 window
+             },
+             None => {
+-                self.create_window_and_browsing_context(
++                // <https://html.spec.whatwg.org/multipage/#concept-settings-object-cross-origin-isolated-capability>
++                // given to the realm as it is made: shared memory and Atomics only there
++                let isolated = cross_origin_isolated(metadata, &origin, iframe.as_deref());
++                script_bindings::interface::give_next_global_shared_memory(isolated);
++                let window = self.create_window_and_browsing_context(
+                     cx,
+                     webview_state,
+                     incomplete.pipeline_id,
+@@ -3656,7 +3660,11 @@ impl ScriptThread {
+                     incomplete.opener,
+                     incomplete.frame_name.map(DOMString::from),
+                     iframe.as_deref(),
+-                )
++                );
++                // never left for another global, should this one not have taken it
++                script_bindings::interface::give_next_global_shared_memory(false);
++                window.as_global_scope().set_cross_origin_isolated(isolated);
++                window
+             },
+         };
+ 
+@@ -5007,3 +5015,59 @@ fn obtain_a_browsing_context(
+     // TODO
+     Some(browsing_context)
+ }
++
++/// Whether a document loaded from `metadata` has the cross-origin isolated capability (HTML:
++/// its browsing context group's cross-origin isolation mode, then the "cross-origin-isolated"
++/// permission, whose default allowlist is 'self'):
++/// - a top-level document: sent `Cross-Origin-Opener-Policy: same-origin` and a
++///   `Cross-Origin-Embedder-Policy` (require-corp or credentialless), from a secure context.
++///   Phai Browser gives each site a process of its own (docs/security.md ส1), so such a page
++///   never shares one with another site's;
++/// - a frame: its parent (in this process) is isolated, it is the same origin as its parent,
++///   and it sent a `Cross-Origin-Embedder-Policy` itself. A frame whose parent is in another
++///   process is not (its parent's isolation is not known here).
++fn cross_origin_isolated(
++    metadata: &Metadata,
++    origin: &MutableOrigin,
++    iframe: Option<&HTMLIFrameElement>,
++) -> bool {
++    use net_traits::policy_container::{EmbedderPolicyValue, OpenerPolicyValue};
++    // about:blank, about:srcdoc and blob: take their parent's policy container (HTML: "local"
++    // schemes): isolated as their parent is, when they are its origin
++    if matches!(metadata.final_url.scheme(), "about" | "blob") {
++        return iframe.is_some_and(|iframe| {
++            let parent = iframe.owner_global();
++            parent.cross_origin_isolated() && parent.origin().same_origin(origin)
++        });
++    }
++    if !metadata.final_url.is_potentially_trustworthy() {
++        return false;
++    }
++    // a structured field "item": a header sent twice is a list, so none (HTML's "getting a
++    // structured field value" fails, and the policy stays "unsafe-none")
++    let header = |name: &str| {
++        let headers = metadata.headers.as_ref()?;
++        let mut values = headers.get_all(name).iter();
++        let first = values.next()?;
++        if values.next().is_some() {
++            return None;
++        }
++        first.to_str().ok().map(str::to_owned)
++    };
++    let coep = header("cross-origin-embedder-policy")
++        .map(|v| EmbedderPolicyValue::from_header(&v))
++        .unwrap_or_default();
++    if !coep.is_compatible_with_cross_origin_isolation() {
++        return false;
++    }
++    match iframe {
++        None => {
++            header("cross-origin-opener-policy").map(|v| OpenerPolicyValue::from_header(&v)) ==
++                Some(OpenerPolicyValue::SameOrigin)
++        },
++        Some(iframe) => {
++            let parent = iframe.owner_global();
++            parent.cross_origin_isolated() && parent.origin().same_origin(origin)
++        },
++    }
++}
+diff --git a/components/script_bindings/interface.rs b/components/script_bindings/interface.rs
+index cfef787..a761079 100644
+--- a/components/script_bindings/interface.rs
++++ b/components/script_bindings/interface.rs
+@@ -133,6 +133,19 @@ impl InterfaceConstructorBehavior {
+ /// A trace hook.
+ pub(crate) type TraceHook = unsafe extern "C" fn(trc: *mut JSTracer, obj: *mut JSObject);
+ 
++thread_local! {
++    /// Whether the next global this thread makes gets shared memory and Atomics
++    /// (`SharedArrayBuffer`): only a cross-origin isolated one (HTML's "cross-origin isolated
++    /// capability"). Taken, and so cleared, by the global that reads it.
++    static SHARED_MEMORY_FOR_NEXT_GLOBAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++}
++
++/// The next global this thread makes is cross-origin isolated: it gets shared memory and
++/// Atomics. Said right before the global is made.
++pub fn give_next_global_shared_memory(isolated: bool) {
++    SHARED_MEMORY_FOR_NEXT_GLOBAL.with(|c| c.set(isolated));
++}
++
+ /// Create a global object with the given class.
+ pub(crate) unsafe fn create_global_object<D: DomTypes>(
+     cx: &mut js::context::JSContext,
+@@ -147,7 +160,8 @@ pub(crate) unsafe fn create_global_object<D: DomTypes>(
+ 
+     let mut options = RealmOptions::default();
+     options.creationOptions_.traceGlobal_ = Some(trace);
+-    options.creationOptions_.sharedMemoryAndAtomics_ = false;
++    options.creationOptions_.sharedMemoryAndAtomics_ =
++        SHARED_MEMORY_FOR_NEXT_GLOBAL.with(|c| c.replace(false));
+     if use_system_compartment {
+         options.creationOptions_.compSpec_ = CompartmentSpecifier::NewCompartmentAndZone;
+         options.creationOptions_.__bindgen_anon_1.comp_ = std::ptr::null_mut();
+diff --git a/components/script_bindings/webidls/WindowOrWorkerGlobalScope.webidl b/components/script_bindings/webidls/WindowOrWorkerGlobalScope.webidl
+index ea832e2..bc596bd 100644
+--- a/components/script_bindings/webidls/WindowOrWorkerGlobalScope.webidl
++++ b/components/script_bindings/webidls/WindowOrWorkerGlobalScope.webidl
+@@ -9,6 +9,7 @@ typedef (TrustedScript or DOMString or Function) TimerHandler;
+ [Exposed=(Window,Worker)]
+ interface mixin WindowOrWorkerGlobalScope {
+   [Replaceable] readonly attribute USVString origin;
++  readonly attribute boolean crossOriginIsolated;
+ 
+   undefined reportError(any e);
+ 
+diff --git a/components/shared/constellation/from_script_message.rs b/components/shared/constellation/from_script_message.rs
+index f149a96..5a6a705 100644
+--- a/components/shared/constellation/from_script_message.rs
++++ b/components/shared/constellation/from_script_message.rs
+@@ -596,6 +596,8 @@ pub struct WorkerGlobalScopeInit {
+     pub webgl_chan: Option<WebGLChan>,
+     /// Whether or not Servo is online.
+     pub online: bool,
++    /// Whether its creator is cross-origin isolated (a dedicated worker inherits it).
++    pub cross_origin_isolated: bool,
+ }
+ 
+ /// Message delivered to a worker event loop to run animation frame callbacks.
+diff --git a/components/shared/constellation/structured_data/mod.rs b/components/shared/constellation/structured_data/mod.rs
+index 3f942a4..dc1edc3 100644
+--- a/components/shared/constellation/structured_data/mod.rs
++++ b/components/shared/constellation/structured_data/mod.rs
+@@ -59,6 +59,37 @@ pub struct StructuredSerializedData {
+     pub image_data: Option<FxHashMap<ImageDataId, SerializableImageData>>,
+     /// Serialized crypto key objects.
+     pub crypto_keys: Option<FxHashMap<CryptoKeyId, SerializableCryptoKey>>,
++    /// Data serialized for a receiver in this process only (a dedicated worker and its owner,
++    /// cross-origin isolated): it may hold shared memory (`SharedArrayBuffer`), so its bytes
++    /// are kept by the script crate and never leave this process (not serialized: a message
++    /// that crosses a process arrives without it, and fails to be read).
++    #[serde(skip)]
++    pub in_process: Option<InProcessClone>,
++}
++
++/// A clone kept in this process (see `StructuredSerializedData::in_process`): released when the
++/// message is read, or when it is dropped unread.
++#[derive(Debug)]
++pub struct InProcessClone {
++    /// Its key in the keeper (random, never guessed).
++    pub id: u64,
++}
++
++/// What lets an `InProcessClone` go: set once by the script crate, which keeps them.
++pub static RELEASE_IN_PROCESS_CLONE: std::sync::OnceLock<fn(u64)> = std::sync::OnceLock::new();
++
++impl Drop for InProcessClone {
++    fn drop(&mut self) {
++        if let Some(release) = RELEASE_IN_PROCESS_CLONE.get() {
++            release(self.id);
++        }
++    }
++}
++
++impl malloc_size_of::MallocSizeOf for InProcessClone {
++    fn size_of(&self, _ops: &mut malloc_size_of::MallocSizeOfOps) -> usize {
++        0
++    }
+ }
+ 
+ impl StructuredSerializedData {
+diff --git a/components/shared/net/policy_container.rs b/components/shared/net/policy_container.rs
+index d9da60e..9fa6a9c 100644
+--- a/components/shared/net/policy_container.rs
++++ b/components/shared/net/policy_container.rs
+@@ -81,5 +81,51 @@ pub enum EmbedderPolicyValue {
+     UnsafeNone,
+     /// "require-corp"
+     RequireCorp,
+-    // TODO "credentialless"
++    /// "credentialless"
++    Credentialless,
++}
++
++impl EmbedderPolicyValue {
++    /// The value a `Cross-Origin-Embedder-Policy` header gives (a structured-field token, its
++    /// parameters such as `report-to` ignored): "unsafe-none" for anything else.
++    /// <https://html.spec.whatwg.org/multipage/#obtain-an-embedder-policy>
++    pub fn from_header(value: &str) -> Self {
++        match value.split(';').next().unwrap_or("").trim() {
++            "require-corp" => Self::RequireCorp,
++            "credentialless" => Self::Credentialless,
++            _ => Self::UnsafeNone,
++        }
++    }
++
++    /// Whether it asks for anything ("require-corp" or "credentialless").
++    pub fn is_compatible_with_cross_origin_isolation(self) -> bool {
++        !matches!(self, Self::UnsafeNone)
++    }
++}
++
++/// <https://html.spec.whatwg.org/multipage/#cross-origin-opener-policy-value>, from a
++/// `Cross-Origin-Opener-Policy` header (parameters ignored).
++#[derive(Clone, Copy, Debug, Default, Deserialize, MallocSizeOf, PartialEq, Serialize)]
++pub enum OpenerPolicyValue {
++    /// "unsafe-none"
++    #[default]
++    UnsafeNone,
++    /// "same-origin-allow-popups"
++    SameOriginAllowPopups,
++    /// "same-origin"
++    SameOrigin,
++    /// "noopener-allow-popups"
++    NoopenerAllowPopups,
++}
++
++impl OpenerPolicyValue {
++    /// <https://html.spec.whatwg.org/multipage/#obtain-coop>
++    pub fn from_header(value: &str) -> Self {
++        match value.split(';').next().unwrap_or("").trim() {
++            "same-origin" => Self::SameOrigin,
++            "same-origin-allow-popups" => Self::SameOriginAllowPopups,
++            "noopener-allow-popups" => Self::NoopenerAllowPopups,
++            _ => Self::UnsafeNone,
++        }
++    }
+ }

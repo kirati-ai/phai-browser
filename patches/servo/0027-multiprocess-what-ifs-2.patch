@@ -1,0 +1,106 @@
+diff --git a/components/profile/mem.rs b/components/profile/mem.rs
+index 07790f0..7d8b4a5 100644
+--- a/components/profile/mem.rs
++++ b/components/profile/mem.rs
+@@ -9,7 +9,7 @@ use std::collections::HashMap;
+ use std::fs::File;
+ use std::thread;
+ 
+-use log::debug;
++use log::{debug, warn};
+ use profile_traits::mem::{
+     MemoryReport, MemoryReportResult, ProfilerChan, ProfilerMsg, Report, Reporter, ReporterRequest,
+     ReportsChan,
+@@ -26,8 +26,16 @@ pub struct Profiler {
+ 
+     /// Registered memory reporters.
+     reporters: HashMap<String, Reporter>,
++
++    /// Names let go before they were registered (a content process that ended before its own
++    /// registration arrived: the two come on different channels), so a registration that
++    /// comes late is dropped. The oldest are forgotten past `MOST_LET_GO`.
++    let_go_early: std::collections::VecDeque<String>,
+ }
+ 
++/// How many names let go early are remembered.
++const MOST_LET_GO: usize = 1024;
++
+ impl Profiler {
+     pub fn create() -> ProfilerChan {
+         let (chan, port) = generic_channel::channel().unwrap();
+@@ -69,6 +77,7 @@ impl Profiler {
+         Profiler {
+             port,
+             reporters: HashMap::new(),
++            let_go_early: Default::default(),
+         }
+     }
+ 
+@@ -84,21 +93,31 @@ impl Profiler {
+         match msg {
+             ProfilerMsg::RegisterReporter(name, reporter) => {
+                 debug!("Registering memory reporter: {}", name);
+-                // Panic if it has already been registered.
++                // its process ended already: never registered
++                if let Some(at) = self.let_go_early.iter().position(|n| *n == name) {
++                    self.let_go_early.remove(at);
++                    return true;
++                }
++                // a name in use already (a process id used again by the system, its old
++                // reporter not yet let go): the new one replaces it
+                 let name_clone = name.clone();
+-                match self.reporters.insert(name, reporter) {
+-                    None => true,
+-                    Some(_) => panic!("RegisterReporter: '{}' name is already in use", name_clone),
++                if self.reporters.insert(name, reporter).is_some() {
++                    warn!("RegisterReporter: '{}' name was in use; replaced", name_clone);
+                 }
++                true
+             },
+ 
+             ProfilerMsg::UnregisterReporter(name) => {
+                 debug!("Unregistering memory reporter: {}", name);
+-                // Panic if it hasn't previously been registered.
+-                match self.reporters.remove(&name) {
+-                    Some(_) => true,
+-                    None => panic!("UnregisterReporter: '{}' name is unknown", name),
++                // not registered yet: remembered, so its registration is dropped when it comes
++                if self.reporters.remove(&name).is_none() {
++                    warn!("UnregisterReporter: '{}' not registered (yet)", name);
++                    self.let_go_early.push_back(name);
++                    if self.let_go_early.len() > MOST_LET_GO {
++                        self.let_go_early.pop_front();
++                    }
+                 }
++                true
+             },
+ 
+             ProfilerMsg::Report(sender) => {
+diff --git a/components/script/dom/html/embedded_content/htmliframeelement.rs b/components/script/dom/html/embedded_content/htmliframeelement.rs
+index 05e8ead..6da19c4 100644
+--- a/components/script/dom/html/embedded_content/htmliframeelement.rs
++++ b/components/script/dom/html/embedded_content/htmliframeelement.rs
+@@ -938,12 +938,20 @@ impl HTMLIFrameElement {
+         // Step 5. Destroy a document and its descendants given navigable's active document.
+         let (sender, receiver) = channel(self.global().time_profiler_chan().clone()).unwrap();
+         let msg = ScriptToConstellationMessage::RemoveIFrame(browsing_context_id, sender);
+-        self.owner_window()
++        // the constellation gone (the browser ending, a content process still at work): there
++        // is no one left to tell, and nothing more to destroy here
++        if self
++            .owner_window()
+             .as_global_scope()
+             .script_to_constellation_chan()
+             .send(msg)
+-            .unwrap();
+-        let _exited_pipeline_ids = receiver.recv().unwrap();
++            .is_err()
++        {
++            return;
++        }
++        let Ok(_exited_pipeline_ids) = receiver.recv() else {
++            return;
++        };
+         let Some(pipeline_id) = pipeline_id else {
+             return;
+         };

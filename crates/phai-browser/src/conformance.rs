@@ -165,7 +165,76 @@ var $262 = {
     var w = f.contentWindow; w.__prelude = window.__prelude; w.eval(window.__prelude); return w.$262;
   },
   IsHTMLDDA: document.all,
-  agent: {}
+  agent: (function () {
+    // INTERPRETING.md's agents, as workers. The main thread may not wait on messages while a
+    // test spins, so all that must be seen at once goes through shared memory (only on the
+    // runner's cross-origin isolated pages): C[0] agents running, C[1] broadcasts received,
+    // C[2] a lock, C[3] where the next report is written, then the reports (length, chars).
+    // Without SharedArrayBuffer there are no agents: start throws, as a host without them.
+    var SIZE = 1 << 16, C = null, read = 4, workers = [];
+    var WORKER = 'var C, $262 = { agent: { cb: null,' +
+      ' receiveBroadcast: function (f) { this.cb = f; },' +
+      ' report: function (m) { m = String(m);' +
+      '   while (Atomics.compareExchange(C, 2, 0, 1) !== 0) {}' +
+      '   var at = C[3]; if (at + 1 + m.length <= C.length) { C[at] = m.length;' +
+      '     for (var i = 0; i < m.length; i++) C[at + 1 + i] = m.charCodeAt(i); C[3] = at + 1 + m.length; }' +
+      '   Atomics.store(C, 2, 0); },' +
+      ' leaving: function () {},' +
+      ' sleep: function (ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); },' +
+      ' monotonicNow: function () { return performance.now(); } } };\n' +
+      'onmessage = function (e) { var d = e.data;' +
+      ' if (d.c) { C = d.c; importScripts(d.src); Atomics.add(C, 0, 1); return; }' +
+      ' Atomics.add(C, 1, 1); if ($262.agent.cb) $262.agent.cb(d.sab, d.num); };';
+    function spin(until, what) {
+      var end = performance.now() + 10000;
+      while (!until()) if (performance.now() > end) throw new Error('agent: ' + what + ' timed out');
+    }
+    return {
+      start: function (src) {
+        if (typeof SharedArrayBuffer !== 'function') throw new Error('agents need SharedArrayBuffer');
+        if (!C) { C = new Int32Array(new SharedArrayBuffer(SIZE * 4)); C[3] = 4; }
+        var url = function (t) { return URL.createObjectURL(new Blob([t], { type: 'text/javascript' })); };
+        var w = new Worker(url(WORKER)), n = workers.length + 1;
+        workers.push(w);
+        w.postMessage({ c: C, src: url(src) });
+        spin(function () { return Atomics.load(C, 0) >= n; }, 'start');
+      },
+      broadcast: function (sab, num) {
+        Atomics.store(C, 1, 0);
+        for (var i = 0; i < workers.length; i++) workers[i].postMessage({ sab: sab, num: num });
+        spin(function () { return Atomics.load(C, 1) >= workers.length; }, 'broadcast');
+      },
+      getReport: function () {
+        if (!C) return null;
+        while (Atomics.compareExchange(C, 2, 0, 1) !== 0) {}
+        var m = null;
+        if (read < C[3]) {
+          var n = C[read], cs = [];
+          for (var i = 0; i < n; i++) cs.push(C[read + 1 + i]);
+          read += 1 + n; m = String.fromCharCode.apply(null, cs);
+        }
+        Atomics.store(C, 2, 0);
+        return m;
+      },
+      sleep: function (ms) { var end = performance.now() + ms; while (performance.now() < end) {} },
+      monotonicNow: function () { return performance.now(); }
+    };
+  })()
+};
+"#;
+
+/// The host's own `safeBroadcast` (INTERPRETING.md: a host may override the harness's
+/// functions): the harness checks that the array can be waited on with `Atomics.wait` on the
+/// main thread, which a browser's main thread may never do ([[CanBlock]] is false there); the
+/// same check without waiting: an Int32Array or a BigInt64Array on a SharedArrayBuffer.
+const ATOMICS_HELPER_HOST: &str = r#"
+;$262.agent.safeBroadcast = function (typedArray) {
+  var Constructor = Object.getPrototypeOf(typedArray).constructor;
+  if ((Constructor !== Int32Array && Constructor !== BigInt64Array) ||
+      !(typedArray.buffer instanceof SharedArrayBuffer)) {
+    throw new Test262Error(Constructor.name + ' cannot be used as a shared typed array.');
+  }
+  $262.agent.broadcast(typedArray.buffer);
 };
 "#;
 
@@ -343,7 +412,13 @@ fn batch_page(suite: &Path, runs: &[Run]) -> String {
     needed.dedup();
     let harness: Vec<String> = needed
         .iter()
-        .map(|n| format!("{}:{}", js_string(n), js_string(&std::fs::read_to_string(suite.join("harness").join(n)).unwrap_or_default())))
+        .map(|n| {
+            let mut text = std::fs::read_to_string(suite.join("harness").join(n)).unwrap_or_default();
+            if *n == "atomicsHelper.js" {
+                text.push_str(ATOMICS_HELPER_HOST);
+            }
+            format!("{}:{}", js_string(n), js_string(&text))
+        })
         .collect();
     let list: Vec<String> = runs
         .iter()

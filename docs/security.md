@@ -170,6 +170,26 @@ and Firefox do it after Spectre), and the sandbox needs the processes first.
 - **Done when**: Test262's `Atomics` and `SharedArrayBuffer` (and `$262.agent` in the runner) pass
   on the runner's isolated pages (the runner's local server already sends COOP and COEP);
   WPT `html/cross-origin-*` and `fetch/cross-origin-resource-policy` measured here.
+- **Where it stands (2026-12-09, patches/servo/0026)**: COEP (credentialless too) and COOP read;
+  `crossOriginIsolated` on windows and workers; shared memory only in an isolated realm (a
+  frame of its parent's origin, `about:blank` and `blob:` ones too, and dedicated workers
+  inherit it); a `SharedArrayBuffer` between an isolated dedicated worker and its owner,
+  kept in this process, never sent out of it; `Atomics.wait` in dedicated workers.
+  - Test262 (runner's `$262.agent` on workers): `SharedArrayBuffer` 208/208, `Atomics`
+    544/764. The whole Test262 101,701/103,400 (was 100,715 on 2026-12-07): none worse,
+    986 better.
+  - What is missing there: `Atomics.waitAsync` (204 runs) is off, because with a timeout it
+    needs a delayed dispatch from mozjs's glue (`SetUpEventLoopDispatch` gives none) and it
+    ended the process. Immutable ArrayBuffers (16 runs) are not in this SpiderMonkey.
+  - WPT here: html/cross-origin-embedder-policy 48/344 subtests, cross-origin-opener-policy
+    1/174, fetch/cross-origin-resource-policy 12/48. Low because the WPT server here has no
+    second host, no HTTPS and no Python handlers, which most of them need (`did not load`).
+  - **Next for ส4**:
+    - The glue's delayed dispatch, then `waitAsync` back on. This means rebuilding mozjs_sys.
+    - A `SharedArrayBuffer` through `MessagePort` and to same-origin frames in this process
+      (refused today with a DataCloneError).
+    - wptserve's hosts and HTTPS in the WPT runner, so COOP, COEP and CORP can be measured.
+      Servo's existing CORP check now sees the document's COEP, which 0026 reads.
 
 ### ส5. Site isolation made strict
 - A process that has shown site A never shows site B (a "locked" process).

@@ -1363,3 +1363,30 @@ browser's own tests were not run. `phai-studio --words en crates/phai-browser/sr
   `SharedArrayBuffer`/`Atomics`, and WPT `html/cross-origin-*` and
   `fetch/cross-origin-resource-policy`. Still open: a `SharedArrayBuffer` sent to a worker by
   `postMessage`, and two COEP headers (must count as none).
+
+## 2026-12-09: ส4, cross-origin isolation and shared memory
+
+- Servo, `patches/servo/0026-cross-origin-isolation.patch` (README there): COEP `require-corp`
+  and `credentialless`, COOP read (a header sent twice gives no policy); `crossOriginIsolated`
+  on windows and workers; `SharedArrayBuffer` only in an isolated realm. A frame of its
+  parent's origin, `about:blank` and `blob:` frames take the parent's isolation; dedicated
+  workers inherit it. A `SharedArrayBuffer` posted between an isolated dedicated worker and its
+  owner is kept in this process (a map of kept buffers, released when the message is dropped),
+  never serialised out. `Atomics.wait` allowed in dedicated workers (`JS_SetFutexCanWait`).
+  `Atomics.waitAsync` is off (`Prefs_atomics_wait_async_ = false`): with a timeout it needs a
+  delayed dispatch the mozjs glue does not give, and it ended the process.
+- `patches/servo/0027-multiprocess-what-ifs-2.patch`: the memory profiler takes a late or
+  doubled register and an early unregister without a panic; removing an iframe whose process
+  is gone no longer panics (both seen in WPT runs with a process per site).
+- `crates/phai-browser/src/conformance.rs`: Test262's `$262.agent` on Blob workers, with a
+  shared Int32Array for counts, a lock and reports; atomicsHelper's `safeBroadcast` replaced
+  for the host.
+- Numbers: Test262 `SharedArrayBuffer` 208/208, `Atomics` 544/764 (waitAsync 204 and
+  immutable ArrayBuffers 16 are the rest); the whole Test262 101,701/103,400
+  (`servo-deps/test262-results/2026-12-09-s4.jsonl`; 2026-12-07 100,715): none worse, 986
+  better. WPT html/cross-origin-embedder-policy 48/344 subtests, cross-origin-opener-policy
+  1/174, fetch/cross-origin-resource-policy 12/48 (the WPT server here has no second host,
+  HTTPS or Python handlers); no panics. `cargo test --release -p phai-browser`: 18 passed.
+- Next for ส4 (docs/security.md): mozjs glue's delayed dispatch then waitAsync on (rebuilds
+  mozjs_sys); SAB through MessagePort and to same-origin frames; wptserve's hosts and HTTPS.
+  Then ส5.
