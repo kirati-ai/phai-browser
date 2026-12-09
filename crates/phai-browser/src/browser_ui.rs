@@ -21,6 +21,7 @@ pub static FORM: Form = Form {
         Control { kind: Kind::Panel, id: "field", text: "", bounds: [118, 40, 940, 34], anchor: 7, class: "field", image: "", font_size: 0, bold: false, on_click: "" },
         Control { kind: Kind::Picture, id: "site", text: "", bounds: [132, 49, 16, 16], anchor: 3, class: "dim", image: "web-16", font_size: 0, bold: false, on_click: "" },
         Control { kind: Kind::Button, id: "site_kept", text: "", bounds: [128, 45, 24, 24], anchor: 3, class: "flat", image: "key", font_size: 0, bold: false, on_click: "site_info" },
+        Control { kind: Kind::Button, id: "site_insecure", text: "", bounds: [128, 45, 24, 24], anchor: 3, class: "flat", image: "warning", font_size: 0, bold: false, on_click: "site_info" },
         Control { kind: Kind::Edit, id: "address", text: "ค้นหาหรือพิมพ์ที่อยู่เว็บ", bounds: [148, 40, 870, 34], anchor: 7, class: "address", image: "", font_size: 9, bold: false, on_click: "" },
         Control { kind: Kind::Button, id: "bookmark", text: "", bounds: [1022, 42, 30, 30], anchor: 6, class: "flat", image: "bookmark", font_size: 0, bold: false, on_click: "bookmark" },
         Control { kind: Kind::Button, id: "menu", text: "", bounds: [1062, 40, 34, 34], anchor: 6, class: "flat", image: "menu", font_size: 0, bold: false, on_click: "open_menu" },

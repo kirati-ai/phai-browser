@@ -138,6 +138,7 @@ pub fn settings_page(en: bool, get: &dyn Fn(&str) -> String, version: &str) -> S
             v
         }),
         ("sites", w("การอนุญาตของเว็บไซต์", "Site permissions"), site_rows(en)),
+        ("safety", w("เว็บไซต์อันตราย", "Dangerous sites"), safety_rows(en)),
         ("privacy", w("ความเป็นส่วนตัว", "Privacy"), vec![row(w("ประวัติ, cookie และข้อมูลเว็บ", "History, cookies and site data"), format!("<a href=\"page-settings.html?do=clear\">{}</a>", escape(&w("ล้างข้อมูลการท่องเว็บ…", "Delete browsing data…"))))]),
         ("developers", w("สำหรับนักพัฒนา", "For developers"), vec![row(w("เซิร์ฟเวอร์ devtools (127.0.0.1:7000; มีผลเมื่อเปิดโปรแกรมใหม่)", "Devtools server (127.0.0.1:7000; from the next start)"), choice("devtools", &get("devtools"), &[("1", "เปิด", "On"), ("0", "ปิด", "Off")]))]),
         ("about", w("เกี่ยวกับ Phai Browser", "About Phai Browser"), vec![row(format!("Phai Browser {version}"), format!("<a href=\"page-settings.html?do=update\">{}</a>", escape(&w("ตรวจหารุ่นใหม่", "Check for updates"))))]),
@@ -155,6 +156,26 @@ pub fn settings_page(en: bool, get: &dyn Fn(&str) -> String, version: &str) -> S
 
 /// The settings' rows of what sites may use (permissions.rs): each site's decisions, each to
 /// turn or take back, and one to take back all.
+/// The lists of sites known to harm (safelist.rs): how many, from which files, where to put more.
+fn safety_rows(en: bool) -> Vec<String> {
+    let w = |th: &str, e: &str| if en { e.to_string() } else { th.to_string() };
+    let (count, files) = crate::safelist::counts();
+    let read_again = format!("<a href=\"page-settings.html?do=safelist\">{}</a>", escape(&w("อ่านรายชื่อใหม่", "Read the lists again")));
+    let mut rows = vec![format!(
+        "<div class=\"row item\"><span>{}</span><div class=\"seg\">{read_again}</div></div>",
+        escape(&if en { format!("{count} sites from {} lists, checked on this computer", files.iter().filter(|f| f.1 > 0).count()) } else { format!("{count} เว็บ จาก {} รายชื่อ ตรวจในเครื่องนี้ ไม่ส่งไปถามที่ใด", files.iter().filter(|f| f.1 > 0).count()) })
+    )];
+    for (file, n) in files.iter().filter(|f| f.1 > 0) {
+        rows.push(format!("<div class=\"row item\"><span>{}</span><span>{}</span></div>", escape(&file.display().to_string()), escape(&format!("{n} {}", w("เว็บ", "sites")))));
+    }
+    let folder = folder().join("blocked");
+    rows.push(format!(
+        "<div class=\"row item\"><span>{}</span></div>",
+        escape(&if en { format!("Add a list: a .txt file, one site a line, in {}", folder.display()) } else { format!("เพิ่มรายชื่อ: ไฟล์ .txt หนึ่งเว็บต่อบรรทัด วางไว้ที่ {}", folder.display()) })
+    ));
+    rows
+}
+
 fn site_rows(en: bool) -> Vec<String> {
     let w = |th: &str, e: &str| if en { e.to_string() } else { th.to_string() };
     let all = crate::permissions::all();
@@ -187,7 +208,7 @@ fn section_icon(id: &str) -> &'static str {
         "search" => ICON_SEARCH,
         "you" => ICON_PERSON,
         "files" => ICON_FILE,
-        "privacy" | "sites" => ICON_SHIELD,
+        "privacy" | "sites" | "safety" => ICON_SHIELD,
         "developers" => ICON_CODE,
         _ => ICON_INFO,
     }
@@ -783,6 +804,36 @@ pub fn crashed_page(en: bool) -> String {
 
 const CRASHED_STYLE: &str = ".cr{max-width:560px;margin:14vh auto 0;padding:0 20px}.face{font-size:40px;color:#08775a;margin-bottom:14px}.cr h1{font-size:22px;font-weight:500;margin:0 0 8px}.sub{color:#5d6a64;font-size:14px;margin:0 0 6px}.at{color:#5d6a64;font-size:12px;word-break:break-all;margin:0 0 20px}.btn{display:inline-block;background:#08775a;color:#fff;border-radius:16px;padding:7px 18px;font-size:13px;text-decoration:none}.btn:hover{background:#06604a}details{margin-top:26px;font-size:12px;color:#5d6a64}pre{white-space:pre-wrap;word-break:break-all;background:#eaf0ed;border-radius:6px;padding:8px}";
 
+/// The page a tab shows instead of a site known to harm (safelist.rs; Chrome's red "Dangerous
+/// site"): what it is, a button back to safety, and under "details" a way on for one who knows.
+/// One page for every tab: the address and the site are in its query (`?u=...&s=...`), put in as
+/// text; going on goes only to a web address, through the browser (`?go_on=`), which lets that
+/// site through until the window closes.
+pub fn blocked_page(en: bool) -> String {
+    let w = |th: &str, e: &str| if en { e.to_string() } else { th.to_string() };
+    format!(
+        "<!doctype html><html lang=\"{lang}\"><head><meta charset=\"utf-8\"><title>{t}</title><style>{STYLE}{CRASHED_STYLE}{BLOCKED_STYLE}</style></head><body class=\"danger\"><div class=\"cr\"><div class=\"face\">⚠</div><h1>{t}</h1><p class=\"sub\">{sub}</p><p class=\"at\" id=\"at\"></p><p><a class=\"btn\" href=\"?back=1\">{back}</a></p><details><summary>{more}</summary><p>{why}</p><p><a id=\"on\" class=\"on\" hidden>{on}</a></p></details></div><script>(function(){{var q=new URLSearchParams(location.search),u=q.get('u')||'',s=q.get('s')||'';document.getElementById('at').textContent=u;if(/^(https?|wss?):/i.test(u)){{var a=document.getElementById('on');a.href='?go_on='+encodeURIComponent(u)+'&s='+encodeURIComponent(s);a.hidden=false}}}})()</script></body></html>
+",
+        lang = if en { "en" } else { "th" },
+        t = escape(&w("เว็บไซต์นี้อันตราย", "Dangerous site")),
+        sub = escape(&w("เว็บไซต์นี้อยู่ในรายชื่อเว็บที่หลอกลวง แพร่ไวรัส หรือขโมยข้อมูล Phai Browser จึงไม่เปิดให้", "This site is on a list of sites that deceive, spread malware or steal information, so Phai Browser did not open it.")),
+        back = escape(&w("กลับไปที่ปลอดภัย", "Back to safety")),
+        more = escape(&w("รายละเอียด", "Details")),
+        why = escape(&w("รายชื่อนี้เก็บไว้ในเครื่องนี้ (ดูได้ในการตั้งค่า) ไม่มีการส่งเว็บที่คุณเปิดไปถามที่ใด", "The list is kept on this computer (see Settings); the sites you visit are not sent anywhere to be checked.")),
+        on = escape(&w("ไปที่เว็บนี้ต่อ (ไม่แนะนำ)", "Visit this site anyway (not recommended)")),
+    )
+}
+
+const BLOCKED_STYLE: &str = "body.danger{background:#fbeeee}.danger .face{color:#b3261e}.danger .btn{background:#b3261e}.danger .btn:hover{background:#8c1d18}.on{color:#b3261e;font-size:12px}";
+
+/// The warning page's address for a tab sent to `url`, listed as `site`.
+pub fn blocked_address(en: bool, url: &str, site: &str) -> Option<url::Url> {
+    let mut u = write_page("blocked", &blocked_page(en)).ok()?;
+    let cut = |s: &str, n: usize| s.chars().take(n).collect::<String>();
+    u.query_pairs_mut().append_pair("u", &cut(url, 2000)).append_pair("s", &cut(site, 300));
+    Some(u)
+}
+
 /// The crash page's address for a tab that was at `url`, Servo having said `why`.
 pub fn crashed_address(en: bool, url: &str, why: &str) -> Option<url::Url> {
     let mut u = write_page("crashed", &crashed_page(en)).ok()?;
@@ -821,6 +872,16 @@ mod tests {
         assert!(th.contains("/^(https?|file):/i"));
         assert!(is_crashed_page("file:///C:/x/page-crashed.html?u=a"));
         assert!(!is_crashed_page("https://example.com/"));
+    }
+
+    #[test]
+    fn the_warning_page_is_thai_and_takes_its_words_as_text() {
+        let th = blocked_page(false);
+        assert!(th.contains("เว็บไซต์นี้อันตราย") && th.contains("กลับไปที่ปลอดภัย") && th.contains("lang=\"th\""));
+        assert!(blocked_page(true).contains("Dangerous site"));
+        assert!(th.contains("textContent=u") && !th.contains("innerHTML"));
+        // the way on only to a web address, and only through the browser
+        assert!(th.contains("/^(https?|wss?):/i") && th.contains("'?go_on='+encodeURIComponent(u)"));
     }
 
     #[test]

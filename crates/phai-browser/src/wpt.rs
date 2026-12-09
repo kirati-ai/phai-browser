@@ -136,9 +136,31 @@ fn meta_scripts(js: &str) -> Vec<String> {
         .collect()
 }
 
-fn respond(root: &Path, port: u16, target: &str) -> (u16, String, Vec<u8>, Vec<(String, String)>) {
+/// The file under `root` that address path `path` names, or `None` for one that would leave it
+/// or that Windows would read as something else: `..`, a drive (`C:`), a network path (`\\host`,
+/// which Windows would wait on), a device (`CON`, `NUL`, `COM1`... with any ending), a stream
+/// (`a:b`), a control character. Found by fuzzing (`phai-browser --fuzz run wpt-server`).
+fn file_under(root: &Path, path: &str) -> Option<std::path::PathBuf> {
+    let mut file = root.to_path_buf();
+    for part in path.split(['/', '\\']) {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        let stem = part.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+        let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") ||
+            ((stem.starts_with("COM") || stem.starts_with("LPT")) && stem.len() == 4 && stem.as_bytes()[3].is_ascii_digit());
+        if part == ".." || device || part.ends_with(['.', ' ']) || part.chars().any(|c| c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|')) {
+            return None;
+        }
+        file.push(part);
+    }
+    Some(file)
+}
+
+pub(crate) fn respond(root: &Path, port: u16, target: &str) -> (u16, String, Vec<u8>, Vec<(String, String)>) {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let path = percent_decode(path);
+    let not_found = || (404, "text/plain".to_string(), b"not found".to_vec(), vec![]);
     if path == "/resources/testharnessreport.js" {
         return (200, "text/javascript".into(), REPORT.as_bytes().to_vec(), vec![]);
     }
@@ -146,7 +168,8 @@ fn respond(root: &Path, port: u16, target: &str) -> (u16, String, Vec<u8>, Vec<(
     for (suffix, js_suffix) in [(".any.html", ".any.js"), (".window.html", ".window.js")] {
         if let Some(base) = path.strip_suffix(suffix) {
             let js_path = format!("{base}{js_suffix}");
-            if let Ok(js) = std::fs::read_to_string(root.join(js_path.trim_start_matches('/'))) {
+            let Some(js_file) = file_under(root, &js_path) else { return not_found() };
+            if let Ok(js) = std::fs::read_to_string(js_file) {
                 let name = js_path.rsplit('/').next().unwrap_or("");
                 let extra: String = meta_scripts(&js).iter().map(|s| format!("<script src=\"{s}\"></script>\n")).collect();
                 let page = format!(
@@ -156,8 +179,8 @@ fn respond(root: &Path, port: u16, target: &str) -> (u16, String, Vec<u8>, Vec<(
             }
         }
     }
-    let file = root.join(path.trim_start_matches('/'));
-    let Ok(mut body) = std::fs::read(&file) else { return (404, "text/plain".into(), b"not found".to_vec(), vec![]) };
+    let Some(file) = file_under(root, &path) else { return not_found() };
+    let Ok(mut body) = std::fs::read(&file) else { return not_found() };
     let mut headers = Vec::new();
     let mut ctype = mime(&path).to_string();
     // a .headers file beside it adds or changes headers
@@ -208,9 +231,11 @@ fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
+        // two hex digits after %, read as bytes (a slice of the text could cut a letter in two)
+        if b[i] == b'%' && i + 3 <= b.len() {
+            let hex = |c: u8| (c as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push((h * 16 + l) as u8);
                 i += 3;
                 continue;
             }
@@ -615,4 +640,26 @@ pub fn run(root: &Path, out: &Path, filter: &str, processes: usize) -> Result<()
     let _ = std::fs::remove_file(&list);
     eprintln!("wpt: done in {:.0} s", started.elapsed().as_secs_f64());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_runners_server_stays_in_its_folder() {
+        let root = std::env::temp_dir().join(format!("phai-wpt-root-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::write(root.join("a/t.html"), "ok").unwrap();
+        assert_eq!(respond(&root, 1, "/a/t.html").0, 200);
+        assert_eq!(respond(&root, 1, "/a/%74.html").0, 200);
+        // found by fuzzing: out of the folder, a network path Windows waits on, a cut letter
+        for bad in ["/../../Windows/win.ini", "//./%2e%2e/./..//../../Windows/win.ini", "/\\../../Windows/win.ini", "\\/s/t.html", "\\\\host\\share\\a.html", "/C:/Windows/win.ini", "/a/CON", "/a/nul.txt", "/a/COM1.js", "/a/t.html:stream", "/a/t.html."] {
+            assert_eq!(respond(&root, 1, bad).0, 404, "{bad}");
+        }
+        assert_eq!(percent_decode("/a%e0%b8%81%"), "/aก%");
+        assert_eq!(percent_decode("/%ก"), "/%ก");
+        assert_eq!(percent_decode("%4"), "%4");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

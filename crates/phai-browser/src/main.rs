@@ -25,6 +25,8 @@ mod passwords;
 mod permissions;
 mod places;
 mod processes;
+mod safelist;
+mod fuzz;
 
 use std::time::{Duration, Instant};
 
@@ -52,6 +54,10 @@ fn main() {
     #[cfg(windows)]
     if args.first().is_some_and(|a| a.starts_with("--") && a != "--private") {
         parent_console();
+    }
+    // Phai Browser's own readers fuzzed (fuzz.rs): `--fuzz all [--minutes M]`, `--fuzz list`...
+    if args.first().is_some_and(|a| a == "--fuzz") {
+        std::process::exit(phai_fuzz::main_with(&args[1..], fuzz::all, &["--fuzz"]));
     }
     // `--profile NAME` (anywhere): the profile this window is in ("." the first)
     let mut args = args;

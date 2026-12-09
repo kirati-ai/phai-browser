@@ -65,6 +65,26 @@ pub fn style_switches() {
 /// conformance runner, whose parent starts a new part where one ended.
 pub static STOP_ON_CRASH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Forms held before going to an insecure address. A tab closed with one waiting: refused (a
+/// navigation dropped unanswered would go).
+#[derive(Default)]
+struct HeldForms(RefCell<Vec<servo::NavigationRequest>>);
+
+impl std::ops::Deref for HeldForms {
+    type Target = RefCell<Vec<servo::NavigationRequest>>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for HeldForms {
+    fn drop(&mut self) {
+        for f in self.0.get_mut().drain(..) {
+            f.deny();
+        }
+    }
+}
+
 /// Hears from the web view: a new frame is ready, the address, the title, loading.
 #[derive(Default)]
 struct Heard {
@@ -99,6 +119,12 @@ struct Heard {
     /// What the page asks to use (camera, location...) that the person has not decided yet,
     /// oldest first (permissions.rs); refused as the page goes elsewhere.
     permissions: RefCell<Vec<servo::PermissionRequest>>,
+    /// Forms the page is sending to an insecure address, held until the person says (ส7);
+    /// refused, never let through, when the page or the tab goes.
+    forms: HeldForms,
+    /// A listed site the page went to or was sent to (safelist.rs): the address and the site,
+    /// for the warning page to take its place.
+    turned_away: RefCell<Option<(url::Url, String)>>,
     /// Notifications the page showed (title, words), the last few, for the window to show if the
     /// site is allowed to.
     notes: RefCell<Vec<(String, String)>>,
@@ -126,6 +152,12 @@ impl WebViewDelegate for Heard {
         self.ready.set(true);
     }
     fn notify_url_changed(&self, _: WebView, url: url::Url) {
+        // a listed site reached another way (a redirect, history, a load from the address box):
+        // the warning takes its place
+        if let Some(site) = crate::safelist::listed(&url) {
+            *self.turned_away.borrow_mut() = Some((url.clone(), site));
+            self.changed.set(true);
+        }
         // a file reached through a redirect (a download button that counts its downloads): it is
         // fetched into ดาวน์โหลด and the tab steps back to the page it came from
         if crate::download::is_file(&url) {
@@ -137,6 +169,9 @@ impl WebViewDelegate for Heard {
         *self.url.borrow_mut() = url.to_string();
         // questions of the page that was here go with it, unanswered (refused, not kept)
         self.permissions.borrow_mut().clear();
+        for f in self.forms.borrow_mut().drain(..) {
+            f.deny();
+        }
         self.changed.set(true);
     }
     fn request_permission(&self, _: WebView, request: servo::PermissionRequest) {
@@ -204,6 +239,27 @@ impl WebViewDelegate for Heard {
             self.asks.borrow_mut().extend(request.url.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())));
             self.changed.set(true);
             request.deny();
+            return;
+        }
+        // a site known to harm (safelist.rs): not loaded; the warning page in its tab
+        if let Some(site) = crate::safelist::listed(&request.url) {
+            *self.turned_away.borrow_mut() = Some((request.url.clone(), site));
+            self.changed.set(true);
+            request.deny();
+            return;
+        }
+        // a form sent to an insecure address: held for the person to say (docs/security.md ส7),
+        // unless they said send for that site already in this window; at most a few waiting
+        if request.form_submission && insecure(&request.url) && !sent_insecurely(&request.url) {
+            let mut waiting = self.forms.borrow_mut();
+            if waiting.len() >= 8 {
+                drop(waiting);
+                request.deny();
+            } else {
+                waiting.push(request);
+                drop(waiting);
+                self.changed.set(true);
+            }
             return;
         }
         // a file (a .zip, a .pdf...) is not a page: Phai Browser fetches it into ดาวน์โหลด
@@ -333,6 +389,47 @@ pub struct Picture {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+}
+
+/// Whether what is sent to `url` can be read or changed on the way: `http:` to anywhere but this
+/// machine (localhost, 127.0.0.0/8, ::1, a `.localhost` name: secure contexts, as HTML has them).
+pub fn insecure(url: &url::Url) -> bool {
+    if url.scheme() != "http" {
+        return false;
+    }
+    match url.host() {
+        Some(url::Host::Domain(d)) => {
+            let d = d.trim_end_matches('.').to_ascii_lowercase();
+            d != "localhost" && !d.ends_with(".localhost")
+        }
+        Some(url::Host::Ipv4(ip)) => !ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => !ip.is_loopback(),
+        None => true,
+    }
+}
+
+thread_local! {
+    /// Sites a person said to send a form to insecurely, for this window's life (never kept).
+    static SENT_INSECURELY: RefCell<std::collections::HashSet<String>> = RefCell::default();
+}
+
+fn site_key(url: &url::Url) -> String {
+    format!("{}:{}", url.host_str().unwrap_or(""), url.port_or_known_default().unwrap_or(0))
+}
+
+/// Whether the person said to send forms to `url`'s site already.
+pub fn sent_insecurely(url: &url::Url) -> bool {
+    SENT_INSECURELY.with(|s| s.borrow().contains(&site_key(url)))
+}
+
+/// The person said to send forms to `url`'s site (until the window closes; at most 1,000 sites).
+pub fn send_insecurely(url: &url::Url) {
+    SENT_INSECURELY.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.len() < 1000 {
+            s.insert(site_key(url));
+        }
+    });
 }
 
 /// What a person typed in the address box, as an address: a URL as it is, a name with a dot as
@@ -533,6 +630,8 @@ pub fn icon16(img: &servo::Image) -> Vec<u8> {
 /// painted) and the shown tab's pixels.
 pub struct Page {
     servo: Servo,
+    /// The reading of the lists of sites known to harm the tabs were last looked at against.
+    lists_seen: Cell<u64>,
     /// What the web views draw into: the graphics card's texture in the window (`gpu`), or an
     /// off-screen surface read back each frame (tests, and a machine without the card's drawing).
     rc: Rc<dyn RenderingContext>,
@@ -649,7 +748,7 @@ impl Page {
         let servo = ServoBuilder::default().opts(opts).preferences(prefs).event_loop_waker(Box::new(Waker)).build();
         // a little under the screen's frame, so a frame due is never held a whole one
         let frame_time = std::time::Duration::from_secs_f64(0.9 / phai_app::refresh_rate().max(1) as f64);
-        let mut p = Page { servo, rc, gpu, capture: false, shown_at: Cell::new(None), frame_time, tabs: Vec::new(), shown: 0, size: (width, height), picture: None, frames: 0, last_down: Cell::new(None), scale: 1.0, contents: None };
+        let mut p = Page { servo, lists_seen: Cell::new(0), rc, gpu, capture: false, shown_at: Cell::new(None), frame_time, tabs: Vec::new(), shown: 0, size: (width, height), picture: None, frames: 0, last_down: Cell::new(None), scale: 1.0, contents: None };
         // sign-ins watched for, to offer to keep (not in a private window, which keeps nothing)
         if !private {
             let ucm = Rc::new(servo::UserContentManager::new(&p.servo));
@@ -754,6 +853,37 @@ impl Page {
                 t.heard.notes.borrow_mut().drain(..).map(|(a, b)| (origin.clone(), a, b)).collect::<Vec<_>>()
             })
             .collect()
+    }
+
+    /// Every tab that reached a listed site shows the warning instead (safelist.rs; `en`: its
+    /// words in English). True when one did.
+    pub fn turn_away(&self, en: bool) -> bool {
+        // the lists read again (or for the first time, after the first pages opened): every
+        // tab's address looked at again
+        let now = crate::safelist::generation();
+        if self.lists_seen.replace(now) != now {
+            for t in &self.tabs {
+                let Ok(u) = url::Url::parse(&t.heard.url.borrow()) else { continue };
+                if let Some(site) = crate::safelist::listed(&u) {
+                    *t.heard.turned_away.borrow_mut() = Some((u, site));
+                }
+            }
+        }
+        let mut any = false;
+        for t in &self.tabs {
+            let Some((url, site)) = t.heard.turned_away.borrow_mut().take() else { continue };
+            if let Some(warning) = crate::places::blocked_address(en, url.as_str(), &site) {
+                t.webview.load(warning);
+                any = true;
+            }
+        }
+        any
+    }
+
+    /// A form of the shown page waiting to be sent to an insecure address (ส7).
+    pub fn take_form(&self) -> Option<servo::NavigationRequest> {
+        let mut w = self.tab().heard.forms.borrow_mut();
+        (!w.is_empty()).then(|| w.remove(0))
     }
 
     /// What the shown page asks to use next that the person has not decided (permissions.rs).
@@ -1218,6 +1348,28 @@ pub fn picture(url: &str, width: u32, height: u32, seconds: u64) -> Result<Pictu
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn insecure_is_http_off_this_machine() {
+        let u = |s: &str| url::Url::parse(s).unwrap();
+        assert!(insecure(&u("http://example.org/login")));
+        assert!(insecure(&u("http://192.168.1.10/")));
+        assert!(insecure(&u("http://[2001:db8::1]/")));
+        assert!(!insecure(&u("https://example.org/")));
+        assert!(!insecure(&u("http://localhost:8080/")));
+        assert!(!insecure(&u("http://LOCALHOST./")));
+        assert!(!insecure(&u("http://app.localhost/")));
+        assert!(!insecure(&u("http://127.0.0.1:8765/")));
+        assert!(!insecure(&u("http://127.9.9.9/")));
+        assert!(!insecure(&u("http://[::1]/")));
+        assert!(!insecure(&u("file:///C:/a.html")));
+        assert!(!insecure(&u("data:text/html,x")));
+        // said send: for the site (host and port), not for another port or host
+        send_insecurely(&u("http://example.org/a"));
+        assert!(sent_insecurely(&u("http://example.org:80/b")));
+        assert!(!sent_insecurely(&u("http://example.org:8080/")));
+        assert!(!sent_insecurely(&u("http://example.com/")));
+    }
+
     use super::*;
 
     #[test]

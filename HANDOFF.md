@@ -1445,3 +1445,34 @@ browser's own tests were not run. `phai-studio --words en crates/phai-browser/sr
   rebuilt by the next `cargo test`). Something else on D: is filling it.
 - Next: location (Windows' location service), camera and microphone (Servo's WebRTC off),
   notifications as Windows toasts, `navigator.clipboard` with its own question; then ส7.
+
+## 2026-12-09: ส7, updates signed, forms over http, harmful sites, fuzzing
+
+- **Updates signed by their maker** (Studio's phai-update, committed there by this session):
+  `download_signed` fetches `<setup>.sig` (hex ed25519 over `PHAISETUP1\n` + file name + "\n" +
+  every byte) and installs nothing it cannot check; the file name must carry the version (no
+  going back to an older signed setup); curl https only. The browser's key is `UPDATE_KEYS` in
+  browser.rs. **The secret key**: `%USERPROFILE%\.phai\keys\phai-browser-update.seed`, outside git;
+  the owner keeps a copy elsewhere (paper or USB). Sign a release:
+  `cargo run -p phai-update --example sign -- <seed> <setup.exe>` (in phai-studio), and put the
+  `.sig` beside the setup in the release. A release without it is not installed.
+- **Forms over http**: Servo `patches/servo/0030` (a navigation says it is a form's). An `http:`
+  page off this machine shows `site_insecure` (browser.phf, a warning over the globe); a form sent
+  to such an address waits for "ส่งต่อ" / "กลับไป" (`ask_form`, `page::HeldForms`: a held request
+  dropped unanswered is denied, never let through). "ส่งต่อ" holds per host:port until the window
+  closes.
+- **Harmful sites** (`safelist.rs`): plain-text lists, `blocked-sites.txt` and `blocked\*.txt`
+  in the profile and beside the program; read on a thread at start (`generation()` makes every
+  tab look again when they arrive); the red page `phai://blocked` (places.rs); settings section
+  "เว็บไซต์อันตราย". No list ships yet: which lists, and Phai Server handing them out, is the
+  owner's choice.
+- **Fuzzing**: phai-os's phai-fuzz is a library too (committed there by this session; its own
+  readers behind the `readers` feature). `phai-browser --fuzz all [--minutes M] [--only a,b]
+  [--out DIR]` (fuzz.rs, 9 targets). It found the WPT runner's server serving files outside its
+  folder (`..\`), panicking on `%` and hanging on `\share` paths: fixed in `wpt::file_under`.
+- Numbers: docs/security.md ส7 "Measured". Tests: the shell's 28, site_isolation 11 (its
+  file-pages test hung in one process since ส6: a refused fetch answers twice into a channel
+  of one; the test now reads them).
+- WPT css-writing-modes per site, same as ส6's: 964 of 1,258 (ส6 963 / 962), 3 timeouts.
+- Next (docs/security.md ส7 "What is missing"): which lists ship, HSTS kept, mixed content
+  checked, the fuzz run as a step of a release build.

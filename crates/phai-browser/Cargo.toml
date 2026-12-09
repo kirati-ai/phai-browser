@@ -7,6 +7,10 @@ license = "MIT"
 description = "Phai Browser: Phai's shell on the Servo engine, Thai first (blueprint phai-os 2.8, บ1)"
 
 [dependencies]
+# Phai's readers fuzzed (docs/security.md ส7): phai-os's runner and mutator, the browser's own readers
+phai-fuzz = { path = "../../../phai-os/crates/phai-fuzz", default-features = false }
+# Phai's Stylo (crates/phai-css-style, patched in by the workspace), for the fuzzing of stylesheets
+stylo = { git = "https://github.com/servo/stylo", rev = "9ff55800b10ca9ba9174b81b175a53bf7cf50369" }
 # own pages' icons and kept site icons as PNG, Phai Studio's
 phai-icon = { path = "../../../phai-studio/crates/phai-icon" }
 servo = { path = "../../servo/components/servo" }

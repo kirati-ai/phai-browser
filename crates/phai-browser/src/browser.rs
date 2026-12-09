@@ -9,6 +9,16 @@ use phai_app::{Key, Order, Pointer, Program};
 use phai_surface::{Chip, Control, Cursor, Dialog, Edit, Form, Live, Menu, MenuItem, Painter, Rect, TabGroup, TabHit, Tabs, Theme};
 
 /// Where Phai Browser's releases are (its setup and SHA-256 on GitHub Releases).
+/// The maker's public keys: a new version is installed only when its setup carries a signature
+/// by one of them (`<setup>.sig`, phai-update's `download_signed`). The secret is kept outside git
+/// (`%USERPROFILE%\.phai\keys\phai-browser-update.seed`); a second key may be added here a
+/// version before the first is retired.
+const UPDATE_KEYS: &[&str] = &["bf7bc16abc9c0d7c34f59c3e2b5e8fd48050c040373a00cb74a605e9ca7c082e"];
+
+fn update_keys() -> Vec<[u8; 32]> {
+    UPDATE_KEYS.iter().filter_map(|k| phai_update::key_of_hex(k)).collect()
+}
+
 pub const APP: phai_update::App = phai_update::App { name: "Phai Browser", repo: "kirati-ai/phai-browser", site: "", version: env!("CARGO_PKG_VERSION") };
 
 /// Find in page (Servo has none of its own): the page's words walked, each match a Range, the
@@ -122,6 +132,8 @@ pub struct Browser {
     /// A page's question being asked (may it use the camera...): the request, the tab and the
     /// tab's origin then; dropped (refused, not kept) when the tab is no longer there.
     asking: Option<(servo::PermissionRequest, usize, String)>,
+    /// A form held before going to an insecure address, and its tab (ส7).
+    form_asking: Option<(servo::NavigationRequest, usize)>,
     /// The origin and the generation of kept decisions the key in the address box was shown
     /// for (permissions.rs), to look again only when one changes.
     kept_for: (String, u64),
@@ -164,11 +176,12 @@ impl Browser {
 
     /// The window, opening `url`; `private`: a private window (no history kept).
     pub fn open_as(url: &str, private: bool) -> Browser {
-        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), start: None, later: Vec::new(), glide: Glide::default(), markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, asking: None, kept_for: (String::new(), u64::MAX), groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default(), scroll_lit: None, scroll_drag: None, scroll_hold: None };
+        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), start: None, later: Vec::new(), glide: Glide::default(), markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, asking: None, form_asking: None, kept_for: (String::new(), u64::MAX), groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default(), scroll_lit: None, scroll_drag: None, scroll_hold: None };
         b.bar_refresh();
         // decisions on what sites may use: a private window keeps them in memory only
         crate::permissions::set_private(private);
         b.live.hidden.insert("site_kept".into());
+        b.live.hidden.insert("site_insecure".into());
         // the find bar hidden until Ctrl+F
         for id in FIND_BAR {
             b.live.hidden.insert(id.into());
@@ -182,6 +195,8 @@ impl Browser {
                 }
             });
         }
+        // the lists of sites known to harm, read on a thread of their own (safelist.rs)
+        std::thread::spawn(crate::safelist::load);
         // the theme chosen last, light when none was (the owner: "default theme เป็นสีสว่าง")
         b.live.theme = places::setting("theme").and_then(|t| Theme::named(&t)).unwrap_or(Theme::LIGHT);
         // Thai unless English was chosen (the owner: "มีเปลี่ยนภาษาไหม?")
@@ -611,18 +626,13 @@ impl Browser {
         // the key: looked at again only when the site or the decisions change
         let now = (origin.clone(), crate::permissions::generation());
         if self.kept_for != now {
+            // in the globe's place: a warning on an insecure page (Chrome's "Not secure"), else
+            // the key when the site holds a decision, else the globe
             let has = !crate::permissions::of(&origin).is_empty();
-            let shown = !self.live.hidden.contains("site_kept");
-            if has != shown {
-                // the key in the globe's place
-                if has {
-                    self.live.hidden.remove("site_kept");
-                    self.live.hidden.insert("site".into());
-                } else {
-                    self.live.hidden.insert("site_kept".into());
-                    self.live.hidden.remove("site");
-                }
-                news = true;
+            let insecure = url::Url::parse(&origin).is_ok_and(|u| page::insecure(&u));
+            let want = if insecure { "site_insecure" } else if has { "site_kept" } else { "site" };
+            for id in ["site", "site_kept", "site_insecure"] {
+                news |= if id == want { self.live.hidden.remove(id) } else { self.live.hidden.insert(id.into()) };
             }
             self.kept_for = now;
         }
@@ -673,6 +683,53 @@ impl Browser {
         news
     }
 
+    /// A form of the shown tab going to an insecure address: asked in Thai before it goes, as
+    /// Chrome warns of a form not secure (docs/security.md ส7). Going back is the default.
+    fn ask_form(&mut self) -> bool {
+        let Some(p) = &self.page else { return false };
+        let tab = p.shown();
+        let ours = self.live.dialog.as_ref().is_some_and(|d| d.buttons.iter().any(|b| b.0 == "form_send"));
+        if let Some((_, t)) = &self.form_asking {
+            if *t != tab || !ours {
+                // another tab shown, or the question closed another way: not sent
+                if let Some((r, _)) = self.form_asking.take() {
+                    r.deny();
+                }
+                if ours {
+                    self.live.dialog = None;
+                }
+                return true;
+            }
+            return false;
+        }
+        if self.asking.is_some() || self.live.dialog.is_some() {
+            return false;
+        }
+        let Some(p) = &self.page else { return false };
+        let Some(r) = p.take_form() else { return false };
+        // said send for the site meanwhile (two forms at once): sent
+        if page::sent_insecurely(&r.url) {
+            r.allow();
+            return true;
+        }
+        let host = r.url.host_str().unwrap_or("").to_string();
+        let msg = if self.live.english() {
+            format!("What you typed in this form goes to {host} unencrypted: others on the network can read or change it.
+Do not send passwords or card numbers.")
+        } else {
+            format!("ข้อมูลที่กรอกในแบบฟอร์มนี้จะส่งไปที่ {host} โดยไม่เข้ารหัส ผู้อื่นในเครือข่ายอ่านหรือแก้ไขได้
+อย่าส่งรหัสผ่านหรือเลขบัตร")
+        };
+        let mut d = Dialog::confirm(self.w("แบบฟอร์มนี้ไม่ปลอดภัย", "This form is not secure"), &msg, self.w("ส่งต่อ", "Send anyway"), self.w("กลับไป", "Go back"));
+        d.buttons = vec![("form_send".into(), self.w("ส่งต่อ", "Send anyway").into()), ("form_stop".into(), self.w("กลับไป", "Go back").into())];
+        // Escape and Enter: not sent
+        d.cancel = Some(1);
+        d.top = self.page_rect().y + 6;
+        self.live.dialog = Some(d);
+        self.form_asking = Some((r, tab));
+        true
+    }
+
     /// The settings page (Chrome's chrome://settings), in the tab shown.
     fn settings_page(&mut self) {
         let get = |k: &str| match k {
@@ -721,6 +778,26 @@ impl Browser {
                 "settings" => self.settings_page(),
                 "history" | "bookmarks" | "downloads" => self.choose(what),
                 _ => {}
+            }
+            return true;
+        }
+        // the warning page of a site known to harm (safelist.rs): back to safety is the new tab
+        // page (going back could reach the site again); going on lets that site through
+        if get("back").is_some() {
+            let html = places::newtab_page(self.live.english());
+            self.own_page("newtab", &html);
+            return true;
+        }
+        if let Some(u) = get("go_on") {
+            if let Ok(url) = url::Url::parse(u) {
+                if let Some(site) = crate::safelist::listed(&url) {
+                    crate::safelist::go_on(&site);
+                }
+                if matches!(url.scheme(), "http" | "https") {
+                    if let Some(p) = &self.page {
+                        p.load(url);
+                    }
+                }
             }
             return true;
         }
@@ -845,6 +922,12 @@ impl Browser {
                     self.say(&words);
                 }
                 "profiles" => return self.profiles_page(),
+                // the lists of sites known to harm read again (a list added or changed)
+                "safelist" => {
+                    crate::safelist::load();
+                    let n = crate::safelist::counts().0;
+                    self.say(&format!("{} {n}", self.w("อ่านรายชื่อเว็บอันตรายแล้ว:", "Dangerous-site lists read:")));
+                }
                 // Windows' own page: a program may offer itself, the person makes it the default
                 "default_apps" => {
                     let _ = std::process::Command::new("explorer.exe").arg("ms-settings:defaultapps?registeredAppUser=Phai%20Browser").spawn();
@@ -1161,6 +1244,16 @@ input{{flex:1;font:12px Consolas,monospace;border:1px solid #cfd8d3;border-radiu
                 }
             }
             t if t.starts_with("tab_") => self.tab_menu_choice(t),
+            "form_send" | "form_stop" => {
+                if let Some((r, _)) = self.form_asking.take() {
+                    if id == "form_send" {
+                        page::send_insecurely(&r.url);
+                        r.allow();
+                    } else {
+                        r.deny();
+                    }
+                }
+            }
             "perm_block" | "perm_once" | "perm_allow" => {
                 if let Some((r, _, _)) = self.asking.take() {
                     let allow = id != "perm_block";
@@ -1214,7 +1307,8 @@ input{{flex:1;font:12px Consolas,monospace;border:1px solid #cfd8d3;border-radiu
                 if let (Some(r), true) = (newer, self.fetching.is_none()) {
                     let (tx, rx) = std::sync::mpsc::channel();
                     std::thread::spawn(move || {
-                        let _ = tx.send(phai_update::download(&r));
+                        // signed by its maker, not only the file the server has
+                        let _ = tx.send(phai_update::download_signed(&r, &update_keys()));
                     });
                     self.fetching = Some(rx);
                     self.say(self.w("กำลังดาวน์โหลดรุ่นใหม่…", "Downloading the new version…"));
@@ -1333,15 +1427,24 @@ impl BrowserEvents for Browser {
         let en = self.live.english();
         let origin = self.page.as_ref().map(Page::origin).unwrap_or_default();
         let kept = crate::permissions::of(&origin);
-        let mut items = vec![MenuItem::new("", &format!("{}: {}", self.w("สิทธิ์ของ", "Permissions of"), crate::permissions::host(&origin)))];
-        items.push(MenuItem::line());
-        for k in &kept {
-            let state = if k.allow { self.w("อนุญาต", "Allowed") } else { self.w("ไม่อนุญาต", "Blocked") };
-            let words = format!("{} · {state} · {}", crate::permissions::name(&k.feature, en), self.w("กดเพื่อลบ", "click to remove"));
-            items.push(MenuItem::new(&format!("perm_forget:{}", k.feature), &words));
+        let mut items = Vec::new();
+        // an insecure page says so first, as Chrome's "Not secure" does
+        if url::Url::parse(&origin).is_ok_and(|u| page::insecure(&u)) {
+            items.push(MenuItem::new("", self.w("การเชื่อมต่อนี้ไม่ปลอดภัย", "Your connection to this site is not secure")).icon("warning"));
+            items.push(MenuItem::new("", self.w("อย่ากรอกรหัสผ่านหรือเลขบัตรในหน้านี้", "Do not enter passwords or card numbers here")));
+            items.push(MenuItem::line());
         }
-        items.push(MenuItem::line());
-        items.push(MenuItem::new("perm_forget:", self.w("ลบสิทธิ์ทั้งหมดของเว็บนี้", "Remove all of this site's permissions")).icon("delete"));
+        if !kept.is_empty() {
+            items.push(MenuItem::new("", &format!("{}: {}", self.w("สิทธิ์ของ", "Permissions of"), crate::permissions::host(&origin))));
+            items.push(MenuItem::line());
+            for k in &kept {
+                let state = if k.allow { self.w("อนุญาต", "Allowed") } else { self.w("ไม่อนุญาต", "Blocked") };
+                let words = format!("{} · {state} · {}", crate::permissions::name(&k.feature, en), self.w("กดเพื่อลบ", "click to remove"));
+                items.push(MenuItem::new(&format!("perm_forget:{}", k.feature), &words));
+            }
+            items.push(MenuItem::line());
+            items.push(MenuItem::new("perm_forget:", self.w("ลบสิทธิ์ทั้งหมดของเว็บนี้", "Remove all of this site's permissions")).icon("delete"));
+        }
         items.push(MenuItem::new("settings", self.w("การตั้งค่าเว็บไซต์ทั้งหมด", "All site settings")).icon("settings"));
         // its top-left corner under the key (Menu::new takes the top-right; menus are 320 wide)
         self.live.menu = Some(Menu::new(items, r.x + 320, r.bottom() + 2));
@@ -1715,6 +1818,7 @@ impl Program for Browser {
     fn tick(&mut self) -> bool {
         let tested = self.autoscroll() | self.scrollbar_held();
         let printing = self.printing.is_some();
+        let en = self.live.english();
         let Some(p) = &mut self.page else { return false };
         // to print or save a picture the frames are read back, even on the graphics card
         p.capture = printing;
@@ -1722,6 +1826,8 @@ impl Program for Browser {
             p.wheel(x, y, across, down);
         }
         let mut news = p.tick() || tested;
+        // a tab that reached a site known to harm shows the warning (safelist.rs)
+        news |= p.turn_away(en);
         news |= self.take_control();
         news |= self.ask_if_unanswering();
         let Some(p) = &mut self.page else { return news };
@@ -1743,7 +1849,10 @@ impl Program for Browser {
             self.fetching = None;
             match got.and_then(|setup| std::process::Command::new(&setup).spawn().map(|_| ()).map_err(|e| e.to_string())) {
                 Ok(()) => self.orders.push(Order::Close),
-                Err(e) => self.say(&format!("{}: {e}", self.w("อัปเดตไม่ได้", "Cannot update"))),
+                Err(e) => {
+                    let e = if self.live.english() { e.as_str() } else { phai_update::in_thai(&e) };
+                    self.say(&format!("{}: {e}", self.w("อัปเดตไม่ได้", "Cannot update")));
+                }
             }
             news = true;
         }
@@ -1777,6 +1886,7 @@ impl Program for Browser {
             }
         }
         news |= self.ask_permission();
+        news |= self.ask_form();
         // a page's notification: shown in the window, only for a site the person allowed
         let notes = self.page.as_ref().map(Page::take_notes).unwrap_or_default();
         for (origin, title, body) in notes {

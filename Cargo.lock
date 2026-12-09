@@ -3988,6 +3988,7 @@ dependencies = [
  "phai-app",
  "phai-box",
  "phai-display",
+ "phai-fuzz",
  "phai-icon",
  "phai-pack",
  "phai-surface",
@@ -4006,6 +4007,7 @@ dependencies = [
  "servo-net-traits",
  "servo-storage-traits",
  "servo-url",
+ "stylo",
  "stylo_static_prefs",
  "tokio",
  "tungstenite",
@@ -4064,6 +4066,10 @@ version = "0.1.0"
 
 [[package]]
 name = "phai-fs"
+version = "0.1.0"
+
+[[package]]
+name = "phai-fuzz"
 version = "0.1.0"
 
 [[package]]
@@ -4137,6 +4143,7 @@ version = "0.2.25"
 name = "phai-update"
 version = "0.2.25"
 dependencies = [
+ "phai-crypto",
  "serde_json",
  "sha2 0.10.9",
 ]
@@ -4169,6 +4176,7 @@ name = "phai-wifi"
 version = "0.1.0"
 dependencies = [
  "phai-dbus",
+ "phai-sys",
 ]
 
 [[package]]

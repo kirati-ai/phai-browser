@@ -1,0 +1,91 @@
+diff --git a/components/constellation/constellation.rs b/components/constellation/constellation.rs
+index dc769e6..147a5ee 100644
+--- a/components/constellation/constellation.rs
++++ b/components/constellation/constellation.rs
+@@ -4667,6 +4667,7 @@ where
+                     webview_id,
+                     source_id,
+                     load_data.url,
++                    load_data.form_submission,
+                 ),
+             );
+         }
+diff --git a/components/constellation/embedder.rs b/components/constellation/embedder.rs
+index af264da..2bee152 100644
+--- a/components/constellation/embedder.rs
++++ b/components/constellation/embedder.rs
+@@ -37,7 +37,8 @@ pub enum ConstellationToEmbedderMsg {
+     /// Whether or not to allow script to open a new tab/browser
+     AllowOpeningWebView(WebViewId, GenericSender<Option<NewWebViewDetails>>),
+     /// Whether or not to allow a pipeline to load a url.
+-    AllowNavigationRequest(WebViewId, PipelineId, ServoUrl),
++    /// The webview, the page navigating, where to, and whether it is a form's submission.
++    AllowNavigationRequest(WebViewId, PipelineId, ServoUrl, bool),
+     /// The history state has changed.
+     HistoryChanged(WebViewId, Vec<ServoUrl>, usize),
+     /// A pipeline exited, whether cleanly or because its content process died.
+diff --git a/components/script/dom/html/form_controls/htmlformelement.rs b/components/script/dom/html/form_controls/htmlformelement.rs
+index c329db9..0c8016f 100644
+--- a/components/script/dom/html/form_controls/htmlformelement.rs
++++ b/components/script/dom/html/form_controls/htmlformelement.rs
+@@ -1112,6 +1112,8 @@ impl HTMLFormElement {
+         target: &Window,
+         history_handling: NavigationHistoryBehavior,
+     ) {
++        // what a person typed goes with it: the embedder may warn before an insecure address
++        load_data.form_submission = true;
+         // 1. Let referrerPolicy be the empty string.
+         // 2. If the form element's link types include the noreferrer keyword,
+         //    then set referrerPolicy to "no-referrer".
+diff --git a/components/servo/servo.rs b/components/servo/servo.rs
+index d33b67c..cf8405d 100644
+--- a/components/servo/servo.rs
++++ b/components/servo/servo.rs
+@@ -909,10 +909,12 @@ impl ServoInner {
+                 webview_id,
+                 pipeline_id,
+                 servo_url,
++                form_submission,
+             ) => {
+                 if let Some(webview) = self.get_webview_handle(webview_id) {
+                     let request = NavigationRequest {
+                         url: servo_url.into_url(),
++                        form_submission,
+                         pipeline_id,
+                         constellation_proxy: self.constellation_proxy.clone(),
+                         response_sent: false,
+diff --git a/components/servo/webview_delegate.rs b/components/servo/webview_delegate.rs
+index 3f71386..c717821 100644
+--- a/components/servo/webview_delegate.rs
++++ b/components/servo/webview_delegate.rs
+@@ -31,6 +31,8 @@ use crate::{RegisterOrUnregister, Servo, WebView, WebViewBuilder};
+ /// asynchronously. If not handled, the request will automatically be allowed.
+ pub struct NavigationRequest {
+     pub url: Url,
++    /// A form's submission: what a person typed goes with it.
++    pub form_submission: bool,
+     pub(crate) pipeline_id: PipelineId,
+     pub(crate) constellation_proxy: ConstellationProxy,
+     pub(crate) response_sent: bool,
+diff --git a/components/shared/constellation/from_script_message.rs b/components/shared/constellation/from_script_message.rs
+index 926c44e..4157d2c 100644
+--- a/components/shared/constellation/from_script_message.rs
++++ b/components/shared/constellation/from_script_message.rs
+@@ -185,6 +185,9 @@ pub struct LoadData {
+     pub is_initial_about_blank: bool,
+     /// <https://html.spec.whatwg.org/multipage/#source-snapshot-params-activation>
+     pub has_transient_activation: bool,
++    /// A form's submission (HTML's "plan to navigate" of a form): what a person typed is sent,
++    /// so the embedder may warn before it goes to an insecure address.
++    pub form_submission: bool,
+ }
+ 
+ impl LoadData {
+@@ -228,6 +231,7 @@ impl LoadData {
+             container_document_encoding: None,
+             is_initial_about_blank: false,
+             has_transient_activation: false,
++            form_submission: false,
+         }
+     }
+ 

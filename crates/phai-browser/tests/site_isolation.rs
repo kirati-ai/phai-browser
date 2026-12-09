@@ -197,7 +197,10 @@ mod what_a_page_may_reach {
         let request = RequestBuilder::new(None, UrlWithBlobClaim::from_url_without_having_claimed_blob(url(to)), Referrer::NoReferrer)
             .origin(origin)
             .mode(mode);
-        let (callback, _receiver) = GenericCallback::<FetchResponseMsg>::new_blocking().unwrap();
+        let (callback, receiver) = GenericCallback::<FetchResponseMsg>::new_blocking().unwrap();
+        // a refused fetch is answered (the response, then its end); in one process the channel
+        // holds one message, so someone must read them, as the page's fetch does
+        std::thread::spawn(move || while receiver.recv().is_ok() {});
         matches!(check_resource_message(lock, net_traits::CoreResourceMsg::Fetch(request, FetchChannels::ResponseMsg(callback))), Verdict::Forward(_))
     }
 

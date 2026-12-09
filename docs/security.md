@@ -302,6 +302,63 @@ and Firefox do it after Spectre), and the sandbox needs the processes first.
   person visits), as the owner's offline rule asks.
 - The fuzzing of Phai's own parts (the CSS changes, the counters, the runner's server), run before
   each release.
+- **Written (2026-12-09)**:
+  - **Updates signed by their maker.** GitHub's (or the site's) SHA-256 says only that the file
+    is the one the server has. Now Studio's phai-update has `download_signed`: `<setup>.sig`
+    beside the setup, the hex of an ed25519 signature (RFC 8032, phai-os's phai-crypto) over a
+    line naming the file and every byte of it; the browser keeps its maker's public key
+    (`UPDATE_KEYS` in browser.rs, room for the next one) and installs nothing else. The name
+    carries the version and the name is signed, so an older signed setup cannot pass for a newer
+    tag; curl takes https only, redirects too. The maker signs with
+    `cargo run -p phai-update --example sign -- <seed> <setup.exe>`; the secret is kept outside
+    git (`%USERPROFILE%\.phai\keys\phai-browser-update.seed`), and the tool refuses a seed of one
+    byte repeated (a random source that failed). Every Studio program can take it.
+  - **HTTPS first, and a warning before a form goes unencrypted.** What is typed without a scheme
+    goes to https (as before). An `http:` page off this machine shows a warning in the globe's
+    place, whose list says the connection is not secure. A form sent to such an address (Servo now
+    tells the embedder a navigation is a form's: `LoadData::form_submission`,
+    `NavigationRequest::form_submission`) waits for the person: "แบบฟอร์มนี้ไม่ปลอดภัย", ส่งต่อ /
+    กลับไป, going back the default (Enter and Escape). "Send" holds for that site (host and port)
+    until the window closes, never kept. This machine's addresses (localhost, 127.0.0.0/8, ::1,
+    `.localhost`) are secure, as HTML has them.
+  - **Sites known to harm, checked on this machine** (`safelist.rs`): lists of plain text (a host,
+    a hosts-file line, `*.domain`), from the profile's `blocked-sites.txt` and `blocked\*.txt` and
+    the program's `blocked\*.txt`; a host or any domain above it listed. A navigation there is
+    refused, and an address reached another way (a redirect, history, the address box) is caught as
+    it changes: the tab shows "เว็บไซต์นี้อันตราย" (red, Thai), "กลับไปที่ปลอดภัย" to the new tab
+    page, and under "รายละเอียด" a way on for that site until the window closes. The settings have
+    "เว็บไซต์อันตราย": how many sites from which lists, read again on a click. No list is shipped yet:
+    which lists Phai gives (and Phai Server hands out) is the owner's choice.
+  - **Fuzzing**: phai-os's phai-fuzz is a library too (`main_with`: its runner and mutator, the
+    readers a program's own; its own readers behind the `readers` feature, on by default), and
+    `phai-browser --fuzz all [--minutes M]` runs the browser's: the permissions file, the site
+    lists, the address box, Markdown, history and bookmarks, the update answers and signatures,
+    download names, stylesheets through Phai's Stylo (the counters, `@counter-style`, containment,
+    breaks, vertical text, `::-webkit-scrollbar`), the WPT runner's server.
+- **Measured (2026-12-09)**:
+  - Signatures: phai-update's tests 6 passed (a setup passes only with its maker's signature; a
+    byte changed, another version's name, another maker, no key, a cut signature all refused; a
+    release whose file name lacks its version refused before downloading).
+  - The form: a page on http://192.168.56.1 (a LAN address, so not "this machine"): the warning
+    in the address box, the question in Thai, nothing sent until "ส่งต่อ", then one POST.
+  - The lists: `bad.example` listed; a script sending the tab to `login.bad.example` and the
+    address typed at start both show the red page; "กลับไปที่ปลอดภัย" and "ไปต่อ" do what they say.
+  - Fuzzing, 2 minutes a target: 8 targets about 18 million inputs, nothing found. **The WPT
+    runner's server: 32 findings**, all fixed (`wpt::file_under`): a path with `..\` served
+    `C:\Windows\win.ini` (the path was split on `/` only), `%` near the end of a path cut a
+    character in two (a panic), and a path starting with `\` was opened as a network share and
+    hung. Now a path is split on both slashes and refused with `..`, device names (CON, NUL,
+    COM1...), a part ending in a dot or space, control characters or `: * ? " < > |`. All 32 found
+    inputs pass again, then 5 minutes more: 4 million inputs, nothing found.
+  - Tests: the shell's 28; tests/site_isolation.rs 11 (one of them waited forever in one process:
+    a refused fetch is answered twice and the test read neither; the test reads them now).
+  - WPT css-writing-modes, a process per site: 964 of 1,258 (ส6: 963 one process, 962 per site),
+    3 timeouts as before; nothing worse (two flaky tests passed); the flexbox `unreachable` panic
+    seen in ส6's run too (Servo's layout, not these walls).
+- **What is missing**: shipped lists and their updates (the owner's choice, then Phai Server's);
+  HSTS kept between runs; mixed content (an https page's `http:` pictures and scripts) is
+  Servo's, not checked here yet; the fuzzing before each release is a step of `tools/build.ps1`'s
+  release to add.
 
 ## On Linux and Phai OS
 
