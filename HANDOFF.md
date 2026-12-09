@@ -1390,3 +1390,30 @@ browser's own tests were not run. `phai-studio --words en crates/phai-browser/sr
 - Next for ส4 (docs/security.md): mozjs glue's delayed dispatch then waitAsync on (rebuilds
   mozjs_sys); SAB through MessagePort and to same-origin frames; wptserve's hosts and HTTPS.
   Then ส5.
+
+## 2026-12-09: ส5, strict site isolation and Opaque Response Blocking
+
+- Servo, `patches/servo/0028-strict-site-isolation-and-orb.patch` (README there; made against
+  the files with 0001-0027 applied, checked to give back the current files):
+  - each event loop locked to a site (`constellation/site_lock.rs`, `SiteLock`): a page goes
+    only into a process of its own lock; sandboxed and `data:` pages are "opaque".
+  - guard threads in the browser in front of each site's process's network, storage and
+    constellation channels (`guard_resource_threads`, `guard_storage_threads`,
+    `guard_script_sender`, set in `EventLoop::spawn_in_process`): cookies, fetch origins,
+    blobs, history states, Web Storage, IndexedDB, Cache Storage, storage bottles, page ids,
+    `postMessage`/BroadcastChannel/storage-event origins. Refusals are logged at error level
+    ("Refused for a process locked to ...").
+  - Opaque Response Blocking (`net/orb.rs`, hooked in `fetch/methods.rs` main fetch).
+- Tests here: `crates/phai-browser/tests/site_isolation.rs` (Servo's crates cannot be tested
+  from this workspace, so their tests live here; dev-dependencies are Servo's path crates,
+  nothing downloaded): 8 passed, among them another site's cookie refused.
+- WPT with WPT's own server: `python tools/wptserve.py`, then `PHAI_WPT_BASE=http://localhost:8000/`
+  and `HOST_FILE=servo-deps/wpt-hosts` for `--wpt` (our testharnessreport.js mounted over the
+  suite's; no HTTPS: the certificates need the `cryptography` package).
+- Numbers: fetch/orb 112/151 subtests; webstorage guarded 1,261/1,290, one process 1,263/1,291
+  (flaky); css-writing-modes guarded 963, one process 964 of 1,258, timeouts 3 each;
+  html/cross-origin-embedder-policy (wptserve) 34/246 either way; no refusals, no panics.
+- Next (docs/security.md, ส5 "What is missing"): ORB's JavaScript step (net has no parser;
+  plain text gets through), the network partition key and frame tree against the process,
+  guards for service and shared workers' processes, and the runner's `window.open` tests.
+  Then ส6.

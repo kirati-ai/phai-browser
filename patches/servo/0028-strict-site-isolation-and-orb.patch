@@ -1,0 +1,1400 @@
+diff --git a/components/constellation/constellation.rs b/components/constellation/constellation.rs
+index 8a220ae..b03a547 100644
+--- a/components/constellation/constellation.rs
++++ b/components/constellation/constellation.rs
+@@ -993,13 +993,28 @@ where
+             registered_domain_name(&load_data.url)
+         };
+ 
++        let sandboxed = load_data
++            .creation_sandboxing_flag_set
++            .contains(SandboxingFlagSet::SANDBOXED_ORIGIN_BROWSING_CONTEXT_FLAG);
++        let lock = crate::site_lock::SiteLock::for_page(&load_data.url, sandboxed);
++        let shares_creator =
++            load_data.url.as_str() == "about:blank" || load_data.url.as_str() == "about:srcdoc";
++
+         if let Some(event_loop) = self.get_event_loop_for_new_pipeline(
+             load_data,
+             webview_id,
+             parent_pipeline_id,
+             &registered_domain_name,
+         ) {
+-            return Ok(event_loop);
++            // an about:blank or srcdoc page is its creator's; any other is put only in a
++            // process locked to its own site
++            if shares_creator || *event_loop.lock() == lock {
++                return Ok(event_loop);
++            }
++            warn!(
++                "A page of {lock:?} was about to go into a process of {:?}: a new one instead",
++                event_loop.lock()
++            );
+         }
+ 
+         // Beyond the limit on content processes, a site's process another tab already has.
+@@ -1007,6 +1022,7 @@ where
+         if let Some(event_loop) = registered_domain_name
+             .as_ref()
+             .and_then(|host| self.event_loop_to_share(host, is_private))
++            .filter(|event_loop| *event_loop.lock() == lock)
+         {
+             if let Some(registered_domain_name) = registered_domain_name {
+                 self.set_event_loop(&event_loop, registered_domain_name, &webview_id);
+@@ -1014,7 +1030,7 @@ where
+             return Ok(event_loop);
+         }
+ 
+-        let event_loop = EventLoop::spawn(self, is_private)?;
++        let event_loop = EventLoop::spawn(self, is_private, lock)?;
+         if let Some(registered_domain_name) = registered_domain_name {
+             self.set_event_loop(&event_loop, registered_domain_name, &webview_id);
+         }
+@@ -3386,6 +3402,7 @@ where
+         }
+         self.remove_worker_animation_frame_providers_for_pipeline(pipeline_id);
+ 
++        crate::site_lock::pipeline_removed(pipeline_id);
+         let Some(pipeline) = self.pipelines.remove(&pipeline_id) else {
+             return;
+         };
+@@ -5847,6 +5864,8 @@ where
+ 
+     #[servo_tracing::instrument(skip_all)]
+     fn handle_webdriver_msg(&mut self, msg: WebDriverCommandMsg) {
++        // WebDriver sets HttpOnly cookies through a page's process
++        crate::site_lock::WEBDRIVER.store(true, std::sync::atomic::Ordering::Relaxed);
+         // Find the script channel for the given parent pipeline,
+         // and pass the event to that script thread.
+         match msg {
+diff --git a/components/constellation/event_loop.rs b/components/constellation/event_loop.rs
+index aa189f3..6a7e64f 100644
+--- a/components/constellation/event_loop.rs
++++ b/components/constellation/event_loop.rs
+@@ -33,6 +33,8 @@ pub struct EventLoop {
+     script_chan: GenericSender<ScriptThreadMessage>,
+     id: ScriptEventLoopId,
+     is_private: bool,
++    /// The site this event loop's pages are of: a process shows no other site's.
++    lock: crate::site_lock::SiteLock,
+     /// When running in another process, this is an `IpcSender` to the BackgroundHangMonitor
+     /// on the other side of the process boundary. When running in the same process, the
+     /// BackgroundHangMonitor is shared among all [`EventLoop`]s so this will be `None`.
+@@ -54,6 +56,7 @@ impl EventLoop {
+     pub(crate) fn spawn<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory>(
+         constellation: &mut Constellation<STF, SWF>,
+         is_private: bool,
++        lock: crate::site_lock::SiteLock,
+     ) -> Result<Rc<Self>, SendError> {
+         let (script_chan, script_port) =
+             servo_base::generic_channel::channel().expect("Pipeline script chan");
+@@ -106,7 +109,7 @@ impl EventLoop {
+ 
+         #[cfg(feature = "multiprocess")]
+         let event_loop = if opts::get().multiprocess {
+-            match Self::spawn_in_process(constellation, initial_script_state, is_private) {
++            match Self::spawn_in_process(constellation, initial_script_state, is_private, lock.clone()) {
+                 Ok(event_loop) => event_loop,
+                 // no process took it: this site's pages run in this process instead
+                 Err(crate::sandboxing::SpawnError::NotStarted(content)) => match *content {
+@@ -114,16 +117,18 @@ impl EventLoop {
+                         constellation,
+                         info.initial_script_state,
+                         is_private,
++                        lock,
+                     ),
+                     _ => return Err(SendError::Disconnected),
+                 },
+                 Err(crate::sandboxing::SpawnError::Ipc(error)) => return Err(error.into()),
+             }
+         } else {
+-            Self::spawn_in_thread(constellation, initial_script_state, is_private)
++            Self::spawn_in_thread(constellation, initial_script_state, is_private, lock)
+         };
+         #[cfg(not(feature = "multiprocess"))]
+-        let event_loop = Self::spawn_in_thread(constellation, initial_script_state, is_private);
++        let event_loop =
++            Self::spawn_in_thread(constellation, initial_script_state, is_private, lock);
+ 
+         let event_loop = Rc::new(event_loop);
+         constellation.add_event_loop(&event_loop);
+@@ -134,6 +139,7 @@ impl EventLoop {
+         constellation: &mut Constellation<STF, SWF>,
+         initial_script_state: InitialScriptState,
+         is_private: bool,
++        lock: crate::site_lock::SiteLock,
+     ) -> Self {
+         let script_chan = initial_script_state.constellation_to_script_sender.clone();
+         let id = initial_script_state.id;
+@@ -153,6 +159,7 @@ impl EventLoop {
+             script_chan,
+             id,
+             is_private,
++            lock,
+             background_hang_monitor_sender: None,
+             dont_send_or_sync: PhantomData,
+         }
+@@ -161,9 +168,25 @@ impl EventLoop {
+     #[cfg(feature = "multiprocess")]
+     fn spawn_in_process<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory>(
+         constellation: &mut Constellation<STF, SWF>,
+-        initial_script_state: InitialScriptState,
++        mut initial_script_state: InitialScriptState,
+         is_private: bool,
++        lock: crate::site_lock::SiteLock,
+     ) -> Result<Self, crate::sandboxing::SpawnError> {
++        // the process reaches the network and storage only through the browser's guard for
++        // its site (a page shown in the browser's own process needs none: it is the browser)
++        initial_script_state.resource_threads = crate::site_lock::guard_resource_threads(
++            lock.clone(),
++            &initial_script_state.resource_threads,
++        );
++        initial_script_state.storage_threads = crate::site_lock::guard_storage_threads(
++            lock.clone(),
++            &initial_script_state.storage_threads,
++        );
++        initial_script_state.script_to_constellation_sender = crate::site_lock::guard_script_sender(
++            lock.clone(),
++            initial_script_state.id,
++            &initial_script_state.script_to_constellation_sender,
++        );
+         let script_chan = initial_script_state.constellation_to_script_sender.clone();
+         let id = initial_script_state.id;
+ 
+@@ -193,6 +216,7 @@ impl EventLoop {
+             script_chan,
+             id,
+             is_private,
++            lock,
+             background_hang_monitor_sender: Some(background_hand_monitor_sender),
+             dont_send_or_sync: PhantomData,
+         })
+@@ -202,6 +226,11 @@ impl EventLoop {
+         self.id
+     }
+ 
++    /// The site this event loop's pages are of.
++    pub(crate) fn lock(&self) -> &crate::site_lock::SiteLock {
++        &self.lock
++    }
++
+     pub(crate) fn is_private(&self) -> bool {
+         self.is_private
+     }
+diff --git a/components/constellation/lib.rs b/components/constellation/lib.rs
+index 601ee32..6bf78c2 100644
+--- a/components/constellation/lib.rs
++++ b/components/constellation/lib.rs
+@@ -24,6 +24,7 @@ mod sandboxing;
+ mod screenshot_readiness_request;
+ mod serviceworker;
+ mod session_history;
++pub mod site_lock;
+ mod sharedworker;
+ 
+ pub use crate::constellation::{Constellation, InitialConstellationState};
+diff --git a/components/constellation/pipeline.rs b/components/constellation/pipeline.rs
+index 316d554..a29d532 100644
+--- a/components/constellation/pipeline.rs
++++ b/components/constellation/pipeline.rs
+@@ -93,9 +93,12 @@ impl Pipeline {
+         constellation: &Constellation<STF, SWF>,
+         webview_hidden: bool,
+     ) -> Result<Self, SendError> {
++        // known as this process's before the page can speak
++        crate::site_lock::pipeline_added(new_pipeline_info.new_pipeline_id, event_loop.id());
+         if let Err(error) = event_loop.send(ScriptThreadMessage::SpawnPipeline(
+             new_pipeline_info.clone(),
+         )) {
++            crate::site_lock::pipeline_removed(new_pipeline_info.new_pipeline_id);
+             error!("Could not spawn Pipeline in EventLoop: {error}");
+             return Err(error);
+         }
+@@ -124,6 +127,7 @@ impl Pipeline {
+         webview_hidden: bool,
+         load_data: LoadData,
+     ) -> Self {
++        crate::site_lock::pipeline_added(id, event_loop.id());
+         let pipeline = Self {
+             id,
+             browsing_context_id,
+diff --git a/components/constellation/site_lock.rs b/components/constellation/site_lock.rs
+new file mode 100644
+index 0000000..29439e2
+--- /dev/null
++++ b/components/constellation/site_lock.rs
+@@ -0,0 +1,645 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! A content process locked to one site, and the browser's guard in front of what it asks the
++//! network and storage parts for (Phai Browser's ส5, docs/security.md).
++//!
++//! A process that shows pages of site A is given, in place of the network and storage channels,
++//! channels to a guard thread in the browser process. The guard knows only the site the process
++//! is locked to and lets through what that site may ask: its own cookies (never HttpOnly ones),
++//! fetches made for its own origins (a navigation may come from another origin, but only for a
++//! document of this site), its own blobs, history states and storage. Everything else, and every
++//! message only the browser itself sends (clearing all cookies, the cache, shutting the network
++//! part down), is refused, and refused messages that wait for an answer get an empty one, so a
++//! page that is wrongly refused does not hang. A compromised process therefore cannot read or
++//! change another site's data through these channels, nor crash the browser's network part.
++
++use std::collections::HashMap;
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::{LazyLock, Mutex};
++
++use log::{error, warn};
++use net_traits::filemanager_thread::FileManagerThreadMsg;
++use net_traits::pub_domains::{registered_domain_name, registered_domain_name_of_origin};
++use net_traits::request::{Origin, RequestMode};
++use net_traits::{CookieSource, CoreResourceMsg, CoreResourceThread, FetchChannels, FetchResponseMsg, NetworkError, ResourceThreads};
++use servo_base::generic_channel::{self, GenericSender};
++use servo_base::id::{HistoryStateId, PipelineId, ScriptEventLoopId};
++use servo_constellation_traits::{ScriptToConstellationMessage, ScriptToConstellationSender};
++use servo_url::{Host, ImmutableOrigin, ServoUrl};
++use storage_traits::StorageThreads;
++use storage_traits::cache_storage::CacheStorageThreadMessage;
++use storage_traits::client_storage::{ClientStorageThreadMessage, StorageProxyMap};
++use storage_traits::indexeddb::{IndexedDBThreadMsg, SyncOperation};
++use storage_traits::webstorage_thread::WebStorageThreadMsg;
++
++/// What a content process may touch.
++#[derive(Clone, Debug, PartialEq)]
++pub enum SiteLock {
++    /// Pages of one site: a registered domain (eTLD+1) or an address.
++    Site(Host),
++    /// A page with an opaque origin in a process of its own (a sandboxed frame, a `data:` page):
++    /// no cookies and no storage of any site; it may load a document of the site given (the
++    /// site of the URL it was created for), as a sandboxed frame of that site does.
++    Opaque(Option<Host>),
++}
++
++impl SiteLock {
++    /// The lock of a process made for a page at `url`, `sandboxed` when the page is created with
++    /// an opaque origin.
++    pub fn for_page(url: &ServoUrl, sandboxed: bool) -> SiteLock {
++        match registered_domain_name(url) {
++            Some(site) if !sandboxed => SiteLock::Site(site),
++            site => SiteLock::Opaque(site),
++        }
++    }
++
++    /// May this process act for `origin`? An opaque origin owns nothing of anyone's, so any
++    /// process may use one (a page of this site sandboxed by its own CSP stays here).
++    pub fn allows_origin(&self, origin: &ImmutableOrigin) -> bool {
++        match origin {
++            ImmutableOrigin::Opaque(_) => true,
++            ImmutableOrigin::Tuple(..) => match self {
++                SiteLock::Site(site) => registered_domain_name_of_origin(origin).as_ref() == Some(site),
++                SiteLock::Opaque(_) => false,
++            },
++        }
++    }
++
++    /// May this process use what belongs to the page at `url` (its cookies)?
++    pub fn allows_url(&self, url: &ServoUrl) -> bool {
++        self.allows_origin(&url.origin())
++    }
++
++    /// May this process load a document at `url`?
++    fn allows_document(&self, url: &ServoUrl) -> bool {
++        match self {
++            SiteLock::Site(_) => self.allows_url(url),
++            SiteLock::Opaque(site) => {
++                matches!(url.origin(), ImmutableOrigin::Opaque(_)) ||
++                    registered_domain_name(url).as_ref() == site.as_ref()
++            },
++        }
++    }
++}
++
++/// Set once the browser takes a WebDriver command: WebDriver sets HttpOnly cookies through the
++/// page's process, which a page itself may never do.
++pub static WEBDRIVER: AtomicBool = AtomicBool::new(false);
++
++/// Most history states kept for all processes; past it new ones are refused (Servo's session
++/// history removes old ones long before).
++const MOST_HISTORY_STATES: usize = 1 << 20;
++
++/// Whose each history state is: a process may read or remove only those its own site set.
++static HISTORY_STATES: LazyLock<Mutex<HashMap<HistoryStateId, SiteLock>>> =
++    LazyLock::new(Default::default);
++
++/// Most storage bottles remembered; past it the oldest are forgotten.
++const MOST_BOTTLES: usize = 1 << 16;
++
++/// Whose each storage bottle is, as the storage part gave them out.
++static BOTTLES: LazyLock<Mutex<HashMap<i64, SiteLock>>> = LazyLock::new(Default::default);
++
++fn refuse(lock: &SiteLock, what: &str) {
++    // a page never asks for these: one that does is a bug or a compromised process, so it is
++    // logged where it is seen
++    error!("Refused for a process locked to {lock:?}: {what}");
++}
++
++/// What the guard does with a network message.
++pub enum Verdict {
++    Forward(CoreResourceMsg),
++    Refuse,
++}
++
++/// The network part's verdict on one message from a process locked to `lock`. Answers the
++/// messages it refuses that wait for one.
++pub fn check_resource_message(lock: &SiteLock, message: CoreResourceMsg) -> Verdict {
++    use CoreResourceMsg::*;
++    let allowed = match &message {
++        Fetch(request, channels) => {
++            // net takes a "client" origin from the request's client: check what it will use
++            let origin = match (&request.origin, &request.client) {
++                (Origin::Origin(origin), _) => Some(origin.clone()),
++                (Origin::Client, Some(client)) => match &client.origin {
++                    Origin::Origin(origin) => Some(origin.clone()),
++                    Origin::Client => None,
++                },
++                (Origin::Client, None) => None,
++            };
++            let allowed = match origin {
++                // net cannot work out a "client" origin (it panicked on one)
++                None => false,
++                Some(origin) if lock.allows_origin(&origin) => match &request.mode {
++                    RequestMode::Navigate => lock.allows_document(&request.url),
++                    _ => true,
++                },
++                // a navigation of this process's document started by another origin
++                Some(_) => {
++                    request.mode == RequestMode::Navigate && lock.allows_document(&request.url)
++                },
++            };
++            if !allowed {
++                if let FetchChannels::ResponseMsg(callback) = channels {
++                    let _ = callback.send(FetchResponseMsg::ProcessResponse(
++                        request.id,
++                        Err(NetworkError::ResourceLoadError("refused by the site lock".into())),
++                    ));
++                }
++            }
++            allowed
++        },
++        FetchRedirect(request, _, _) => {
++            matches!(&request.origin, Origin::Origin(origin) if lock.allows_origin(origin))
++        },
++        Cancel(_) | TotalSizeOfInFlightKeepAliveRecords(..) | RemoveCookieListener(_) => true,
++        GetCookieStringForUrl(url, sender, source) => {
++            let allowed = *source == CookieSource::NonHTTP && lock.allows_url(url);
++            if !allowed {
++                let _ = sender.send(None);
++            }
++            allowed
++        },
++        GetCookiesForUrl(url, sender, source) => {
++            let allowed = *source == CookieSource::NonHTTP && lock.allows_url(url);
++            if !allowed {
++                let _ = sender.send(Vec::new());
++            }
++            allowed
++        },
++        SetCookieForUrl(url, _, source, sender) => {
++            let allowed = (*source == CookieSource::NonHTTP || WEBDRIVER.load(Ordering::Relaxed)) &&
++                lock.allows_url(url);
++            if !allowed {
++                if let Some(sender) = sender {
++                    let _ = sender.send(());
++                }
++            }
++            allowed
++        },
++        SetCookiesForUrl(url, _, source) | SetCookieForUrlAsync(_, url, _, source) => {
++            *source == CookieSource::NonHTTP && lock.allows_url(url)
++        },
++        GetCookieDataForUrlAsync(_, url, _) |
++        GetAllCookieDataForUrlAsync(_, url, _) |
++        NewCookieListener(_, _, url) |
++        DeleteCookie(url, _) => lock.allows_url(url),
++        DeleteCookies(Some(url), _) => lock.allows_url(url),
++        GetHistoryState(id, sender) => {
++            let allowed = HISTORY_STATES.lock().unwrap().get(id) == Some(lock);
++            if !allowed {
++                let _ = sender.send(None);
++            }
++            allowed
++        },
++        SetHistoryState(id, _) => {
++            let mut states = HISTORY_STATES.lock().unwrap();
++            match states.get(id) {
++                Some(owner) => owner == lock,
++                None if states.len() < MOST_HISTORY_STATES => {
++                    states.insert(*id, lock.clone());
++                    true
++                },
++                None => false,
++            }
++        },
++        RemoveHistoryStates(ids) => {
++            let mut states = HISTORY_STATES.lock().unwrap();
++            let own: Vec<HistoryStateId> = ids
++                .iter()
++                .filter(|id| states.get(id) == Some(lock))
++                .copied()
++                .collect();
++            for id in &own {
++                states.remove(id);
++            }
++            drop(states);
++            return Verdict::Forward(RemoveHistoryStates(own));
++        },
++        NetworkMediator(_, origin) => lock.allows_origin(origin),
++        ToFileManager(message) => check_file_message(lock, message),
++        RefreshTokenForFile(_) | RevokeTokenForFile(_) => true,
++        // only the browser sends these: every site's cookies, the cache, shutting down
++        _ => false,
++    };
++    if allowed {
++        Verdict::Forward(message)
++    } else {
++        refuse(lock, &format!("{message:?}").chars().take(200).collect::<String>());
++        Verdict::Refuse
++    }
++}
++
++fn check_file_message(lock: &SiteLock, message: &FileManagerThreadMsg) -> bool {
++    use FileManagerThreadMsg::*;
++    match message {
++        SelectFiles(..) | GetTokenForFile(..) | RevokeTokenForFile(..) => true,
++        ReadFile(_, _, origin) |
++        PromoteMemory(_, _, _, origin) |
++        AddSlicedURLEntry(_, _, _, origin) |
++        DecRef(_, origin, _) |
++        ActivateBlobURL(_, _, origin) |
++        RevokeBlobURL(_, origin, _) => lock.allows_origin(origin),
++    }
++}
++
++/// The network channel for a process locked to `lock`: a guard thread in front of `real`.
++pub fn guard_resource_threads(lock: SiteLock, real: &ResourceThreads) -> ResourceThreads {
++    let Some((sender, receiver)) = generic_channel::channel::<CoreResourceMsg>() else {
++        warn!("No channel for the site guard: the process gets none");
++        return ResourceThreads::new(dead_sender());
++    };
++    let real: CoreResourceThread = real.core_thread.clone();
++    let started = std::thread::Builder::new()
++        .name("SiteGuardNet".into())
++        .spawn(move || {
++            // ends when the process is gone and its end of the channel with it
++            while let Ok(message) = receiver.recv() {
++                if let Verdict::Forward(message) = check_resource_message(&lock, message) {
++                    if real.send(message).is_err() {
++                        break;
++                    }
++                }
++            }
++        });
++    if started.is_err() {
++        warn!("No thread for the site guard: the process gets no network");
++        return ResourceThreads::new(dead_sender());
++    }
++    ResourceThreads::new(sender)
++}
++
++/// A sender whose receiver is gone: every message to it is dropped.
++fn dead_sender<T: serde::Serialize + for<'de> serde::Deserialize<'de>>() -> GenericSender<T> {
++    let (sender, _receiver) = generic_channel::channel().expect("a channel");
++    sender
++}
++
++fn proxy_is_own(lock: &SiteLock, proxy: &StorageProxyMap) -> bool {
++    BOTTLES.lock().unwrap().get(&proxy.bottle_id) == Some(lock)
++}
++
++fn check_indexeddb(lock: &SiteLock, message: &IndexedDBThreadMsg) -> bool {
++    use SyncOperation::*;
++    match message {
++        IndexedDBThreadMsg::Sync(operation) => match operation {
++            GetDatabases(_, origin) |
++            UpgradeVersion(_, origin, ..) |
++            GetObjectStore(_, origin, ..) |
++            Commit(_, origin, ..) |
++            Abort(_, origin, ..) |
++            UpgradeTransactionFinished { origin, .. } |
++            RequestHandled { origin, .. } |
++            CreateTransaction { origin, .. } |
++            TxnMaybeCommit { origin, .. } |
++            TransactionFinished { origin, .. } |
++            CloseDatabase(origin, ..) |
++            Version(_, origin, _) |
++            NotifyEndOfVersionChange { origin, .. } => lock.allows_origin(origin),
++            OpenDatabase(_, origin, _, _, _, proxy) |
++            DeleteDatabase(_, origin, _, proxy, _) |
++            AbortPendingUpgrades {
++                origin,
++                proxy_map: proxy,
++                ..
++            } => lock.allows_origin(origin) && proxy_is_own(lock, proxy),
++            Exit(_) => false,
++        },
++        IndexedDBThreadMsg::Async(origin, ..) |
++        IndexedDBThreadMsg::AsyncSchemaOperation { origin, .. } |
++        IndexedDBThreadMsg::EngineTxnBatchComplete { origin, .. } => lock.allows_origin(origin),
++        IndexedDBThreadMsg::CollectMemoryReport(_) => false,
++    }
++}
++
++fn check_cache_storage(lock: &SiteLock, message: &CacheStorageThreadMessage) -> bool {
++    use CacheStorageThreadMessage::*;
++    match message {
++        HasCache { origin, proxy, .. } |
++        OpenCache { origin, proxy, .. } |
++        DeleteCache { origin, proxy, .. } => lock.allows_origin(origin) && proxy_is_own(lock, proxy),
++        Keys { origin, .. } => lock.allows_origin(origin),
++        Exit(_) => false,
++    }
++}
++
++pub fn check_web_storage(lock: &SiteLock, message: &WebStorageThreadMsg) -> bool {
++    use WebStorageThreadMsg::*;
++    match message {
++        Length(_, _, _, origin) |
++        Key(_, _, _, origin, _) |
++        Keys(_, _, _, origin) |
++        GetItem(_, _, _, origin, _) |
++        SetItem(_, _, _, origin, ..) |
++        RemoveItem(_, _, _, origin, _) |
++        Clear(_, _, _, origin) => lock.allows_origin(origin),
++        // a new window's copy of its opener's session storage: each origin in it stays readable
++        // only by that origin's own processes
++        Clone { .. } => true,
++        ListOrigins(..) | ClearDataForSites(..) | Exit(_) | CollectMemoryReport(_) => false,
++    }
++}
++
++/// Every storage message carrying a bottle gets the storage part's own handle in it, never one
++/// the process made: a handle of its own would let it answer the browser's storage with paths
++/// of its choosing.
++fn with_real_handle(proxy: &mut StorageProxyMap, real: &GenericSender<ClientStorageThreadMessage>) {
++    proxy.handle = real.clone().into();
++}
++
++fn fix_handles_idb(message: &mut IndexedDBThreadMsg, real: &GenericSender<ClientStorageThreadMessage>) {
++    if let IndexedDBThreadMsg::Sync(
++        SyncOperation::OpenDatabase(_, _, _, _, _, proxy) |
++        SyncOperation::DeleteDatabase(_, _, _, proxy, _) |
++        SyncOperation::AbortPendingUpgrades { proxy_map: proxy, .. },
++    ) = message
++    {
++        with_real_handle(proxy, real);
++    }
++}
++
++fn fix_handles_cache(message: &mut CacheStorageThreadMessage, real: &GenericSender<ClientStorageThreadMessage>) {
++    use CacheStorageThreadMessage::*;
++    if let HasCache { proxy, .. } | OpenCache { proxy, .. } | DeleteCache { proxy, .. } = message {
++        with_real_handle(proxy, real);
++    }
++}
++
++/// The client storage part's verdict; a bottle handed out is remembered as this site's, with the
++/// guard's own channel as its handle.
++fn guard_client_storage(
++    lock: &SiteLock,
++    message: ClientStorageThreadMessage,
++    real: &GenericSender<ClientStorageThreadMessage>,
++    guard: &GenericSender<ClientStorageThreadMessage>,
++) {
++    use ClientStorageThreadMessage::*;
++    match message {
++        ObtainBottleMap {
++            storage_type,
++            webview,
++            storage_identifier,
++            origin,
++            sender,
++        } => {
++            if !lock.allows_origin(&origin) {
++                refuse(lock, "a storage bottle of another site");
++                let _ = sender.send(Err("refused by the site lock".into()));
++                return;
++            }
++            let Some((answer, answers)) = generic_channel::channel() else {
++                let _ = sender.send(Err("no channel".into()));
++                return;
++            };
++            if real
++                .send(ObtainBottleMap {
++                    storage_type,
++                    webview,
++                    storage_identifier,
++                    origin,
++                    sender: answer,
++                })
++                .is_err()
++            {
++                let _ = sender.send(Err("storage is gone".into()));
++                return;
++            }
++            let reply = match answers.recv() {
++                Ok(Ok(mut proxy)) => {
++                    let mut bottles = BOTTLES.lock().unwrap();
++                    if bottles.len() >= MOST_BOTTLES {
++                        bottles.clear();
++                    }
++                    bottles.insert(proxy.bottle_id, lock.clone());
++                    drop(bottles);
++                    proxy.handle = guard.clone().into();
++                    Ok(proxy)
++                },
++                Ok(Err(error)) => Err(error),
++                Err(_) => Err("storage is gone".into()),
++            };
++            let _ = sender.send(reply);
++        },
++        CreateDatabase { bottle_id, .. } | DeleteDatabase { bottle_id, .. }
++            if BOTTLES.lock().unwrap().get(&bottle_id) != Some(lock) =>
++        {
++            refuse(lock, "a database in another site's bottle");
++            match message {
++                CreateDatabase { sender, .. } => {
++                    let _ = sender.send(Err("refused by the site lock".into()));
++                },
++                DeleteDatabase { sender, .. } => {
++                    let _ = sender.send(Err("refused by the site lock".into()));
++                },
++                _ => {},
++            }
++        },
++        CreateDatabase { .. } | DeleteDatabase { .. } => {
++            let _ = real.send(message);
++        },
++        Persisted { ref origin, .. } |
++        Persist { ref origin, .. } |
++        Estimate { ref origin, .. } => {
++            if lock.allows_origin(origin) {
++                let _ = real.send(message);
++            } else {
++                refuse(lock, "another site's storage estimate");
++            }
++        },
++        Exit(_) => refuse(lock, "storage exit"),
++    }
++}
++
++fn spawn_guard<T, F>(name: &str, receiver: generic_channel::GenericReceiver<T>, mut each: F) -> bool
++where
++    T: Send + 'static + serde::Serialize + for<'de> serde::Deserialize<'de>,
++    F: FnMut(T) -> bool + Send + 'static,
++{
++    std::thread::Builder::new()
++        .name(name.into())
++        .spawn(move || {
++            while let Ok(message) = receiver.recv() {
++                if !each(message) {
++                    break;
++                }
++            }
++        })
++        .is_ok()
++}
++
++/// The storage channels for a process locked to `lock`: guard threads in front of `real`.
++pub fn guard_storage_threads(lock: SiteLock, real: &StorageThreads) -> StorageThreads {
++    let (client_real, idb_real, web_real, cache_real) = real.senders();
++    let channels = (
++        generic_channel::channel::<ClientStorageThreadMessage>(),
++        generic_channel::channel::<IndexedDBThreadMsg>(),
++        generic_channel::channel::<WebStorageThreadMsg>(),
++        generic_channel::channel::<CacheStorageThreadMessage>(),
++    );
++    let (Some(client), Some(idb), Some(web), Some(cache)) = channels else {
++        warn!("No channels for the storage guard: the process gets no storage");
++        return StorageThreads::new(dead_sender(), dead_sender(), dead_sender(), dead_sender());
++    };
++
++    let mut started = true;
++    {
++        let lock = lock.clone();
++        let guard = client.0.clone();
++        let real = client_real.clone();
++        started &= spawn_guard("SiteGuardClientStorage", client.1, move |message| {
++            guard_client_storage(&lock, message, &real, &guard);
++            true
++        });
++    }
++    {
++        let lock = lock.clone();
++        let handles = client_real.clone();
++        started &= spawn_guard("SiteGuardIndexedDB", idb.1, move |mut message| {
++            if check_indexeddb(&lock, &message) {
++                fix_handles_idb(&mut message, &handles);
++                idb_real.send(message).is_ok()
++            } else {
++                refuse(&lock, "an IndexedDB message");
++                true
++            }
++        });
++    }
++    {
++        let lock = lock.clone();
++        started &= spawn_guard("SiteGuardWebStorage", web.1, move |message| {
++            if check_web_storage(&lock, &message) {
++                web_real.send(message).is_ok()
++            } else {
++                refuse(&lock, "a Web Storage message");
++                true
++            }
++        });
++    }
++    {
++        let handles = client_real;
++        started &= spawn_guard("SiteGuardCacheStorage", cache.1, move |mut message| {
++            if check_cache_storage(&lock, &message) {
++                fix_handles_cache(&mut message, &handles);
++                cache_real.send(message).is_ok()
++            } else {
++                refuse(&lock, "a Cache Storage message");
++                true
++            }
++        });
++    }
++    if !started {
++        warn!("A storage guard did not start: the process gets no storage");
++        return StorageThreads::new(dead_sender(), dead_sender(), dead_sender(), dead_sender());
++    }
++    StorageThreads::new(client.0, idb.0, web.0, cache.0)
++}
++
++/// Which event loop each page lives in, as the browser made them: a process may speak only for
++/// its own pages.
++static PIPELINES: LazyLock<Mutex<HashMap<PipelineId, ScriptEventLoopId>>> =
++    LazyLock::new(Default::default);
++
++/// A page made in (or for) `event_loop`.
++pub(crate) fn pipeline_added(pipeline: PipelineId, event_loop: ScriptEventLoopId) {
++    PIPELINES.lock().unwrap().insert(pipeline, event_loop);
++}
++
++/// A page gone.
++pub(crate) fn pipeline_removed(pipeline: PipelineId) {
++    PIPELINES.lock().unwrap().remove(&pipeline);
++}
++
++/// Most pages a process may announce (a new frame's first page, made in the process itself)
++/// before the browser has taken them in; past it the oldest are forgotten.
++const MOST_ANNOUNCED: usize = 4096;
++
++/// The verdict on one message from a process: is it from one of its own pages, and does it
++/// speak only for origins of its site? `announced` holds the pages the process made itself and
++/// told the browser of, which may speak before the browser has taken them in.
++pub(crate) fn check_script_message(
++    lock: &SiteLock,
++    event_loop: ScriptEventLoopId,
++    announced: &mut std::collections::VecDeque<PipelineId>,
++    sender: PipelineId,
++    message: &ScriptToConstellationMessage,
++) -> bool {
++    use ScriptToConstellationMessage::*;
++    let own = |pipeline: PipelineId, announced: &mut std::collections::VecDeque<PipelineId>| {
++        if PIPELINES.lock().unwrap().get(&pipeline) == Some(&event_loop) {
++            announced.retain(|id| *id != pipeline);
++            return true;
++        }
++        announced.contains(&pipeline)
++    };
++    // questions about the frame tree, which change nothing, are asked in the name of a page in
++    // another process (a frame building its parent's window proxy asks about its parent)
++    let reads_only = matches!(
++        message,
++        GetBrowsingContextInfo(..) | GetTopForBrowsingContext(..) | IsCurrentlyFullyActive(..)
++    );
++    if !reads_only && !own(sender, announced) {
++        refuse(lock, &format!("a message from page {sender:?}, not of this process"));
++        return false;
++    }
++    let allowed = match message {
++        ScriptNewIFrame(load_info) => {
++            if load_info.info.parent_pipeline_id == sender {
++                if announced.len() >= MOST_ANNOUNCED {
++                    announced.pop_front();
++                }
++                announced.push_back(load_info.info.new_pipeline_id);
++            }
++            true
++        },
++        PostMessage {
++            source,
++            source_origin,
++            ..
++        } => own(*source, announced) && lock.allows_origin(source_origin),
++        NewBroadcastChannelRouter(_, _, origin) |
++        RemoveBroadcastChannelRouter(_, origin) |
++        NewBroadcastChannelNameInRouter(_, _, origin) |
++        RemoveBroadcastChannelNameInRouter(_, _, origin) => lock.allows_origin(origin),
++        ScheduleBroadcast(_, message) => lock.allows_origin(&message.origin),
++        BroadcastStorageEvent(_, url, ..) => lock.allows_url(url),
++        ForwardDOMMessage(message, _) => lock.allows_origin(&message.origin),
++        _ => true,
++    };
++    if !allowed {
++        refuse(lock, &format!("{message:?}").chars().take(200).collect::<String>());
++    }
++    allowed
++}
++
++/// The channel to the constellation for a process locked to `lock`, running `event_loop`: a
++/// guard thread in front of `real`.
++pub fn guard_script_sender(
++    lock: SiteLock,
++    event_loop: ScriptEventLoopId,
++    real: &ScriptToConstellationSender,
++) -> ScriptToConstellationSender {
++    let Some((sender, receiver)) = generic_channel::channel() else {
++        warn!("No channel for the script guard: the process speaks to the browser unchecked");
++        return real.clone();
++    };
++    let forward = real.clone();
++    let started = std::thread::Builder::new()
++        .name("SiteGuardScript".into())
++        .spawn(move || {
++            let mut announced = std::collections::VecDeque::new();
++            while let Ok((webview, pipeline, message)) = receiver.recv() {
++                if check_script_message(&lock, event_loop, &mut announced, pipeline, &message) &&
++                    forward.send((webview, pipeline, message)).is_err()
++                {
++                    break;
++                }
++            }
++        });
++    if started.is_err() {
++        warn!("No thread for the script guard: the process speaks to the browser unchecked");
++        return real.clone();
++    }
++    sender
++}
+diff --git a/components/net/Cargo.toml b/components/net/Cargo.toml
+index fd4e3e6..e00e400 100644
+--- a/components/net/Cargo.toml
++++ b/components/net/Cargo.toml
+@@ -26,6 +26,8 @@ tracing = ["dep:tracing"]
+ aws-lc-rs = { workspace = true, optional = true }
+ async-compression = { workspace = true, features = ["brotli", "gzip", "tokio", "zlib", "zstd"] }
+ async-recursion = { workspace = true }
++encoding_rs = { workspace = true }
++serde_json = { workspace = true }
+ async-tungstenite = { workspace = true }
+ base64 = { workspace = true }
+ bytes = { workspace = true }
+diff --git a/components/net/fetch/methods.rs b/components/net/fetch/methods.rs
+index 12b3b0b..f15bdf9 100644
+--- a/components/net/fetch/methods.rs
++++ b/components/net/fetch/methods.rs
+@@ -2,7 +2,7 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+-use std::sync::Arc;
++use std::sync::{Arc, LazyLock};
+ use std::sync::atomic::{AtomicBool, Ordering};
+ use std::{io, mem, str};
+ 
+@@ -20,6 +20,7 @@ use malloc_size_of_derive::MallocSizeOf;
+ use mime::{self, Mime};
+ use net_traits::fetch::headers::{determine_nosniff, extract_mime_type_as_mime};
+ use net_traits::filemanager_thread::{FileTokenCheck, RelativePos};
++use net_traits::mime_classifier::MimeClassifier;
+ use net_traits::http_status::HttpStatus;
+ use net_traits::policy_container::PolicyContainer;
+ use net_traits::request::{
+@@ -827,6 +828,27 @@ pub async fn main_fetch(
+         response = Response::network_error(error);
+     }
+ 
++    // Opaque Response Blocking: a cross-origin response to a no-cors request reaches the page's
++    // process only if it can be an image, audio, video, a script or a style sheet. What was
++    // read of the body to decide is held and given to the target after the response.
++    let mut orb_held: Option<(Vec<Data>, bool)> = None;
++    if !response.is_network_error() &&
++        response.response_type == ResponseType::Opaque &&
++        request.integrity_metadata.is_empty()
++    {
++        match opaque_response_blocking(&response, done_chan).await {
++            Ok(held) => orb_held = held,
++            Err(()) => {
++                // nothing more of this body is waited for (what was read of it is dropped):
++                // the target gets the error and its end at once
++                *done_chan = None;
++                response = Response::network_error(NetworkError::ResourceLoadError(
++                    "Blocked by Opaque Response Blocking".into(),
++                ))
++            },
++        }
++    }
++
+     // Step 19. If response is not a network error and any of the following returns blocked
+     let mut response_loaded = false;
+     let mut response = if !response.is_network_error() && !request.integrity_metadata.is_empty() {
+@@ -853,7 +875,7 @@ pub async fn main_fetch(
+         // by sync fetch, but we overload it here for simplicity
+         target.process_response(request, &response);
+         if !response_loaded {
+-            wait_for_response(request, &mut response, target, done_chan, context).await;
++            finish_body(request, &mut response, target, done_chan, context, orb_held.take()).await;
+         }
+         // overloaded similarly to process_response
+         target.process_response_eof(request, &response);
+@@ -877,7 +899,7 @@ pub async fn main_fetch(
+ 
+     // Step 23.
+     if !response_loaded {
+-        wait_for_response(request, &mut response, target, done_chan, context).await;
++        finish_body(request, &mut response, target, done_chan, context, orb_held.take()).await;
+     }
+ 
+     // Step 24.
+@@ -898,6 +920,122 @@ pub async fn main_fetch(
+     response
+ }
+ 
++/// The rest of the body to the target: first what Opaque Response Blocking held back, if
++/// anything, then what is still to come.
++async fn finish_body(
++    request: &Request,
++    response: &mut Response,
++    target: Target<'_>,
++    done_chan: &mut DoneChannel,
++    context: &FetchContext,
++    held: Option<(Vec<Data>, bool)>,
++) {
++    let Some((items, finished)) = held else {
++        return wait_for_response(request, response, target, done_chan, context).await;
++    };
++    for item in items {
++        match item {
++            Data::ContentLength(length) => target.process_response_length_hint(request, length),
++            Data::Payload(bytes) => target.process_response_chunk(request, bytes),
++            Data::Error(network_error) => {
++                if network_error == NetworkError::DecompressionError {
++                    response.termination_reason = Some(TerminationReason::Fatal);
++                }
++                response.set_network_error(network_error);
++            },
++            Data::Cancelled => response.aborted.store(true, Ordering::Release),
++            Data::Done => {},
++        }
++    }
++    if !finished {
++        wait_for_response(request, response, target, done_chan, context).await;
++    }
++}
++
++static ORB_CLASSIFIER: LazyLock<MimeClassifier> = LazyLock::new(MimeClassifier::default);
++
++/// Opaque Response Blocking (crate::orb): Err to block. Reads as much of the body as it needs
++/// from `done_chan` and returns it, with whether the body ended, to be given on afterwards.
++async fn opaque_response_blocking(
++    response: &Response,
++    done_chan: &mut DoneChannel,
++) -> Result<Option<(Vec<Data>, bool)>, ()> {
++    use crate::orb::{self, ByHeaders, ByPrefix};
++    let actual = response.actual_response();
++    match orb::by_headers(actual) {
++        ByHeaders::Allow => return Ok(None),
++        ByHeaders::Block => return Err(()),
++        ByHeaders::Sniff => {},
++    }
++    let Some(channel) = done_chan.as_mut() else {
++        // the whole body is already here (data, file, blob...)
++        let body = match &*actual.body.lock() {
++            ResponseBody::Done(bytes) => bytes.clone(),
++            _ => Vec::new(),
++        };
++        let prefix = &body[..body.len().min(orb::PREFIX)];
++        return match orb::by_prefix(&ORB_CLASSIFIER, actual, prefix) {
++            ByPrefix::Allow => Ok(None),
++            ByPrefix::Block => Err(()),
++            ByPrefix::Body if orb::by_body(actual, &body) => Ok(None),
++            ByPrefix::Body => Err(()),
++        };
++    };
++    let mut items: Vec<Data> = Vec::new();
++    // the first bytes, sniffed for a media type
++    let mut prefix: Vec<u8> = Vec::new();
++    let mut seen = 0usize;
++    let mut finished = false;
++    let mut whole = false;
++    loop {
++        if !whole && (finished || seen >= orb::PREFIX) {
++            match orb::by_prefix(&ORB_CLASSIFIER, actual, &prefix) {
++                ByPrefix::Allow => break,
++                ByPrefix::Block => return Err(()),
++                ByPrefix::Body => whole = true,
++            }
++        }
++        if whole && seen > orb::MOST_BODY {
++            // too big to hold and check: what no-cors loads of this kind need is never this big
++            return Err(());
++        }
++        if finished {
++            if whole {
++                let mut body = Vec::with_capacity(seen);
++                for item in &items {
++                    if let Data::Payload(chunk) = item {
++                        body.extend_from_slice(chunk);
++                    }
++                }
++                if !orb::by_body(actual, &body) {
++                    return Err(());
++                }
++            }
++            break;
++        }
++        match channel.1.recv().await {
++            Some(Data::Payload(chunk)) => {
++                seen += chunk.len();
++                if prefix.len() < orb::PREFIX {
++                    let take = (orb::PREFIX - prefix.len()).min(chunk.len());
++                    prefix.extend_from_slice(&chunk[..take]);
++                }
++                items.push(Data::Payload(chunk));
++            },
++            Some(Data::ContentLength(length)) => items.push(Data::ContentLength(length)),
++            Some(item @ (Data::Done | Data::Error(_) | Data::Cancelled)) => {
++                items.push(item);
++                finished = true;
++            },
++            None => finished = true,
++        }
++    }
++    if finished {
++        *done_chan = None;
++    }
++    Ok(Some((items, finished)))
++}
++
+ async fn wait_for_response(
+     request: &Request,
+     response: &mut Response,
+diff --git a/components/net/lib.rs b/components/net/lib.rs
+index c5ca178..330ec34 100644
+--- a/components/net/lib.rs
++++ b/components/net/lib.rs
+@@ -19,6 +19,7 @@ pub mod http_cache;
+ pub mod http_loader;
+ pub mod image_cache;
+ pub mod local_directory_listing;
++pub mod orb;
+ pub mod protocols;
+ pub mod request_interceptor;
+ pub mod resource_thread;
+diff --git a/components/net/orb.rs b/components/net/orb.rs
+new file mode 100644
+index 0000000..af24ba0
+--- /dev/null
++++ b/components/net/orb.rs
+@@ -0,0 +1,238 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! Opaque Response Blocking: a cross-origin response to a `no-cors` request is withheld from
++//! the page's process unless it can be what such a request is for (an image, audio, video, a
++//! script, a style sheet). <https://github.com/annevk/orb>, the Fetch specification's
++//! "opaque-response blocking" (whatwg/fetch#1442). So a page cannot pull another site's HTML,
++//! JSON or XML into its own process with `<img>` or `<script>` and read it from memory.
++//!
++//! One step differs from the specification: it ends by allowing a body that parses as
++//! JavaScript and blocking one that does not, and there is no JavaScript parser in the network
++//! part. Here a body is blocked when it parses as JSON, carries a JSON security prefix, sniffs
++//! as HTML or XML, or holds control characters no script has (a font, an archive); any other
++//! body is let through as a script would be. So plain text that is none of these (WPT's
++//! `text.txt`, "hello, world!") gets through where the specification blocks it.
++//! The status is checked before the bytes are sniffed for a media type, as WPT expects.
++
++use http::header::CONTENT_RANGE;
++use mime::Mime;
++use net_traits::fetch::headers::{determine_nosniff, extract_mime_type_as_mime};
++use net_traits::mime_classifier::MimeClassifier;
++use net_traits::response::Response;
++
++/// How many bytes are sniffed for a media type.
++pub const PREFIX: usize = 1024;
++
++/// The most of a body held back to be checked whole; a bigger one is blocked.
++pub const MOST_BODY: usize = 64 << 20;
++
++/// What the headers alone say.
++#[derive(Debug, PartialEq)]
++pub enum ByHeaders {
++    Allow,
++    Block,
++    /// The first bytes are needed.
++    Sniff,
++}
++
++/// What the first bytes say.
++#[derive(Debug, PartialEq)]
++pub enum ByPrefix {
++    Allow,
++    Block,
++    /// The whole body is needed.
++    Body,
++}
++
++fn essence(mime: &Mime) -> String {
++    mime.essence_str().to_ascii_lowercase()
++}
++
++/// <https://mimesniff.spec.whatwg.org/#javascript-mime-type>, `text/css` or `image/svg+xml`.
++fn opaque_safelisted(mime: &Mime) -> bool {
++    MimeClassifier::is_javascript(mime) || matches!(essence(mime).as_str(), "text/css" | "image/svg+xml")
++}
++
++/// HTML, JSON or XML (not SVG).
++fn opaque_blocklisted(mime: &Mime) -> bool {
++    let essence = essence(mime);
++    essence == "text/html" ||
++        MimeClassifier::is_json(mime) ||
++        (essence != "image/svg+xml" &&
++            (mime.suffix() == Some(mime::XML) || essence == "text/xml" || essence == "application/xml"))
++}
++
++/// Types no `no-cors` request is ever for, blocked without sniffing.
++fn never_sniffed(mime: &Mime) -> bool {
++    const NEVER: [&str; 43] = [
++        "application/dash+xml",
++        "application/gzip",
++        "application/msexcel",
++        "application/mspowerpoint",
++        "application/msword",
++        "application/msword-template",
++        "application/pdf",
++        "application/vnd.apple.mpegurl",
++        "application/vnd.ces-quickpoint",
++        "application/vnd.ces-quicksheet",
++        "application/vnd.ces-quickword",
++        "application/vnd.ms-excel",
++        "application/vnd.ms-excel.sheet.macroenabled.12",
++        "application/vnd.ms-powerpoint",
++        "application/vnd.ms-powerpoint.presentation.macroenabled.12",
++        "application/vnd.ms-word",
++        "application/vnd.ms-word.document.12",
++        "application/vnd.ms-word.document.macroenabled.12",
++        "application/vnd.msword",
++        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
++        "application/vnd.openxmlformats-officedocument.presentationml.template",
++        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
++        "application/vnd.openxmlformats-officedocument.spreadsheetml.template",
++        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
++        "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
++        "application/vnd.presentation-openxml",
++        "application/vnd.presentation-openxmlm",
++        "application/vnd.spreadsheet-openxml",
++        "application/vnd.wordprocessing-openxml",
++        "application/x-gzip",
++        "application/x-protobuf",
++        "application/x-protobuffer",
++        "application/zip",
++        "audio/mpegurl",
++        "audio/x-mpegurl",
++        "application/mpegurl",
++        "application/x-mpegurl",
++        "multipart/byteranges",
++        "multipart/signed",
++        "text/event-stream",
++        "text/csv",
++        "text/vtt",
++        "application/vnd.apple.mpegurl.audio",
++    ];
++    NEVER.contains(&essence(mime).as_str())
++}
++
++/// Steps 1 to 5 of the algorithm, on the response's headers and status.
++pub fn by_headers(response: &Response) -> ByHeaders {
++    let headers = &response.headers;
++    let mime = extract_mime_type_as_mime(headers);
++    let nosniff = determine_nosniff(headers);
++    let partial = response.status.raw_code() == 206;
++    if let Some(mime) = &mime {
++        if opaque_safelisted(mime) {
++            return ByHeaders::Allow;
++        }
++        if never_sniffed(mime) {
++            return ByHeaders::Block;
++        }
++        if partial && opaque_blocklisted(mime) {
++            return ByHeaders::Block;
++        }
++        if nosniff && (opaque_blocklisted(mime) || essence(mime) == "text/plain") {
++            return ByHeaders::Block;
++        }
++    }
++    // a partial response is only allowed from its first byte (media continues where it began)
++    if partial {
++        let starts_at_zero = headers
++            .get(CONTENT_RANGE)
++            .and_then(|value| value.to_str().ok())
++            .and_then(|value| value.trim().strip_prefix("bytes"))
++            .map(|rest| rest.trim_start().starts_with("0-"))
++            .unwrap_or(false);
++        if !starts_at_zero {
++            return ByHeaders::Block;
++        }
++    }
++    ByHeaders::Sniff
++}
++
++fn is_media(classifier: &MimeClassifier, prefix: &[u8]) -> bool {
++    classifier.sniff_media(prefix)
++}
++
++/// Steps 6 to 11, on the first bytes of the body (all of it when it is shorter).
++pub fn by_prefix(classifier: &MimeClassifier, response: &Response, prefix: &[u8]) -> ByPrefix {
++    let headers = &response.headers;
++    let mime = extract_mime_type_as_mime(headers);
++    // an error page is never what an image, a sound or a script is loaded for, whatever its
++    // bytes look like (WPT fetch/orb status.sub.any.js)
++    if !response.status.is_success() {
++        return ByPrefix::Block;
++    }
++    if is_media(classifier, prefix) {
++        return ByPrefix::Allow;
++    }
++    if determine_nosniff(headers) {
++        return ByPrefix::Block;
++    }
++    match &mime {
++        Some(mime) if matches!(mime.type_(), mime::AUDIO | mime::IMAGE | mime::VIDEO) => ByPrefix::Block,
++        None => ByPrefix::Allow,
++        Some(_) => ByPrefix::Body,
++    }
++}
++
++/// The last step, on the whole body: blocked when it is JSON or looks like a page.
++pub fn by_body(response: &Response, body: &[u8]) -> bool {
++    let charset = extract_mime_type_as_mime(&response.headers)
++        .and_then(|mime| mime.get_param(mime::CHARSET).map(|value| value.as_str().to_owned()));
++    let labelled = charset.and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()));
++    // a byte order mark wins over the label, as when a script is decoded; text that is not
++    // UTF-8 and says nothing is read as windows-1252, as a script's is
++    let (mut text, _, malformed) = labelled.unwrap_or(encoding_rs::UTF_8).decode(body);
++    if malformed && labelled.is_none() {
++        text = encoding_rs::WINDOWS_1252.decode(body).0;
++    }
++    // UTF-16 with no mark and no label (a page may name it only on its <script charset>):
++    // its zero bytes are not a binary file's
++    if labelled.is_none() && binary(&text) {
++        for encoding in [encoding_rs::UTF_16LE, encoding_rs::UTF_16BE] {
++            let (other, malformed) = encoding.decode_without_bom_handling(body);
++            if !malformed && !binary(&other) {
++                text = other.into_owned().into();
++                break;
++            }
++        }
++    }
++    let text = text.trim_start_matches('\u{feff}');
++    !(binary(text) ||
++        json_security_prefix(text) ||
++        serde_json::from_str::<serde_json::Value>(text).is_ok() ||
++        looks_like_markup(text))
++}
++
++/// Control characters no script's text has: a font, an archive, any binary file.
++fn binary(text: &str) -> bool {
++    text.chars()
++        .any(|c| matches!(c, '\0'..='\u{8}' | '\u{e}'..='\u{1a}' | '\u{1c}'..='\u{1f}'))
++}
++
++fn json_security_prefix(text: &str) -> bool {
++    let text = text.trim_start();
++    [")]}'", "{}&&", "{} &&", "for(;;);", "for (;;);", "while(1);", "while (1);"]
++        .iter()
++        .any(|prefix| text.starts_with(prefix))
++}
++
++/// HTML or XML by the patterns of <https://mimesniff.spec.whatwg.org/#identifying-a-resource-with-an-unknown-mime-type>.
++fn looks_like_markup(text: &str) -> bool {
++    let text = text.trim_start_matches([' ', '\t', '\n', '\r', '\x0c']);
++    let lower: String = text.chars().take(16).flat_map(char::to_lowercase).collect();
++    if lower.starts_with("<?xml") || lower.starts_with("<!--") {
++        return true;
++    }
++    const TAGS: [&str; 17] = [
++        "<!doctype html", "<html", "<head", "<script", "<iframe", "<h1", "<div", "<font", "<table",
++        "<a", "<style", "<title", "<b", "<body", "<br", "<p", "<!--",
++    ];
++    TAGS.iter().any(|tag| {
++        lower.starts_with(tag) &&
++            lower[tag.len()..]
++                .chars()
++                .next()
++                .is_none_or(|next| next == ' ' || next == '>')
++    })
++}
+diff --git a/components/shared/net/mime_classifier.rs b/components/shared/net/mime_classifier.rs
+index d9d7d51..6241741 100644
+--- a/components/shared/net/mime_classifier.rs
++++ b/components/shared/net/mime_classifier.rs
+@@ -226,6 +226,12 @@ impl MimeClassifier {
+         Ok(())
+     }
+ 
++    /// Do these first bytes sniff as an image, audio or video? (Opaque Response Blocking)
++    pub fn sniff_media(&self, data: &[u8]) -> bool {
++        self.image_classifier.classify(data).is_some() ||
++            self.audio_video_classifier.classify(data).is_some()
++    }
++
+     // some sort of iterator over the classifiers might be better?
+     fn sniff_unknown_type(&self, no_sniff_flag: NoSniffFlag, data: &[u8]) -> Mime {
+         let should_sniff_scriptable = no_sniff_flag == NoSniffFlag::Off;
+diff --git a/components/shared/net/pub_domains.rs b/components/shared/net/pub_domains.rs
+index d35b31c..68d2636 100644
+--- a/components/shared/net/pub_domains.rs
++++ b/components/shared/net/pub_domains.rs
+@@ -199,11 +199,17 @@ pub fn is_same_site(site_a: &ImmutableOrigin, site_b: &ImmutableOrigin) -> bool
+ /// Returns the registered suffix for the host name if it is a domain.
+ /// Leaves the host name alone if it is an IP address.
+ pub fn registered_domain_name(url: &ServoUrl) -> Option<Host> {
+-    match url.origin() {
++    registered_domain_name_of_origin(&url.origin())
++}
++
++/// The registered domain name (aka eTLD+1) of an origin: None for an opaque one, the
++/// registered suffix of a domain, an IP address as it is.
++pub fn registered_domain_name_of_origin(origin: &ImmutableOrigin) -> Option<Host> {
++    match origin {
+         ImmutableOrigin::Tuple(_, Host::Domain(domain), _) => {
+-            Some(Host::Domain(String::from(reg_suffix(&domain))))
++            Some(Host::Domain(String::from(reg_suffix(domain))))
+         },
+-        ImmutableOrigin::Tuple(_, ip, _) => Some(ip),
++        ImmutableOrigin::Tuple(_, ip, _) => Some(ip.clone()),
+         ImmutableOrigin::Opaque(_) => None,
+     }
+ }
+diff --git a/components/shared/storage/lib.rs b/components/shared/storage/lib.rs
+index 62a6a1b..f56c0f7 100644
+--- a/components/shared/storage/lib.rs
++++ b/components/shared/storage/lib.rs
+@@ -72,6 +72,24 @@ impl StorageThreads {
+             .send(ClientStorageThreadMessage::Estimate { origin, sender })
+     }
+ 
++    /// The four channels, for the browser to put a guard in front of a site's process.
++    #[allow(clippy::type_complexity)]
++    pub fn senders(
++        &self,
++    ) -> (
++        GenericSender<ClientStorageThreadMessage>,
++        GenericSender<IndexedDBThreadMsg>,
++        GenericSender<WebStorageThreadMsg>,
++        GenericSender<CacheStorageThreadMessage>,
++    ) {
++        (
++            self.client_storage_thread.clone(),
++            self.idb_thread.clone(),
++            self.web_storage_thread.clone(),
++            self.cache_storage_thread.clone(),
++        )
++    }
++
+     pub fn client_storage_handle(&self) -> ClientStorageThreadHandle {
+         self.client_storage_thread.clone().into()
+     }

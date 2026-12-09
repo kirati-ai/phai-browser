@@ -478,8 +478,14 @@ pub fn part(root: &Path, out: &Path, filter: &str, first: usize, step: usize) ->
     // a test that brings Servo down ends this part; the parent goes on with the next one
     crate::page::STOP_ON_CRASH.store(true, std::sync::atomic::Ordering::Relaxed);
     let all = tests_kept(root, filter, &out.with_extension("tests"));
-    let port = serve(root.to_path_buf()).map_err(|e| e.to_string())?;
-    let base = format!("http://127.0.0.1:{port}/");
+    // PHAI_WPT_BASE: the suite's own wptserve (tools/wptserve.py) in place of ours
+    let base = match std::env::var("PHAI_WPT_BASE") {
+        Ok(base) if !base.is_empty() => if base.ends_with('/') { base } else { format!("{base}/") },
+        _ => {
+            let port = serve(root.to_path_buf()).map_err(|e| e.to_string())?;
+            format!("http://127.0.0.1:{port}/")
+        },
+    };
     let blank = url::Url::parse(&format!("{base}resources/blank.html")).map_err(|e| e.to_string())?;
     let blank_url = blank.to_string();
     let mut page = crate::page::Page::open_as(blank, 800, 600, true)?;

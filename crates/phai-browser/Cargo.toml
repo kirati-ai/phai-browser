@@ -45,5 +45,14 @@ stylo_static_prefs = { git = "https://github.com/servo/stylo", rev = "9ff55800b1
 phai-box = { path = "../../../phai-os/crates/phai-box" }
 
 [dev-dependencies]
+# ส5's tests (tests/site_isolation.rs): Servo's own crates, already built with the browser
+servo-constellation = { path = "../../servo/components/constellation" }
+servo-net = { path = "../../servo/components/net" }
+servo-net-traits = { path = "../../servo/components/shared/net" }
+servo-storage-traits = { path = "../../servo/components/shared/storage" }
+servo-base = { path = "../../servo/components/shared/base" }
+servo-url = { path = "../../servo/components/url" }
+http = "1"
+servo-default-resources = { path = "../../servo/components/default-resources" }
 # the icon (examples/make_icon.rs) and the Windows installer (examples/make_installer.rs)
 phai-pack = { path = "../../../phai-studio/crates/phai-pack" }

@@ -198,6 +198,44 @@ and Firefox do it after Spectre), and the sandbox needs the processes first.
   `postMessage` targets only for the site it is locked to.
 - **Done when**: WPT's ORB tests, and a test where a content process asks for another site's
   cookie and is refused.
+- **Where it stands (2026-12-09, patches/servo/0028)**:
+  - Locked processes: each site's process is locked to the site it was made for (its registered
+    domain), a sandboxed or `data:` page's to "opaque"; a page never goes into a process of
+    another lock, sharing beyond the process limit included.
+  - The browser's guards (Servo's `constellation/site_lock.rs`), a thread for each of a site's
+    process's channels:
+    - network: its own site's cookies only, never HttpOnly ones (WebDriver aside); fetches only
+      for its own origins (a navigation from another origin only for a document of its site);
+      its own blobs and history states; nothing only the browser sends (all cookies, the cache,
+      shutting down). A "client" origin, which made net panic, is refused.
+    - storage: Web Storage, IndexedDB and Cache Storage of its origins only, and only bottles
+      it was given. Every bottle gets the storage part's own handle put back in it: before, a
+      process could hand IndexedDB a handle of its own and answer with a database path of its
+      choosing, in the browser.
+    - messages to the browser: only from its own pages; `postMessage`, BroadcastChannel,
+      storage events and service-worker messages only from its origins.
+  - Opaque Response Blocking (Servo's `net/orb.rs`, whatwg/fetch#1442), in main fetch.
+  - Measured: `cargo test --release -p phai-browser --test site_isolation`, 8 passed, among
+    them a process locked to a.test asking for b.test's cookies (refused, answered empty), for
+    its HttpOnly cookies, for b.test's localStorage, and another site's history state. WPT
+    fetch/orb 112/151 subtests, run with WPT's own wptserve (`tools/wptserve.py`: a second
+    host, pipes, Python handlers; no HTTPS). webstorage with the guards 1,261/1,290 and in one
+    process 1,263/1,291 (the one difference flaky: 3 of 3 alone). css-writing-modes guarded
+    963 / one process 964 of 1,258, timeouts 3 each (the one difference the flaky
+    `progress-...-rtl`). html/cross-origin-embedder-policy on wptserve 34/246 either way; no
+    refusal and no panic in any of these runs. A frame building its parent's window proxy asks
+    about the frame tree in its parent's name: such questions (they change nothing) are let
+    through for any page; before, the guard dropped them and the frame's process panicked.
+  - What is missing:
+    - ORB's last step parses the body as JavaScript; net has no JavaScript parser, so plain
+      text that is no JSON, markup or binary ("hello, world!") gets through. And then
+      `<audio>`/`<video>` on it never end in Servo, which stops WPT's known-mime-type test
+      (33 subtests not run).
+    - The fetch's network partition key and the frame tree are not checked against the
+      process (a process could ask for another top-level site's cache partition).
+    - Service and shared workers' own processes have no guard yet (they are not site-locked
+      event loops).
+    - WPT's `window.open` tests do not load in the runner (the same in one process).
 
 ### ส6. What a page may reach outside itself
 - Files only through the browser's own dialogs (uploads, downloads); the clipboard only on a
