@@ -238,7 +238,8 @@ var $262 = {
 /// The host's own `safeBroadcast` (INTERPRETING.md: a host may override the harness's
 /// functions): the harness checks that the array can be waited on with `Atomics.wait` on the
 /// main thread, which a browser's main thread may never do ([[CanBlock]] is false there); the
-/// same check without waiting: an Int32Array or a BigInt64Array on a SharedArrayBuffer.
+/// same check without waiting: an Int32Array or a BigInt64Array on a SharedArrayBuffer. And
+/// `$262.agent.setTimeout` bound to the window.
 const ATOMICS_HELPER_HOST: &str = r#"
 ;$262.agent.safeBroadcast = function (typedArray) {
   var Constructor = Object.getPrototypeOf(typedArray).constructor;
@@ -248,6 +249,9 @@ const ATOMICS_HELPER_HOST: &str = r#"
   }
   $262.agent.broadcast(typedArray.buffer);
 };
+// the harness gives the window's own setTimeout to be called as `$262.agent.setTimeout(...)`,
+// which a browser refuses (a Window operation called on another object: "Illegal invocation")
+$262.agent.setTimeout = function (f, ms) { return setTimeout(f, ms); };
 "#;
 
 fn js_string(s: &str) -> String {
@@ -644,6 +648,93 @@ pub fn test262_part(suite: &Path, out: &Path, filter: &str, start: usize) -> Res
         eprintln!("test262: {}/{} runs, {} passed ({:.1} %), {:.0} s", results.len(), runs.len(), passed, 100.0 * passed as f64 / results.len().max(1) as f64, started.elapsed().as_secs_f64());
     }
     Ok(())
+}
+
+/// The same Test262 runs in the Chrome installed on this machine, to compare (the owner: "วัดสิ
+/// ในเครื่องฉันก็มี chrome อยู่"): the same batches, harness, `$262` and judging as Phai
+/// Browser's, served by the same local server; Chrome headless with a profile of its own beside
+/// OUT (never the owner's). A run stuck past 20 s is written as a timeout and Chrome is started
+/// again for the run after it.
+///
+///   phai-browser --test262-chrome SUITE OUT.jsonl [PATH-FILTER]
+pub fn test262_chrome(suite: &Path, out: &Path, filter: &str) -> Result<(), String> {
+    use crate::wpt::Tab;
+    let runs = all_runs(suite, filter);
+    eprintln!("test262-chrome: {} runs", runs.len());
+    let work = std::env::temp_dir().join("phai-test262-chrome");
+    let _ = std::fs::create_dir_all(&work);
+    let origin = serve(suite.to_path_buf(), work.clone())?;
+    let profile = out.with_extension("chrome-profile");
+    let mut lines = std::fs::File::create(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let mut write = |run: &Run, ok: bool, msg: &str| {
+        let _ = std::io::Write::write_all(&mut lines, format!("{}\n", serde_json::json!({"path": run.path, "strict": run.strict, "pass": ok, "message": msg})).as_bytes());
+    };
+    let started = Instant::now();
+    let (mut passed, mut done_runs) = (0usize, 0usize);
+    let mut chrome: Option<crate::chrome::Chrome> = None;
+    const BATCH: usize = 400;
+    let mut at = 0usize;
+    while at < runs.len() {
+        let end = (at + BATCH).min(runs.len());
+        let name = format!("batch-{at}.html");
+        std::fs::write(work.join(&name), batch_page(suite, &runs[at..end])).map_err(|e| e.to_string())?;
+        let page_url = url::Url::parse(&format!("{origin}/batch/{name}")).map_err(|e| e.to_string())?;
+        if chrome.is_none() {
+            chrome = Some(crate::chrome::Chrome::open(&profile)?);
+        }
+        let c = chrome.as_mut().expect("just opened");
+        c.go(&page_url);
+        let (mut progress, mut moved) = (0usize, Instant::now());
+        let ask = "(window.__done ? '1' : '0') + '|' + (window.AT || 0) + '|' + location.href + '|' + (window.__done ? JSON.stringify(window.RESULTS) : '')";
+        let got = loop {
+            std::thread::sleep(Duration::from_millis(50));
+            if moved.elapsed() > Duration::from_secs(20) {
+                break None;
+            }
+            let Some(s) = c.ask(ask, Duration::from_secs(5)) else { continue };
+            let mut parts = s.splitn(4, '|');
+            let (fin, n, href, json) = (parts.next() == Some("1"), parts.next().and_then(|n| n.parse::<usize>().ok()).unwrap_or(0), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+            if href != page_url.as_str() {
+                continue;
+            }
+            if n != progress {
+                progress = n;
+                moved = Instant::now();
+            }
+            if fin {
+                break Some(json.to_string());
+            }
+        };
+        match got {
+            Some(json) => {
+                let v: Vec<(u8, String)> = serde_json::from_str(&json).unwrap_or_default();
+                for (i, run) in runs[at..end].iter().enumerate() {
+                    let (ok, msg) = v.get(i).map(|(o, m)| (*o == 1, m.clone())).unwrap_or((false, "no result".into()));
+                    passed += ok as usize;
+                    write(run, ok, &msg);
+                }
+                done_runs += end - at;
+                at = end;
+            }
+            None => {
+                // what finished before the stuck run, then the stuck run as a timeout
+                let v: Vec<Option<(u8, String)>> = c.ask("JSON.stringify(window.RESULTS || [])", Duration::from_secs(5)).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
+                for (i, run) in runs[at..at + progress].iter().enumerate() {
+                    let (ok, msg) = v.get(i).cloned().flatten().map(|(o, m)| (o == 1, m)).unwrap_or((false, "no result".into()));
+                    passed += ok as usize;
+                    write(run, ok, &msg);
+                }
+                write(&runs[at + progress], false, "timeout (20 s)");
+                done_runs += progress + 1;
+                at += progress + 1;
+                // a page stuck in a loop: Chrome started again
+                chrome = None;
+            }
+        }
+        eprintln!("test262-chrome: {done_runs}/{} runs, {passed} passed ({:.1} %), {:.0} s", runs.len(), 100.0 * passed as f64 / done_runs.max(1) as f64, started.elapsed().as_secs_f64());
+    }
+    drop(chrome);
+    summary(out)
 }
 
 #[cfg(test)]

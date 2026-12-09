@@ -1,0 +1,398 @@
+diff --git a/components/script/engine/handle.rs b/components/script/engine/handle.rs
+index 81b3584..7e0cc22 100644
+--- a/components/script/engine/handle.rs
++++ b/components/script/engine/handle.rs
+@@ -17,15 +17,8 @@ pub(crate) fn current_js_engine_handle() -> JSEngineHandle {
+ pub struct JSEngineSetup(JSEngine);
+ 
+ impl Default for JSEngineSetup {
+-    #[expect(unsafe_code)]
+     fn default() -> Self {
+-        // `Atomics.waitAsync` with a timeout asks the embedder to dispatch a task later
+-        // (SpiderMonkey's DelayedDispatchToEventLoopCallback), which mozjs's glue does not give
+-        // yet (`SetUpEventLoopDispatch` passes none): it would call a null pointer and end the
+-        // process. Off until it does (pages with shared memory can reach it: cross-origin
+-        // isolated ones).
+-        // SAFETY: a startup pref, set before the engine starts and any thread reads it
+-        unsafe { js::jsapi::JS::Prefs_atomics_wait_async_ = false };
++        // `Atomics.waitAsync` is on: its delayed tasks (a timeout) are runtime::delayed_dispatch's.
+         let engine = JSEngine::init().unwrap();
+         *JS_ENGINE.lock().unwrap() = Some(engine.handle());
+         Self(engine)
+diff --git a/components/script/runtime/delayed_dispatch.rs b/components/script/runtime/delayed_dispatch.rs
+new file mode 100644
+index 0000000..84e7eff
+--- /dev/null
++++ b/components/script/runtime/delayed_dispatch.rs
+@@ -0,0 +1,168 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! SpiderMonkey's DelayedDispatchToEventLoopCallback (js/public/Promise.h): a task to be run on a
++//! script thread after a delay. `Atomics.waitAsync` with a timeout asks for one; without it the
++//! engine called a null pointer, so `waitAsync` had to be off.
++//!
++//! One timer thread for the process holds every delayed task (a heap by deadline, so thousands of
++//! waits cost one thread and `log n` each). When a task is due it goes to the runtime's ordinary
++//! dispatch (`script_runtime::engine_dispatch`), so it runs there like any other dispatched task.
++//!
++//! A runtime that ends takes its tasks back first ([`forget`]), after it has begun refusing every
++//! dispatch: each is run then and there as "shutting down", and what a timeout would dispatch in
++//! turn (its promise's result) is refused, so the engine frees it on shutdown. None fires into a
++//! runtime that is gone, none is leaked, and the engine's shutdown never waits for a task no loop
++//! will run. A delayed dispatch asked for after that is refused, as the callback's contract says.
++
++#![allow(unsafe_code)]
++
++use std::collections::{BinaryHeap, HashSet};
++use std::ffi::c_void;
++use std::sync::{Condvar, LazyLock, Mutex};
++use std::time::{Duration, Instant};
++
++use js::glue::{DispatchToEventLoop, DispatchablePointer, DispatchableRun, EventLoopCallbackData};
++
++use super::script_runtime::engine_dispatch;
++use js::jsapi::{Dispatchable_MaybeShuttingDown, JSContext as RawJSContext};
++
++/// A task waiting for its time. The pointers are an engine's `JS::Dispatchable` (owned here until
++/// it is handed on) and the closure the runtime gave the engine.
++struct Waiting {
++    at: Instant,
++    order: u64,
++    dispatchable: usize,
++    closure: usize,
++}
++
++impl PartialEq for Waiting {
++    fn eq(&self, other: &Self) -> bool {
++        (self.at, self.order) == (other.at, other.order)
++    }
++}
++impl Eq for Waiting {}
++impl PartialOrd for Waiting {
++    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
++        Some(self.cmp(other))
++    }
++}
++impl Ord for Waiting {
++    // the earliest first (BinaryHeap gives the greatest)
++    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
++        (other.at, other.order).cmp(&(self.at, self.order))
++    }
++}
++
++#[derive(Default)]
++struct Timers {
++    heap: BinaryHeap<Waiting>,
++    live: HashSet<usize>,
++    order: u64,
++    started: bool,
++}
++
++static TIMERS: LazyLock<(Mutex<Timers>, Condvar)> = LazyLock::new(Default::default);
++
++/// The runtime's closure for the engine: the glue's own `EventLoopCallbackData` (its
++/// `DispatchToEventLoop` reads it), made live here until [`forget`].
++pub(crate) fn register(data: *mut EventLoopCallbackData) {
++    let (lock, _) = &*TIMERS;
++    lock.lock().unwrap().live.insert(data as usize);
++}
++
++/// The engine's DelayedDispatchToEventLoopCallback. Any thread may call it; it takes the
++/// dispatchable out of the engine's `UniquePtr` (leaving it empty) and keeps it until its time.
++pub(crate) unsafe extern "C" fn delayed_dispatch(closure: *mut c_void, dispatchable: *mut u8, delay: u32) -> bool {
++    let (lock, wake) = &*TIMERS;
++    let mut timers = lock.lock().unwrap();
++    if !timers.live.contains(&(closure as usize)) {
++        // the runtime is ending: refused, and the engine keeps its task
++        return false;
++    }
++    // `UniquePtr<Dispatchable>&&`: the address of the pointer it owns, moved out here
++    let slot = dispatchable as *mut *mut c_void;
++    let task = unsafe { std::mem::replace(&mut *slot, std::ptr::null_mut()) };
++    if task.is_null() {
++        return true;
++    }
++    timers.order += 1;
++    let order = timers.order;
++    timers.heap.push(Waiting {
++        at: Instant::now() + Duration::from_millis(delay as u64),
++        order,
++        dispatchable: task as usize,
++        closure: closure as usize,
++    });
++    if !timers.started {
++        timers.started = true;
++        std::thread::Builder::new()
++            .name("JS delayed dispatch".into())
++            .spawn(run_timers)
++            .expect("the delayed dispatch thread");
++    }
++    wake.notify_one();
++    true
++}
++
++fn run_timers() {
++    let (lock, wake) = &*TIMERS;
++    let mut timers = lock.lock().unwrap();
++    loop {
++        let now = Instant::now();
++        let next = timers.heap.peek().map(|w| w.at);
++        match next {
++            Some(at) if at <= now => {
++                let w = timers.heap.pop().expect("peeked");
++                // handed on while the lock is held, so `forget` cannot take the runtime's tasks
++                // meanwhile; the runtime refuses dispatches only after `forget`, so this is
++                // accepted
++                let mut task = w.dispatchable as *mut c_void;
++                unsafe {
++                    engine_dispatch(w.closure as *mut c_void, &mut task as *mut *mut c_void as *mut u8);
++                }
++            },
++            Some(at) => timers = wake.wait_timeout(timers, at - now).unwrap().0,
++            None => timers = wake.wait(timers).unwrap(),
++        }
++    }
++}
++
++thread_local! {
++    static WRAPPED: std::cell::Cell<*mut DispatchablePointer> = const { std::cell::Cell::new(std::ptr::null_mut()) };
++}
++
++unsafe extern "C" fn keep(_: *mut c_void, ptr: *mut DispatchablePointer) -> bool {
++    WRAPPED.with(|w| w.set(ptr));
++    true
++}
++
++/// The engine's task (`UniquePtr<JS::Dispatchable>&&`, moved out) wrapped as mozjs's glue wraps
++/// it, so `DispatchableRun` runs and frees it: the glue's own `DispatchToEventLoop`, given a
++/// callback that only keeps the wrapper.
++pub(crate) fn wrap(dispatchable: *mut u8) -> *mut DispatchablePointer {
++    let mut data = EventLoopCallbackData { dispatchCallback: Some(keep), closure: std::ptr::null_mut() };
++    unsafe {
++        DispatchToEventLoop(&mut data as *mut EventLoopCallbackData as *mut c_void, dispatchable as *mut u64);
++    }
++    WRAPPED.with(|w| w.replace(std::ptr::null_mut()))
++}
++
++/// The runtime of `cx` is ending: no more delayed tasks for `data`, and those still waiting are
++/// run now as "shutting down" (wrapped by the glue as usual, then freed by the engine).
++pub(crate) fn forget(cx: *mut RawJSContext, data: *mut EventLoopCallbackData) {
++    let (lock, _) = &*TIMERS;
++    let mut timers = lock.lock().unwrap();
++    if !timers.live.remove(&(data as usize)) {
++        return;
++    }
++    let (mine, others): (Vec<Waiting>, Vec<Waiting>) = std::mem::take(&mut timers.heap).into_iter().partition(|w| w.closure == data as usize);
++    timers.heap = others.into_iter().collect();
++    drop(timers);
++    for w in mine {
++        let mut task = w.dispatchable as *mut c_void;
++        let wrapped = wrap(&mut task as *mut *mut c_void as *mut u8);
++        unsafe { DispatchableRun(cx, wrapped, Dispatchable_MaybeShuttingDown::ShuttingDown) };
++    }
++}
+diff --git a/components/script/runtime/mod.rs b/components/script/runtime/mod.rs
+index 4957fd3..0130bf5 100644
+--- a/components/script/runtime/mod.rs
++++ b/components/script/runtime/mod.rs
+@@ -2,5 +2,6 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
++pub(crate) mod delayed_dispatch;
+ pub(crate) mod job_queue;
+ pub(crate) mod script_runtime;
+diff --git a/components/script/runtime/script_runtime.rs b/components/script/runtime/script_runtime.rs
+index df0f992..e2eadcf 100644
+--- a/components/script/runtime/script_runtime.rs
++++ b/components/script/runtime/script_runtime.rs
+@@ -45,7 +45,7 @@ use js::rust::wrappers2::{
+     JS_InitReadPrincipalsCallback, JS_NewStringCopyUTF8N, JS_SetGCCallback, JS_SetGCParameter,
+     JS_SetGlobalJitCompilerOption, JS_SetOffthreadIonCompilationEnabled, JS_SetSecurityCallbacks,
+     SetDOMCallbacks, SetGCSliceCallback, SetPreserveWrapperCallbacks,
+-    SetPromiseRejectionTrackerCallback, SetUpEventLoopDispatch,
++    SetPromiseRejectionTrackerCallback,
+ };
+ use js::rust::{
+     Handle, HandleObject as RustHandleObject, HandleValue, IntoHandle, ParentRuntime,
+@@ -543,6 +543,60 @@ struct RuntimeCallbackData {
+     #[no_trace]
+     #[ignore_malloc_size_of = "ScriptThread measures its own memory itself."]
+     script_thread: Option<Weak<ScriptThread>>,
++    /// The engine's dispatches this runtime accepted and has not run yet, and whether it has
++    /// begun to end ([`engine_dispatch`]).
++    #[no_trace]
++    #[ignore_malloc_size_of = "a few addresses"]
++    dispatches: std::sync::Mutex<Dispatches>,
++}
++
++/// The engine waits, when a runtime ends, for every task it handed over to be run (or refused):
++/// one accepted and left in a queue that is never read again (a worker closed with its page)
++/// would make it wait forever, and the thread that joins the worker with it.
++#[derive(Default)]
++struct Dispatches {
++    /// From now on every dispatch is refused, before the engine lets go of the task, so it counts
++    /// it as failed and frees it itself ("shutting down is a one-way transition").
++    shutting_down: bool,
++    /// Accepted and not yet run: run as "shutting down" when the runtime ends.
++    pending: std::collections::HashSet<usize>,
++}
++
++/// The engine's DispatchToEventLoopCallback (`closure` is the runtime's `EventLoopCallbackData`,
++/// `dispatchable` the engine's `UniquePtr<JS::Dispatchable>&&`). Any thread may call it.
++#[expect(unsafe_code)]
++pub(crate) unsafe extern "C" fn engine_dispatch(closure: *mut c_void, dispatchable: *mut u8) -> bool {
++    let data = unsafe { &*(closure as *const js::glue::EventLoopCallbackData) };
++    let runtime_callback_data = unsafe { &*(data.closure as *const RuntimeCallbackData) };
++    let mut dispatches = runtime_callback_data.dispatches.lock().unwrap();
++    let Some(script_event_loop_sender) = runtime_callback_data.script_event_loop_sender.as_ref() else {
++        return false;
++    };
++    if dispatches.shutting_down {
++        // refused with the task still the engine's
++        return false;
++    }
++    // the task wrapped as the glue wraps it (the script thread's `DispatchableRun` frees that)
++    let wrapped = super::delayed_dispatch::wrap(dispatchable);
++    dispatches.pending.insert(wrapped as usize);
++    let runnable = Runnable(wrapped);
++    let callback_data = data.closure as usize;
++    let task = task!(dispatch_to_event_loop_message: move |cx| {
++        // run here unless the runtime's end took it first
++        let runtime_callback_data = unsafe { &*(callback_data as *const RuntimeCallbackData) };
++        let mine = runtime_callback_data.dispatches.lock().unwrap().pending.remove(&(runnable.0 as usize));
++        if mine {
++            runnable.run(cx, Dispatchable_MaybeShuttingDown::NotShuttingDown);
++        }
++    });
++    // if the loop is gone already the task stays pending, and the runtime's end runs it
++    let _ = script_event_loop_sender.send(CommonScriptMsg::Task(
++        ScriptThreadEventCategory::NetworkEvent,
++        Box::new(task),
++        None, /* pipeline_id */
++        TaskSourceName::Networking,
++    ));
++    true
+ }
+ 
+ #[derive(JSTraceable, MallocSizeOf)]
+@@ -552,6 +606,9 @@ pub(crate) struct Runtime {
+     job_queue: JobQueue,
+     /// The data that is set on the SpiderMonkey runtime callbacks as a pointer.
+     runtime_callback_data: Box<RuntimeCallbackData>,
++    /// The closure given to the engine for its dispatches (the glue's `EventLoopCallbackData`,
++    /// as an address), whose delayed tasks are taken back when this runtime ends.
++    event_loop_data: usize,
+ }
+ 
+ impl Runtime {
+@@ -605,6 +662,7 @@ impl Runtime {
+         let runtime_callback_data = Box::new(RuntimeCallbackData {
+             script_event_loop_sender,
+             script_thread: None,
++            dispatches: Default::default(),
+         });
+         let runtime_callback_data = Box::into_raw(runtime_callback_data);
+ 
+@@ -650,41 +708,27 @@ impl Runtime {
+             );
+         }
+ 
+-        unsafe extern "C" fn dispatch_to_event_loop(
+-            data: *mut c_void,
+-            dispatchable: *mut DispatchablePointer,
+-        ) -> bool {
+-            let runtime_callback_data: &RuntimeCallbackData =
+-                unsafe { &*(data as *mut RuntimeCallbackData) };
+-            let Some(script_event_loop_sender) =
+-                runtime_callback_data.script_event_loop_sender.as_ref()
+-            else {
+-                return false;
+-            };
+-
+-            let runnable = Runnable(dispatchable);
+-            let task = task!(dispatch_to_event_loop_message: move |cx| {
+-                runnable.run(cx, Dispatchable_MaybeShuttingDown::NotShuttingDown);
+-            });
+-
+-            script_event_loop_sender
+-                .send(CommonScriptMsg::Task(
+-                    ScriptThreadEventCategory::NetworkEvent,
+-                    Box::new(task),
+-                    None, /* pipeline_id */
+-                    TaskSourceName::Networking,
+-                ))
+-                .is_ok()
+-        }
+-
++        // the engine's dispatches ([`engine_dispatch`]: as the glue's `SetUpEventLoopDispatch`
++        // does, and taken back when the runtime ends), and the delayed one the glue does not give
++        // (`Atomics.waitAsync` with a timeout: super::delayed_dispatch)
++        let mut event_loop_data = 0usize;
+         if have_event_loop_sender {
++            // lives until the runtime ends (then its delayed tasks are taken back; it is kept, as
++            // the glue keeps its own, since the engine may still hold the address)
++            let data = Box::into_raw(Box::new(js::glue::EventLoopCallbackData {
++                dispatchCallback: None,
++                closure: runtime_callback_data as *mut c_void,
++            }));
++            super::delayed_dispatch::register(data);
++            event_loop_data = data as usize;
+             unsafe {
+-                SetUpEventLoopDispatch(
+-                    cx,
+-                    Some(dispatch_to_event_loop),
++                js::jsapi::JS::InitAsyncTaskCallbacks(
++                    cx.raw_cx(),
++                    Some(engine_dispatch),
++                    Some(super::delayed_dispatch::delayed_dispatch),
+                     None,
+                     None,
+-                    runtime_callback_data as *mut c_void,
++                    data as *mut c_void,
+                 );
+             }
+         }
+@@ -858,6 +902,7 @@ impl Runtime {
+             rt: runtime,
+             job_queue,
+             runtime_callback_data: unsafe { Box::from_raw(runtime_callback_data) },
++            event_loop_data,
+         }
+     }
+ 
+@@ -873,7 +918,32 @@ impl Runtime {
+ }
+ 
+ impl Drop for Runtime {
++    #[expect(unsafe_code)]
+     fn drop(&mut self) {
++        // the delayed tasks still waiting run now as "shutting down" (what they dispatch in turn
++        // is accepted and pending), then no more dispatches, and every one accepted and not yet
++        // run is run as "shutting down": the engine frees them, and waits for nothing
++        let raw_cx = unsafe { self.rt.cx_no_gc().raw_cx_no_gc() };
++        if self.event_loop_data != 0 {
++            super::delayed_dispatch::forget(
++                raw_cx,
++                self.event_loop_data as *mut js::glue::EventLoopCallbackData,
++            );
++        }
++        let pending = {
++            let mut dispatches = self.runtime_callback_data.dispatches.lock().unwrap();
++            dispatches.shutting_down = true;
++            std::mem::take(&mut dispatches.pending)
++        };
++        for wrapped in pending {
++            unsafe {
++                js::glue::DispatchableRun(
++                    raw_cx,
++                    wrapped as *mut DispatchablePointer,
++                    Dispatchable_MaybeShuttingDown::ShuttingDown,
++                )
++            };
++        }
+         // Clear our main microtask_queue.
+         job_queue_clear(self.rt.cx_no_gc());
+ 

@@ -154,6 +154,14 @@ fn main() {
                 fail(&e);
             }
         }
+        // `--test262-chrome SUITE OUT.jsonl [FILTER]`: the same runs in this machine's Chrome
+        Some("--test262-chrome") if args.len() >= 3 => {
+            if let Err(e) = conformance::test262_chrome(std::path::Path::new(&args[1]), std::path::Path::new(&args[2]), args.get(3).map(String::as_str).unwrap_or("")) {
+                eprintln!("test262-chrome: {e}");
+                std::process::exit(1);
+            }
+            return;
+        }
         // `--test262 SUITE OUT.jsonl [FILTER]`: ECMAScript's test suite run in the browser
         Some("--test262") if args.len() >= 3 => {
             if let Err(e) = conformance::test262(std::path::Path::new(&args[1]), std::path::Path::new(&args[2]), args.get(3).map(String::as_str).unwrap_or("")) {

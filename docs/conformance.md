@@ -115,7 +115,7 @@ above), `language/module-code` (35.8 %, the runner), `built-ins/Iterator` (82.1 
 | cause | runs | whose | the way |
 |---|---:|---|---|
 | proposals SpiderMonkey 153 does not have: `import defer` 211, `Promise.allKeyed` 174, Iterator chunking 146, immutable ArrayBuffer 131, ShadowRealm 124, `Iterator.prototype.includes` 80, decorators 42, `Error.prototype.stack` accessor 34, `Iterator.prototype.join` 32, source phase imports 13 | 987 | SpiderMonkey (not yet in Firefox 153) | a newer mozjs, when the owner says to download it |
-| `Atomics.waitAsync` | 202 | Phai's choice (ส4) | off: with a timeout it needs a delayed dispatch mozjs's glue does not give, and it ended the process; on with that glue |
+| `Atomics.waitAsync` | ~~202~~ 0 | Phai's choice (ส4) | **on since 2026-12-10** (below): Servo gives the delayed dispatch itself, `patches/servo/0032` |
 | completion values (what `eval` gives back after `switch`, `if`, loops, `try`, ...: `cptn-*`) | 94 | SpiderMonkey | its own long-standing difference; offered upstream if fixed here |
 | order of evaluation in assignments (`x op= y` and `x++` read the reference before the value; PutValue on a binding deleted meanwhile) | 76 | SpiderMonkey | as above |
 | legacy RegExp statics (`RegExp.$1`... as the annexB proposal describes them) | 52 | SpiderMonkey (it keeps its own older form) | a newer mozjs |
@@ -131,6 +131,48 @@ So, of 1,605 runs: **1,189 are features or choices** (proposals not in this Spid
 features it has**, about 30 the runner's (`$262.gc`, the checkout), and none Servo's or Phai's
 code left that is known. Without the proposals and `waitAsync`, the rest of the suite passes
 **99.6 %** (101,795 of 102,211).
+
+### 2026-12-10: against Chrome, and `Atomics.waitAsync` on
+
+The same suite run in **Chrome 158** on this machine (headless, through DevTools: `phai-browser
+--test262-chrome SUITE OUT`; the same batches, harness, prelude and judging as ours;
+`2026-12-09-chrome.jsonl`, 82 minutes): **Chrome 101,694 / 103,400 (98.35 %)**.
+
+- **Phai Browser now: 101,997 / 103,400 (98.64 %)** (`2026-12-10-waitasync.jsonl`, the whole
+  suite): **202 better, none worse** than 2026-12-09, all of them `Atomics.waitAsync`.
+- Test by test: **645 runs pass in Phai and fail in Chrome** (expressions 276, Atomics, Error
+  36, intl402...), **342 pass in Chrome and fail in Phai**.
+- **What was fixed:**
+  - `Atomics.waitAsync` was off (ส4): with a timeout, SpiderMonkey asks the embedder to run a
+    task later, mozjs's glue had no such callback, and it ended the process. Servo now gives it
+    (`patches/servo/0032`, `script/runtime/delayed_dispatch.rs`): one thread holds the waiting
+    tasks by time and hands each to the page's event loop when due; a runtime that ends first
+    runs its waiting tasks as "shutting down", so SpiderMonkey frees them. **waitAsync 202/202,
+    Atomics 740/764; Chrome waitAsync 102/202.**
+  - The same work found a hang in Servo that was there already: a task SpiderMonkey hands over
+    while a worker ends was refused after the glue had taken it, so SpiderMonkey's shutdown
+    waited for it forever and the page's thread with it (Servo joins the worker). Now refused
+    before it is taken, and the ones accepted but not yet run are run as "shutting down".
+  - Edge tests of our own in `tests/test262-host/` (Test262's format): 1,000 waits on a worker
+    that is terminated, 5,000 timed waits in order, notify before the timeout, a worker closed
+    with its page, a timeout that fires in a worker: **8/8**.
+  - The runner: Test262's `atomicsHelper.js` does `$262.agent.setTimeout = setTimeout`, which a
+    browser refuses ("Illegal invocation") when called unbound; the host now binds it, as
+    INTERPRETING.md allows (Chrome's count above is with this fix).
+- **What Chrome passes and we do not (342), every one inside SpiderMonkey:**
+
+| cause | runs | the way |
+|---|---:|---|
+| `Iterator.prototype.includes` 80, `.join` 32, Iterator helpers' order 12 | 124 | features SpiderMonkey 153 lacks: a newer mozjs |
+| completion values (`switch`, `for-in`, `if`, `for`, `for-of`, `try`, `while`, `do-while`) | 92 | SpiderMonkey's long-standing difference: fix in its source and offer back |
+| order in assignments (`op=`, `++`/`--`, logical assignment) | 81 | as above |
+| Temporal (ZonedDateTime, Duration) | 16 | SpiderMonkey's Temporal and its ICU data: a newer mozjs |
+| computed names and static order in classes | 10 | as completion values |
+| `Promise.try`, `Symbol.asyncDispose`, legacy RegExp, the rest | 19 | a newer mozjs, or one by one |
+
+So nothing Servo's or Phai's is left against Chrome. To go further needs SpiderMonkey itself:
+built from source (`MOZJS_FROM_SOURCE`, which downloads its toolchain) or a newer mozjs, on the
+owner's word.
 
 ## CSS: Web Platform Tests
 

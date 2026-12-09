@@ -40,7 +40,7 @@ index 83965fd..199eb33 100644
      /// <https://html.spec.whatwg.org/multipage/#dom-document-applets>
      fn Applets(&self, cx: &mut JSContext) -> DomRoot<HTMLCollection> {
          self.applets
-diff --git a/new31/components/script/dom/html/htmlallcollection.rs b/components/script/dom/html/htmlallcollection.rs
+diff --git a/components/script/dom/html/htmlallcollection.rs b/components/script/dom/html/htmlallcollection.rs
 new file mode 100644
 index 0000000..7626429
 --- /dev/null
@@ -472,7 +472,7 @@ index f7543e8..4e464bc 100644
  };
  
  // https://fullscreen.spec.whatwg.org/#api
-diff --git a/new31/components/script_bindings/webidls/HTMLAllCollection.webidl b/components/script_bindings/webidls/HTMLAllCollection.webidl
+diff --git a/components/script_bindings/webidls/HTMLAllCollection.webidl b/components/script_bindings/webidls/HTMLAllCollection.webidl
 new file mode 100644
 index 0000000..72709c6
 --- /dev/null

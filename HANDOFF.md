@@ -1520,3 +1520,17 @@ browser's own tests were not run. `phai-studio --words en crates/phai-browser/sr
   `Tabs` never break the build here again. Nothing else changed: the browser's tabs have no colour.
 - Checked: `cargo test --release --offline -p phai-browser --bins`: 32 pass, 2 ignored. The release exe was
   not rebuilt, because phai-browser.exe was running (two processes, left alone); the crate compiled.
+
+## 2026-12-10: against Chrome; Atomics.waitAsync on
+
+- The owner: "วัดกับ chrome", then "หาความต่างและก็แก้ไข". Test262 in Chrome 158 on this machine
+  (`phai-browser --test262-chrome SUITE OUT`, conformance.rs `test262_chrome`, the same batches and
+  judging): **Chrome 101,694; Phai 101,997 / 103,400 (98.64 %)**, 202 better than 2026-12-09,
+  none worse (`servo-deps/test262-results/2026-12-10-waitasync.jsonl`).
+- `Atomics.waitAsync` on: `patches/servo/0032` (Servo's `script/runtime/delayed_dispatch.rs` gives
+  SpiderMonkey its delayed dispatch; no change to mozjs). waitAsync 202/202 (Chrome 102). It also
+  fixes a hang already in Servo: a task handed over while a worker ended hung the page's thread.
+- Edge tests in `tests/test262-host/` (README there): 8/8. The runner binds `$262.agent.setTimeout`.
+- `patches/servo/0031`'s header fixed (`a/new31/` was left in a path).
+- Left against Chrome: 342 runs, all inside SpiderMonkey (docs/conformance.md "2026-12-10").
+  Next, on the owner's word to download: SpiderMonkey from source or a newer mozjs.

@@ -178,14 +178,17 @@ and Firefox do it after Spectre), and the sandbox needs the processes first.
   - Test262 (runner's `$262.agent` on workers): `SharedArrayBuffer` 208/208, `Atomics`
     544/764. The whole Test262 101,701/103,400 (was 100,715 on 2026-12-07): none worse,
     986 better.
-  - What is missing there: `Atomics.waitAsync` (204 runs) is off, because with a timeout it
-    needs a delayed dispatch from mozjs's glue (`SetUpEventLoopDispatch` gives none) and it
-    ended the process. Immutable ArrayBuffers (16 runs) are not in this SpiderMonkey.
+  - What is missing there: immutable ArrayBuffers (16 runs) are not in this SpiderMonkey.
+    `Atomics.waitAsync` is on since 2026-12-10 (patches/servo/0032, below): `Atomics` 740/764,
+    `waitAsync` 202/202.
   - WPT here: html/cross-origin-embedder-policy 48/344 subtests, cross-origin-opener-policy
     1/174, fetch/cross-origin-resource-policy 12/48. Low because the WPT server here has no
     second host, no HTTPS and no Python handlers, which most of them need (`did not load`).
   - **Next for ส4**:
-    - The glue's delayed dispatch, then `waitAsync` back on. This means rebuilding mozjs_sys.
+    - ~~The glue's delayed dispatch, then `waitAsync` back on.~~ Done 2026-12-10 without
+      rebuilding mozjs_sys: the delayed dispatch is Servo's (`runtime/delayed_dispatch.rs`, one
+      timer thread), and a runtime that ends runs every task it accepted as "shutting down", so
+      a worker closed while its waits are pending no longer hangs the page that joins it.
     - A `SharedArrayBuffer` through `MessagePort` and to same-origin frames in this process
       (refused today with a DataCloneError).
     - wptserve's hosts and HTTPS in the WPT runner, so COOP, COEP and CORP can be measured.
