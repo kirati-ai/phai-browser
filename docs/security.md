@@ -242,6 +242,59 @@ and Firefox do it after Spectre), and the sandbox needs the processes first.
   person's gesture; camera, microphone, location and notifications asked in Thai, remembered per
   site, shown in the address box, and taken back in settings (Chrome's site settings).
 - A separate GPU process when Phai Desktop's display allows it.
+- **Written (2026-12-09, patches/servo/0029; phai-browser `permissions.rs`)**:
+  - **Files of this machine only for `file:` pages.** Servo let any web page load a local file
+    (`<img src=file:...>`, `<script>`, `fetch()`, a frame, a link). Now: net refuses a `file:`
+    URL to a request whose origin is not a file page's (`main_fetch`; "Not allowed to load local
+    resource", as Chrome); the constellation refuses a navigation to one from a page whose process
+    is not of `file:` pages (a link does nothing, a frame or `window.open` gets about:blank);
+    `file:` pages get a lock of their own (`SiteLock::Files`), the only processes whose fetches
+    of files the guard lets through, whatever origin a message claims. Uploads stay as they were:
+    files the person chose in the browser's own picker, read by the browser.
+  - **The channel to the window guarded.** A site's process spoke to the browser's window
+    (titles, the clipboard, permission questions, dialogs, file pickers) naming any tab. Now each
+    message must name a tab where the process has a page (`check_embedder_message`, the pages
+    kept with their tab), a picker or a location watch one of its own pages, a permission an
+    origin of its site; what only the browser sends (the devtools server's) is refused;
+    questions refused are answered no.
+  - **The clipboard only on a person's act.** The browser keeps when the person last pressed a
+    key, clicked or touched in each tab, and asked it to paste (Ctrl+V, Shift+Insert, a paste
+    chosen): a page reads the clipboard once for each paste, within 5 s, and writes it only
+    within 5 s of an act in its tab (HTML's transient activation as Chrome times it). In one
+    process and in many (it is checked in the browser's handling, `servo.rs`).
+  - **Permissions asked in Thai, kept per site.** A request carries the asking page's origin
+    (Servo sent none); the window asks one question at a time for the tab shown ("127.0.0.1:8765
+    ต้องการ / แสดงการแจ้งเตือน", ไม่อนุญาต / อนุญาตครั้งนี้ / อนุญาตทุกครั้ง; a frame of another
+    site is named with the page it is on), keeps the decision in the profile's
+    `permissions.txt` (a private window in memory), and answers `permissions.query()` from it
+    (a new `QueryPermission` message, so a page knows before asking). The site holding a
+    decision shows a key in the address box in the globe's place; a click lists them, each to
+    take back; the settings page has "การอนุญาตของเว็บไซต์" with every site's. A game controller
+    and keeping the screen on are given unasked, as Chrome gives them; an opaque origin is
+    refused, never kept. `navigator.permissions` and `Notification` are on; a page's
+    notification shows in the window for 8 s, only for a site allowed.
+  - **What if**: a page asks again and again (at most 32 waiting a tab, the rest refused; one
+    decided meanwhile answered unasked); the tab goes elsewhere or another is shown (the
+    question goes, refused, not kept); the file is broken or huge (bad lines skipped, at most
+    10,000 read); the decision is taken back while the page is open (it takes effect at its
+    next question, or reload).
+  - **Measured**: tests/site_isolation.rs 11 passed (3 new: a web page's process may not read a
+    file, the window hears a process only of its own tabs, the clipboard only after Ctrl+V or a
+    paste chosen, once); permissions.rs 4 passed. In the window: a page on 127.0.0.1 asking for
+    notifications was asked in Thai, "อนุญาตทุกครั้ง" kept it, the next load's `query()` said
+    granted with no question, the key showed and took it back. A web page's `<img>`, `fetch()`
+    and frame of a `file:` URL: refused in one process and in many (the image's error event
+    fires in both); the browser's own pages load their pictures. css-writing-modes on the same
+    build: one process 963, a process per site 962 of 1,258, 3 timeouts each, no refusal (the one
+    difference, svg-aliasing-002, passes 3 of 3 alone).
+  - **Found on the way (ส1)**: a site whose process cannot start (past the process limit) ran in
+    the browser's process, whose script thread panicked: the browser's own hang monitor was
+    started only in one-process mode. It is started always now; with `PHAI_PROCESS_LIMIT=1` a
+    page and a frame of a second site both show.
+  - **Not yet**: location (Servo asks the embedder for positions; Windows' location service is
+    to be read), camera and microphone (Servo's WebRTC is off), notifications outside the
+    window (Windows' toasts; on Phai Desktop phai-display's), `navigator.clipboard` (off, as
+    reading it needs its own question).
 
 ### ส7. Updates and the rest
 - Updates signed and checked before running (phai-update); HTTPS first (a warning before an

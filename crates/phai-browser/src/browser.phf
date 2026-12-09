@@ -76,6 +76,17 @@ image = "web-16"
 bounds = [132, 49, 16, 16]
 anchor = "left top"
 
+# the site has permissions kept (camera, location...): a key over "site", shown by the program
+# (Chrome's site settings button); a click lists them, to take back (docs/security.md ส6)
+[[control]]
+kind = "button"
+id = "site_kept"
+class = "flat"
+image = "key"
+bounds = [128, 45, 24, 24]
+anchor = "left top"
+on_click = "site_info"
+
 [[control]]
 kind = "edit"
 id = "address"

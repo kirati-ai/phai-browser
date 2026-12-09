@@ -1,0 +1,746 @@
+diff --git a/components/constellation/constellation.rs b/components/constellation/constellation.rs
+index b03a547..89b40e6 100644
+--- a/components/constellation/constellation.rs
++++ b/components/constellation/constellation.rs
+@@ -680,9 +680,9 @@ where
+                     background_monitor_register,
+                     background_monitor_register_join_handle,
+                     background_monitor_control_sender
+-                ) = if opts::get().multiprocess {
+-                    (None, None, None)
+-                } else {
++                    // also with a process per site: a site whose process cannot start runs here
++                    // instead (Phai Browser's ส1), and its script thread needs the monitor
++                ) = {
+                     let (
+                         background_hang_monitor_control_ipc_sender,
+                         background_hang_monitor_control_ipc_receiver,
+@@ -1795,9 +1795,36 @@ where
+         &mut self,
+         message: (WebViewId, PipelineId, ScriptToConstellationMessage),
+     ) {
+-        let (webview_id, source_pipeline_id, content) = message;
++        let (webview_id, source_pipeline_id, mut content) = message;
+         trace_script_msg!(content, "{source_pipeline_id}: {content:?}");
+ 
++        // a web page may not go to a file of this machine (Chrome: "Not allowed to load local
++        // resource"): only a `file:` page, the browser and WebDriver send one there (ส6). A link
++        // or a location change does nothing; a frame or a new window gets about:blank.
++        let is_link = matches!(content, ScriptToConstellationMessage::LoadUrl(..));
++        let load_data = match &mut content {
++            ScriptToConstellationMessage::LoadUrl(load_data, ..) => Some(load_data),
++            ScriptToConstellationMessage::ScriptLoadedURLInIFrame(info) |
++            ScriptToConstellationMessage::ScriptNewIFrame(info) => Some(&mut info.load_data),
++            ScriptToConstellationMessage::CreateAuxiliaryWebView(request) => {
++                Some(&mut request.load_data)
++            },
++            _ => None,
++        };
++        if let Some(load_data) = load_data {
++            let lock = self
++                .pipelines
++                .get(&source_pipeline_id)
++                .map(|pipeline| pipeline.event_loop.lock().clone());
++            if crate::site_lock::refuses_file_load(lock.as_ref(), &load_data.url) {
++                warn!("Not allowed to load local resource: {}", load_data.url);
++                if is_link {
++                    return;
++                }
++                load_data.url = ServoUrl::parse("about:blank").expect("about:blank parses");
++            }
++        }
++
+         match content {
+             ScriptToConstellationMessage::ConnectSharedWorker(request) => {
+                 self.connect_shared_worker(webview_id, source_pipeline_id, request);
+@@ -3793,6 +3820,8 @@ where
+         if let InputEvent::MouseButton(event) = &event.event {
+             self.update_pressed_mouse_buttons(event);
+         }
++        // what the person did, which lets a page of this tab use the clipboard for a moment (ส6)
++        crate::site_lock::person_input(webview_id, &event.event);
+ 
+         if let InputEvent::Keyboard(event) = &event.event {
+             self.update_active_keybord_modifiers(event);
+diff --git a/components/constellation/event_loop.rs b/components/constellation/event_loop.rs
+index 6a7e64f..84eaba9 100644
+--- a/components/constellation/event_loop.rs
++++ b/components/constellation/event_loop.rs
+@@ -187,6 +187,12 @@ impl EventLoop {
+             initial_script_state.id,
+             &initial_script_state.script_to_constellation_sender,
+         );
++        // and to the browser's window only of its own tabs and origins (ส6)
++        initial_script_state.script_to_embedder_sender = crate::site_lock::guard_embedder_chan(
++            lock.clone(),
++            initial_script_state.id,
++            &initial_script_state.script_to_embedder_sender,
++        );
+         let script_chan = initial_script_state.constellation_to_script_sender.clone();
+         let id = initial_script_state.id;
+ 
+diff --git a/components/constellation/pipeline.rs b/components/constellation/pipeline.rs
+index a29d532..58ef70a 100644
+--- a/components/constellation/pipeline.rs
++++ b/components/constellation/pipeline.rs
+@@ -94,7 +94,11 @@ impl Pipeline {
+         webview_hidden: bool,
+     ) -> Result<Self, SendError> {
+         // known as this process's before the page can speak
+-        crate::site_lock::pipeline_added(new_pipeline_info.new_pipeline_id, event_loop.id());
++        crate::site_lock::pipeline_added(
++            new_pipeline_info.new_pipeline_id,
++            event_loop.id(),
++            new_pipeline_info.webview_state.id,
++        );
+         if let Err(error) = event_loop.send(ScriptThreadMessage::SpawnPipeline(
+             new_pipeline_info.clone(),
+         )) {
+@@ -127,7 +131,7 @@ impl Pipeline {
+         webview_hidden: bool,
+         load_data: LoadData,
+     ) -> Self {
+-        crate::site_lock::pipeline_added(id, event_loop.id());
++        crate::site_lock::pipeline_added(id, event_loop.id(), webview_id);
+         let pipeline = Self {
+             id,
+             browsing_context_id,
+diff --git a/components/constellation/site_lock.rs b/components/constellation/site_lock.rs
+index 29439e2..f22bdf3 100644
+--- a/components/constellation/site_lock.rs
++++ b/components/constellation/site_lock.rs
+@@ -25,7 +25,7 @@ use net_traits::pub_domains::{registered_domain_name, registered_domain_name_of_
+ use net_traits::request::{Origin, RequestMode};
+ use net_traits::{CookieSource, CoreResourceMsg, CoreResourceThread, FetchChannels, FetchResponseMsg, NetworkError, ResourceThreads};
+ use servo_base::generic_channel::{self, GenericSender};
+-use servo_base::id::{HistoryStateId, PipelineId, ScriptEventLoopId};
++use servo_base::id::{HistoryStateId, PipelineId, ScriptEventLoopId, WebViewId};
+ use servo_constellation_traits::{ScriptToConstellationMessage, ScriptToConstellationSender};
+ use servo_url::{Host, ImmutableOrigin, ServoUrl};
+ use storage_traits::StorageThreads;
+@@ -43,12 +43,18 @@ pub enum SiteLock {
+     /// no cookies and no storage of any site; it may load a document of the site given (the
+     /// site of the URL it was created for), as a sandboxed frame of that site does.
+     Opaque(Option<Host>),
++    /// Pages of `file:` addresses (the browser's own pages, files the person opened): the only
++    /// processes that may read files of this machine (Phai Browser's ส6).
++    Files,
+ }
+ 
+ impl SiteLock {
+     /// The lock of a process made for a page at `url`, `sandboxed` when the page is created with
+     /// an opaque origin.
+     pub fn for_page(url: &ServoUrl, sandboxed: bool) -> SiteLock {
++        if url.scheme() == "file" && !sandboxed {
++            return SiteLock::Files;
++        }
+         match registered_domain_name(url) {
+             Some(site) if !sandboxed => SiteLock::Site(site),
+             site => SiteLock::Opaque(site),
+@@ -62,7 +68,7 @@ impl SiteLock {
+             ImmutableOrigin::Opaque(_) => true,
+             ImmutableOrigin::Tuple(..) => match self {
+                 SiteLock::Site(site) => registered_domain_name_of_origin(origin).as_ref() == Some(site),
+-                SiteLock::Opaque(_) => false,
++                SiteLock::Opaque(_) | SiteLock::Files => false,
+             },
+         }
+     }
+@@ -75,13 +81,20 @@ impl SiteLock {
+     /// May this process load a document at `url`?
+     fn allows_document(&self, url: &ServoUrl) -> bool {
+         match self {
+-            SiteLock::Site(_) => self.allows_url(url),
++            SiteLock::Site(_) => url.scheme() != "file" && self.allows_url(url),
+             SiteLock::Opaque(site) => {
+-                matches!(url.origin(), ImmutableOrigin::Opaque(_)) ||
+-                    registered_domain_name(url).as_ref() == site.as_ref()
++                url.scheme() != "file" &&
++                    (matches!(url.origin(), ImmutableOrigin::Opaque(_)) ||
++                        registered_domain_name(url).as_ref() == site.as_ref())
+             },
++            SiteLock::Files => matches!(url.origin(), ImmutableOrigin::Opaque(_)),
+         }
+     }
++
++    /// May this process read `url`? A file of this machine only for a process of `file:` pages.
++    fn allows_reading(&self, url: &ServoUrl) -> bool {
++        url.scheme() != "file" || *self == SiteLock::Files
++    }
+ }
+ 
+ /// Set once the browser takes a WebDriver command: WebDriver sets HttpOnly cookies through the
+@@ -132,6 +145,9 @@ pub fn check_resource_message(lock: &SiteLock, message: CoreResourceMsg) -> Verd
+             let allowed = match origin {
+                 // net cannot work out a "client" origin (it panicked on one)
+                 None => false,
++                // files of this machine only for `file:` pages (ส6), and only they speak as one
++                Some(_) if !lock.allows_reading(&request.url) => false,
++                Some(origin) if origin.is_file() && *lock != SiteLock::Files => false,
+                 Some(origin) if lock.allows_origin(&origin) => match &request.mode {
+                     RequestMode::Navigate => lock.allows_document(&request.url),
+                     _ => true,
+@@ -143,9 +159,14 @@ pub fn check_resource_message(lock: &SiteLock, message: CoreResourceMsg) -> Verd
+             };
+             if !allowed {
+                 if let FetchChannels::ResponseMsg(callback) = channels {
+-                    let _ = callback.send(FetchResponseMsg::ProcessResponse(
++                    // as net answers a network error: the response, then its end (an image
++                    // waits for the end to fire its error event)
++                    let error = NetworkError::ResourceLoadError("refused by the site lock".into());
++                    let _ = callback.send(FetchResponseMsg::ProcessResponse(request.id, Err(error.clone())));
++                    let _ = callback.send(FetchResponseMsg::ProcessResponseEOF(
+                         request.id,
+-                        Err(NetworkError::ResourceLoadError("refused by the site lock".into())),
++                        Err(error),
++                        net_traits::ResourceFetchTiming::new(net_traits::ResourceTimingType::Resource),
+                     ));
+                 }
+             }
+@@ -536,19 +557,53 @@ pub fn guard_storage_threads(lock: SiteLock, real: &StorageThreads) -> StorageTh
+     StorageThreads::new(client.0, idb.0, web.0, cache.0)
+ }
+ 
+-/// Which event loop each page lives in, as the browser made them: a process may speak only for
+-/// its own pages.
+-static PIPELINES: LazyLock<Mutex<HashMap<PipelineId, ScriptEventLoopId>>> =
+-    LazyLock::new(Default::default);
++/// The pages as the browser made them: which event loop and which webview (tab) each lives in,
++/// and how many pages each event loop has in each webview.
++#[derive(Default)]
++struct Pages {
++    of: HashMap<PipelineId, (ScriptEventLoopId, WebViewId)>,
++    in_webview: HashMap<(ScriptEventLoopId, WebViewId), usize>,
++}
++
++impl Pages {
++    fn remove(&mut self, pipeline: PipelineId) {
++        if let Some(was) = self.of.remove(&pipeline) {
++            if let Some(count) = self.in_webview.get_mut(&was) {
++                *count -= 1;
++                if *count == 0 {
++                    self.in_webview.remove(&was);
++                }
++            }
++        }
++    }
++}
+ 
+-/// A page made in (or for) `event_loop`.
+-pub(crate) fn pipeline_added(pipeline: PipelineId, event_loop: ScriptEventLoopId) {
+-    PIPELINES.lock().unwrap().insert(pipeline, event_loop);
++/// A process may speak only for its own pages, and to the browser only of its own webviews.
++static PIPELINES: LazyLock<Mutex<Pages>> = LazyLock::new(Default::default);
++
++/// A page made in (or for) `event_loop`, in `webview`.
++#[doc(hidden)]
++pub fn pipeline_added(pipeline: PipelineId, event_loop: ScriptEventLoopId, webview: WebViewId) {
++    let mut pages = PIPELINES.lock().unwrap();
++    pages.remove(pipeline);
++    pages.of.insert(pipeline, (event_loop, webview));
++    *pages.in_webview.entry((event_loop, webview)).or_default() += 1;
+ }
+ 
+ /// A page gone.
+-pub(crate) fn pipeline_removed(pipeline: PipelineId) {
+-    PIPELINES.lock().unwrap().remove(&pipeline);
++#[doc(hidden)]
++pub fn pipeline_removed(pipeline: PipelineId) {
++    PIPELINES.lock().unwrap().remove(pipeline);
++}
++
++/// Does `event_loop` show a page in `webview`?
++fn has_webview(event_loop: ScriptEventLoopId, webview: WebViewId) -> bool {
++    PIPELINES.lock().unwrap().in_webview.contains_key(&(event_loop, webview))
++}
++
++/// Is `pipeline` a page of `event_loop`?
++fn has_pipeline(event_loop: ScriptEventLoopId, pipeline: PipelineId) -> bool {
++    PIPELINES.lock().unwrap().of.get(&pipeline).map(|page| page.0) == Some(event_loop)
+ }
+ 
+ /// Most pages a process may announce (a new frame's first page, made in the process itself)
+@@ -567,7 +622,7 @@ pub(crate) fn check_script_message(
+ ) -> bool {
+     use ScriptToConstellationMessage::*;
+     let own = |pipeline: PipelineId, announced: &mut std::collections::VecDeque<PipelineId>| {
+-        if PIPELINES.lock().unwrap().get(&pipeline) == Some(&event_loop) {
++        if has_pipeline(event_loop, pipeline) {
+             announced.retain(|id| *id != pipeline);
+             return true;
+         }
+@@ -643,3 +698,169 @@ pub fn guard_script_sender(
+     }
+     sender
+ }
++
++/// How long a person's press or click lets a page use what needs one (the clipboard), as
++/// HTML's transient activation lasts in Chrome.
++const ACTIVATION: std::time::Duration = std::time::Duration::from_secs(5);
++
++/// When a person last pressed a key or clicked in each webview, and asked it to paste.
++#[derive(Default)]
++struct Acts {
++    acted: HashMap<WebViewId, std::time::Instant>,
++    paste: HashMap<WebViewId, std::time::Instant>,
++}
++
++static ACTS: LazyLock<Mutex<Acts>> = LazyLock::new(Default::default);
++
++/// Most webviews remembered in [`ACTS`] before those past [`ACTIVATION`] are forgotten.
++const MOST_ACTS: usize = 64;
++
++/// An input event the browser itself (the person, through the window) gave `webview`: a key
++/// pressed, a button pressed, a touch ended, or a copy, cut or paste chosen, count as the
++/// person's act; Ctrl+V, Shift+Insert and a paste chosen as a request to paste.
++pub fn person_input(webview: WebViewId, event: &embedder_traits::InputEvent) {
++    use embedder_traits::{ClipboardAction, InputEvent, MouseButtonAction, TouchEventType};
++    use keyboard_types::{Key, KeyState, Modifiers, NamedKey};
++    let (acted, paste) = match event {
++        InputEvent::Keyboard(key) => {
++            let key = &key.event;
++            let down = key.state == KeyState::Down && key.key != Key::Named(NamedKey::Escape);
++            let ctrl = key.modifiers.intersects(Modifiers::CONTROL | Modifiers::META);
++            let paste = down &&
++                ((ctrl && matches!(&key.key, Key::Character(c) if c.eq_ignore_ascii_case("v"))) ||
++                    (key.modifiers.contains(Modifiers::SHIFT) &&
++                        key.key == Key::Named(NamedKey::Insert)));
++            (down, paste)
++        },
++        InputEvent::MouseButton(button) => (button.action == MouseButtonAction::Down, false),
++        InputEvent::Touch(touch) => (matches!(touch.event_type, TouchEventType::Up), false),
++        InputEvent::EditingAction(action) => (true, *action == ClipboardAction::Paste),
++        _ => (false, false),
++    };
++    if !acted {
++        return;
++    }
++    let now = std::time::Instant::now();
++    let mut guard = ACTS.lock().unwrap();
++    let acts = &mut *guard;
++    for map in [&mut acts.acted, &mut acts.paste] {
++        if map.len() >= MOST_ACTS {
++            map.retain(|_, when| now.duration_since(*when) < ACTIVATION);
++        }
++    }
++    acts.acted.insert(webview, now);
++    if paste {
++        acts.paste.insert(webview, now);
++    }
++}
++
++/// May a page of `webview` write the clipboard now? Only shortly after the person acted there.
++pub fn may_write_clipboard(webview: WebViewId) -> bool {
++    ACTS.lock()
++        .unwrap()
++        .acted
++        .get(&webview)
++        .is_some_and(|when| when.elapsed() < ACTIVATION)
++}
++
++/// May a page of `webview` read the clipboard now? Once for each paste the person asked there.
++pub fn may_read_clipboard(webview: WebViewId) -> bool {
++    ACTS.lock()
++        .unwrap()
++        .paste
++        .remove(&webview)
++        .is_some_and(|when| when.elapsed() < ACTIVATION)
++}
++
++/// The verdict on one message from a process to the browser's window (the embedder): it may
++/// speak only of its own webviews and pages, ask permission only for its own origins, and never
++/// send what only the browser sends (the devtools server's). A refused message that waits for
++/// an answer gets a "no" (or an empty one).
++pub fn check_embedder_message(
++    lock: &SiteLock,
++    event_loop: ScriptEventLoopId,
++    message: embedder_traits::EmbedderMsg,
++) -> Option<embedder_traits::EmbedderMsg> {
++    use embedder_traits::{AllowOrDeny, EmbedderMsg::*};
++    let own = |webview: &WebViewId| has_webview(event_loop, *webview);
++    let allowed = match &message {
++        Status(w, _) |
++        ChangePageTitle(w, _) |
++        MoveTo(w, _) |
++        ResizeTo(w, _) |
++        ShowSimpleDialog(w, _) |
++        AllowProtocolHandlerRequest(w, ..) |
++        AllowUnload(w, _) |
++        ClearClipboard(w) |
++        GetClipboardText(w, _) |
++        SetClipboardText(w, _) |
++        SetCursor(w, _) |
++        SetFavicon(w, _) |
++        GetWindowRect(w, _) |
++        GetScreenMetrics(w, _) |
++        NotifyFullscreenStateChanged(w, _) |
++        NotifyLoadStatusChanged(w, _) |
++        GetSelectedBluetoothDevice(w, ..) |
++        RequestGeolocationPosition(w, ..) |
++        InputEventsHandled(w, _) |
++        AccessibilityTreeUpdate(w, ..) => own(w),
++        #[cfg(feature = "gamepad")]
++        PlayGamepadHapticEffect(w, ..) | StopGamepadHapticEffect(w, ..) => own(w),
++        PromptPermission(w, _, origin, _) |
++        RequestPermission(w, _, origin, _) |
++        QueryPermission(w, _, origin, _) => own(w) && lock.allows_origin(origin) &&
++            (!origin.is_file() || *lock == SiteLock::Files),
++        ShowNotification(w, _) | ShowConsoleApiMessage(w, ..) => w.as_ref().is_none_or(own),
++        ShowEmbedderControl(id, ..) | HideEmbedderControl(id) => {
++            own(&id.webview_id) && has_pipeline(event_loop, id.pipeline_id)
++        },
++        StartGeolocationWatch(id, ..) | StopGeolocationWatch(id) => {
++            own(&id.webview_id) && has_pipeline(event_loop, id.pipeline_id)
++        },
++        OnDevtoolsStarted(..) | RequestDevtoolsConnection(_) => false,
++    };
++    if allowed {
++        return Some(message);
++    }
++    refuse(lock, &format!("{message:?} to the browser's window"));
++    match message {
++        GetClipboardText(_, callback) => {
++            let _ = callback.send(Err("refused".into()));
++        },
++        PromptPermission(_, _, _, sender) | RequestDevtoolsConnection(sender) => {
++            let _ = sender.send(AllowOrDeny::Deny);
++        },
++        RequestPermission(_, _, _, callback) => {
++            let _ = callback.send(AllowOrDeny::Deny);
++        },
++        QueryPermission(_, _, _, sender) => {
++            let _ = sender.send(None);
++        },
++        AllowUnload(_, sender) => {
++            let _ = sender.send(AllowOrDeny::Allow);
++        },
++        _ => {},
++    }
++    None
++}
++
++/// The channel to the browser's window for a process locked to `lock`, running `event_loop`:
++/// checked by [`check_embedder_message`] as each message arrives in the browser.
++pub fn guard_embedder_chan(
++    lock: SiteLock,
++    event_loop: ScriptEventLoopId,
++    real: &embedder_traits::ScriptToEmbedderChan,
++) -> embedder_traits::ScriptToEmbedderChan {
++    real.guarded(move |message| check_embedder_message(&lock, event_loop, message))
++        .unwrap_or_else(|| {
++            warn!("No channel for the window guard: the process speaks to the window unchecked");
++            real.clone()
++        })
++}
++
++/// Does a page of a process locked to `lock` ask to go to a file of this machine? Only pages of
++/// `file:` addresses may (the browser and WebDriver load them through the constellation itself),
++/// whatever origin the message claims.
++pub fn refuses_file_load(lock: Option<&SiteLock>, url: &ServoUrl) -> bool {
++    url.scheme() == "file" && lock != Some(&SiteLock::Files)
++}
+diff --git a/components/net/fetch/methods.rs b/components/net/fetch/methods.rs
+index f15bdf9..a8eb1b4 100644
+--- a/components/net/fetch/methods.rs
++++ b/components/net/fetch/methods.rs
+@@ -433,6 +433,20 @@ pub async fn main_fetch(
+         response = Some(Response::network_error(NetworkError::UnsupportedScheme));
+     }
+ 
++    // Phai Browser (ส6): a file of this machine is read only for a page of a `file:` address,
++    // or as a document the browser chose to load (the constellation refuses a web page's
++    // navigation to one): a web page may not load one (Chrome: "Not allowed to load local
++    // resource").
++    if response.is_none() &&
++        request.current_url().scheme() == "file" &&
++        request.mode != RequestMode::Navigate &&
++        !request_from_file_page(request)
++    {
++        response = Some(Response::network_error(NetworkError::ResourceLoadError(
++            "Not allowed to load local resource".into(),
++        )));
++    }
++
+     // The request should have a valid policy_container associated with it.
+     // Step 4. Run report Content Security Policy violations for request.
+     let csp_request = convert_request_to_csp_request(request);
+@@ -1625,3 +1639,12 @@ fn should_upgrade_mixed_content_request(
+ 
+     true
+ }
++
++/// Is `request` made for a page of a `file:` address (its origin, or its client's, a file's)?
++fn request_from_file_page(request: &Request) -> bool {
++    let is_file = |origin: &Origin| matches!(origin, Origin::Origin(origin) if origin.is_file());
++    match &request.origin {
++        Origin::Origin(_) => is_file(&request.origin),
++        Origin::Client => request.client.as_ref().is_some_and(|client| is_file(&client.origin)),
++    }
++}
+diff --git a/components/script/dom/permission/permissions.rs b/components/script/dom/permission/permissions.rs
+index 09dc99e..2d65d80 100644
+--- a/components/script/dom/permission/permissions.rs
++++ b/components/script/dom/permission/permissions.rs
+@@ -322,6 +322,11 @@ pub(crate) fn descriptor_permission_state(
+     //
+     // TODO: We aren't making a key based on the descriptor, but on the descriptor's name. This really
+     // only matters for WebBluetooth, which adds more fields to the descriptor beyond the name.
++    // Phai Browser (ส6): what the person decided for this origin and kept, in the browser
++    // (taken back there in its settings), before what this document was told.
++    if let Some(state) = remembered_permission_state(feature, &global_scope) {
++        return state;
++    }
+     if let Some(entry) = global_scope
+         .permission_state_invocation_results()
+         .borrow()
+@@ -336,6 +341,26 @@ pub(crate) fn descriptor_permission_state(
+     PermissionState::Prompt
+ }
+ 
++/// What the browser keeps for `feature` and this global's origin, if anything (it asks no one).
++fn remembered_permission_state(
++    feature: PermissionName,
++    global_scope: &GlobalScope,
++) -> Option<PermissionState> {
++    let webview_id = global_scope.webview_id()?;
++    let (sender, receiver) = generic_channel::channel()?;
++    global_scope.send_to_embedder(EmbedderMsg::QueryPermission(
++        webview_id,
++        feature.convert(),
++        global_scope.origin().immutable().clone(),
++        sender,
++    ));
++    match receiver.recv().ok()? {
++        Some(AllowOrDeny::Allow) => Some(PermissionState::Granted),
++        Some(AllowOrDeny::Deny) => Some(PermissionState::Denied),
++        None => None,
++    }
++}
++
+ /// <https://w3c.github.io/permissions/#request-permission-to-use>
+ pub(crate) fn request_permission_to_use(
+     name: PermissionName,
+@@ -363,6 +388,7 @@ fn prompt_user_from_embedder(name: PermissionName, global_scope: &GlobalScope) -
+     global_scope.send_to_embedder(EmbedderMsg::PromptPermission(
+         webview_id,
+         name.convert(),
++        global_scope.origin().immutable().clone(),
+         sender,
+     ));
+ 
+@@ -410,6 +436,7 @@ pub(crate) fn request_permission_to_use_async(
+     global_scope.send_to_embedder(EmbedderMsg::RequestPermission(
+         webview_id,
+         name.convert(),
++        global_scope.origin().immutable().clone(),
+         callback,
+     ));
+     AsyncPermissionRequest::Prompting
+diff --git a/components/script/dom/wakelock/wakelock.rs b/components/script/dom/wakelock/wakelock.rs
+index 7c70725..dfb8ccb 100644
+--- a/components/script/dom/wakelock/wakelock.rs
++++ b/components/script/dom/wakelock/wakelock.rs
+@@ -88,6 +88,7 @@ impl WakeLockMethods<crate::DomTypeHolder> for WakeLock {
+         global.send_to_embedder(EmbedderMsg::RequestPermission(
+             webview_id,
+             embedder_traits::PermissionFeature::ScreenWakeLock(self.type_.get().convert()),
++            global.origin().immutable().clone(),
+             callback,
+         ));
+ 
+diff --git a/components/servo/servo.rs b/components/servo/servo.rs
+index 35ac578..d809ec7 100644
+--- a/components/servo/servo.rs
++++ b/components/servo/servo.rs
+@@ -623,6 +623,18 @@ impl ServoInner {
+                     }
+                 }
+             },
++            // the clipboard only on a person's act (Phai Browser's ส6): read once for each paste
++            // the person asked of this tab, written shortly after a press or click in it
++            EmbedderMsg::GetClipboardText(webview_id, result_sender)
++                if !servo_constellation::site_lock::may_read_clipboard(webview_id) =>
++            {
++                let _ = result_sender.send(Err("the clipboard is read only on a paste".into()));
++            },
++            EmbedderMsg::SetClipboardText(webview_id, _) | EmbedderMsg::ClearClipboard(webview_id)
++                if !servo_constellation::site_lock::may_write_clipboard(webview_id) =>
++            {
++                log::warn!("The clipboard is written only after a person's act in the tab");
++            },
+             EmbedderMsg::ClearClipboard(webview_id) => {
+                 if let Some(webview) = self.get_webview_handle(webview_id) {
+                     webview.clipboard_delegate().clear(webview);
+@@ -670,10 +682,16 @@ impl ServoInner {
+                     );
+                 }
+             },
+-            EmbedderMsg::PromptPermission(webview_id, requested_feature, response_sender) => {
++            EmbedderMsg::PromptPermission(
++                webview_id,
++                requested_feature,
++                origin,
++                response_sender,
++            ) => {
+                 if let Some(webview) = self.get_webview_handle(webview_id) {
+                     let permission_request = PermissionRequest {
+                         requested_feature,
++                        origin: origin.ascii_serialization().into_owned(),
+                         allow_deny_request: AllowOrDenyRequest::new(
+                             response_sender,
+                             AllowOrDeny::Deny,
+@@ -685,10 +703,27 @@ impl ServoInner {
+                         .request_permission(webview, permission_request);
+                 }
+             },
+-            EmbedderMsg::RequestPermission(webview_id, requested_feature, callback) => {
++            EmbedderMsg::QueryPermission(webview_id, feature, origin, sender) => {
++                let kept = self.get_webview_handle(webview_id).and_then(|webview| {
++                    webview.delegate().remembered_permission(
++                        webview.clone(),
++                        feature,
++                        &origin.ascii_serialization(),
++                    )
++                });
++                let _ = sender.send(kept.map(|allowed| {
++                    if allowed {
++                        AllowOrDeny::Allow
++                    } else {
++                        AllowOrDeny::Deny
++                    }
++                }));
++            },
++            EmbedderMsg::RequestPermission(webview_id, requested_feature, origin, callback) => {
+                 if let Some(webview) = self.get_webview_handle(webview_id) {
+                     let permission_request = PermissionRequest {
+                         requested_feature,
++                        origin: origin.ascii_serialization().into_owned(),
+                         allow_deny_request: AllowOrDenyRequest::new_from_callback(
+                             callback,
+                             AllowOrDeny::Deny,
+diff --git a/components/servo/webview_delegate.rs b/components/servo/webview_delegate.rs
+index cda5ab9..c358b5d 100644
+--- a/components/servo/webview_delegate.rs
++++ b/components/servo/webview_delegate.rs
+@@ -75,10 +75,17 @@ impl Drop for NavigationRequest {
+ /// interface.
+ pub struct PermissionRequest {
+     pub(crate) requested_feature: PermissionFeature,
++    pub(crate) origin: String,
+     pub(crate) allow_deny_request: AllowOrDenyRequest,
+ }
+ 
+ impl PermissionRequest {
++    /// The origin of the page that asks (`https://example.com`; `null` for an opaque one), which
++    /// may be a frame's, not the tab's.
++    pub fn origin(&self) -> &str {
++        &self.origin
++    }
++
+     /// Get the [`PermissionFeature`] for which permission is being requested by page content.
+     pub fn feature(&self) -> PermissionFeature {
+         self.requested_feature
+@@ -1044,6 +1051,18 @@ pub trait WebViewDelegate {
+     /// reading a cached value or querying the user for permission via the user interface.
+     fn request_permission(&self, _webview: WebView, _request: PermissionRequest) {}
+ 
++    /// What the person decided before for `feature` and the page origin `origin` (as
++    /// [`PermissionRequest::origin`] gives it), if they did and it was kept: `Some(true)` allowed,
++    /// `Some(false)` denied. Asks no one; a page's `permissions.query()` comes here.
++    fn remembered_permission(
++        &self,
++        _webview: WebView,
++        _feature: PermissionFeature,
++        _origin: &str,
++    ) -> Option<bool> {
++        None
++    }
++
+     /// Request that the embedder supply credentials to use for HTTP authentication.
+     fn request_authentication(
+         &self,
+diff --git a/components/shared/embedder/lib.rs b/components/shared/embedder/lib.rs
+index 1cd9317..4ef9621 100644
+--- a/components/shared/embedder/lib.rs
++++ b/components/shared/embedder/lib.rs
+@@ -38,7 +38,7 @@ use servo_base::generic_channel::{
+ };
+ use servo_base::id::{PipelineId, WebViewId};
+ use servo_geometry::{DeviceIndependentIntRect, DeviceIndependentIntSize};
+-use servo_url::ServoUrl;
++use servo_url::{ImmutableOrigin, ServoUrl};
+ use strum::{EnumMessage, IntoStaticStr};
+ use style::queries::values::PrefersColorScheme;
+ use style_traits::CSSPixel;
+@@ -534,11 +534,28 @@ pub enum EmbedderMsg {
+         Vec<BluetoothDeviceDescription>,
+         GenericSender<Option<String>>,
+     ),
+-    /// Open interface to request permission specified by prompt.
+-    PromptPermission(WebViewId, PermissionFeature, GenericSender<AllowOrDeny>),
++    /// Open interface to request permission specified by prompt, for a page of the origin given.
++    PromptPermission(
++        WebViewId,
++        PermissionFeature,
++        ImmutableOrigin,
++        GenericSender<AllowOrDeny>,
++    ),
+     /// Request permission without blocking the script thread. The callback is invoked with the user's
+     /// decision once it is known.
+-    RequestPermission(WebViewId, PermissionFeature, GenericCallback<AllowOrDeny>),
++    RequestPermission(
++        WebViewId,
++        PermissionFeature,
++        ImmutableOrigin,
++        GenericCallback<AllowOrDeny>,
++    ),
++    /// What the person decided before for this feature and origin, if they did (asks nothing).
++    QueryPermission(
++        WebViewId,
++        PermissionFeature,
++        ImmutableOrigin,
++        GenericSender<Option<AllowOrDeny>>,
++    ),
+     /// Request a single geographic position fix. The callback is invoked exactly once.
+     RequestGeolocationPosition(
+         WebViewId,
+@@ -1177,6 +1194,23 @@ impl ScriptToEmbedderChan {
+         ScriptToEmbedderChan(embedder_callback)
+     }
+ 
++    /// A channel whose messages pass `check` before they go on through this one (the browser's
++    /// guard for a site's process: Phai Browser's ส6). `check` gives back what may go on.
++    pub fn guarded(
++        &self,
++        mut check: impl FnMut(EmbedderMsg) -> Option<EmbedderMsg> + Send + 'static,
++    ) -> Option<ScriptToEmbedderChan> {
++        let real = self.clone();
++        let callback = GenericCallback::new(move |embedder_msg| {
++            let Ok(msg) = embedder_msg else { return };
++            if let Some(msg) = check(msg) {
++                let _ = real.send(msg);
++            }
++        })
++        .ok()?;
++        Some(ScriptToEmbedderChan(callback))
++    }
++
+     /// Send a message to and wake the Embedder
+     pub fn send(&self, msg: EmbedderMsg) -> SendResult {
+         self.0.send(msg)
+diff --git a/components/url/origin.rs b/components/url/origin.rs
+index 64a7214..7e8a98a 100644
+--- a/components/url/origin.rs
++++ b/components/url/origin.rs
+@@ -75,6 +75,11 @@ impl ImmutableOrigin {
+         !other.has_domain() && self == other.immutable()
+     }
+ 
++    /// Is this the origin of a `file:` page?
++    pub fn is_file(&self) -> bool {
++        matches!(self, ImmutableOrigin::Opaque(origin) if origin.is_file_origin)
++    }
++
+     /// Creates a new opaque origin that is only equal to itself.
+     pub fn new_opaque() -> ImmutableOrigin {
+         ImmutableOrigin::Opaque(OpaqueOrigin {

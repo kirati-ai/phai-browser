@@ -119,6 +119,12 @@ pub struct Browser {
     printing: Option<Printing>,
     /// A sign-in the page sent, waiting for "keep it?" to be answered.
     login: Option<crate::passwords::Login>,
+    /// A page's question being asked (may it use the camera...): the request, the tab and the
+    /// tab's origin then; dropped (refused, not kept) when the tab is no longer there.
+    asking: Option<(servo::PermissionRequest, usize, String)>,
+    /// The origin and the generation of kept decisions the key in the address box was shown
+    /// for (permissions.rs), to look again only when one changes.
+    kept_for: (String, u64),
     /// Groups of tabs (as Chrome's), and each tab's group, in the tabs' order.
     groups: Vec<TabGroup>,
     group_of: Vec<Option<usize>>,
@@ -158,8 +164,11 @@ impl Browser {
 
     /// The window, opening `url`; `private`: a private window (no history kept).
     pub fn open_as(url: &str, private: bool) -> Browser {
-        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), start: None, later: Vec::new(), glide: Glide::default(), markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default(), scroll_lit: None, scroll_drag: None, scroll_hold: None };
+        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), start: None, later: Vec::new(), glide: Glide::default(), markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, asking: None, kept_for: (String::new(), u64::MAX), groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default(), scroll_lit: None, scroll_drag: None, scroll_hold: None };
         b.bar_refresh();
+        // decisions on what sites may use: a private window keeps them in memory only
+        crate::permissions::set_private(private);
+        b.live.hidden.insert("site_kept".into());
         // the find bar hidden until Ctrl+F
         for id in FIND_BAR {
             b.live.hidden.insert(id.into());
@@ -591,6 +600,79 @@ impl Browser {
         }
     }
 
+    /// A page's question on what it may use (docs/security.md ส6): one at a time, for the tab
+    /// shown, in Thai; gone, unanswered, when its tab is no longer shown or went elsewhere. Also
+    /// shows the key in the address box while the shown site has decisions kept. True when
+    /// something changed on screen.
+    fn ask_permission(&mut self) -> bool {
+        let mut news = false;
+        let Some(p) = &self.page else { return false };
+        let (tab, origin) = (p.shown(), p.origin());
+        // the key: looked at again only when the site or the decisions change
+        let now = (origin.clone(), crate::permissions::generation());
+        if self.kept_for != now {
+            let has = !crate::permissions::of(&origin).is_empty();
+            let shown = !self.live.hidden.contains("site_kept");
+            if has != shown {
+                // the key in the globe's place
+                if has {
+                    self.live.hidden.remove("site_kept");
+                    self.live.hidden.insert("site".into());
+                } else {
+                    self.live.hidden.insert("site_kept".into());
+                    self.live.hidden.remove("site");
+                }
+                news = true;
+            }
+            self.kept_for = now;
+        }
+        if let Some((_, t, o)) = &self.asking {
+            let ours = self.live.dialog.as_ref().is_some_and(|d| d.buttons.iter().any(|b| b.0 == "perm_allow"));
+            if *t != tab || *o != origin || !ours {
+                // its tab went elsewhere: the question goes (refused, not kept)
+                self.asking = None;
+                if ours {
+                    self.live.dialog = None;
+                }
+                news = true;
+            }
+        }
+        if self.asking.is_some() || self.live.dialog.is_some() {
+            return news;
+        }
+        let Some(p) = &self.page else { return news };
+        while let Some(r) = p.take_permission() {
+            // decided meanwhile (the same question twice): answered without asking
+            match crate::permissions::decided(r.origin(), r.feature()) {
+                Some(true) => r.allow(),
+                Some(false) => r.deny(),
+                None => {
+                    let en = self.live.english();
+                    let key = crate::permissions::key(r.feature());
+                    let who = crate::permissions::host(r.origin());
+                    let mut msg = crate::permissions::wants(key, en).to_string();
+                    // a frame of another site: both named, as Chrome does
+                    if r.origin() != origin {
+                        msg = format!("{msg}\n({} {})", self.w("ในหน้า", "on"), crate::permissions::host(&origin));
+                    }
+                    let mut d = Dialog::confirm(&format!("{who} {}", self.w("ต้องการ", "wants to")), &msg, self.w("ไม่อนุญาต", "Block"), self.w("อนุญาตทุกครั้ง", "Allow always"));
+                    d.buttons = vec![
+                        ("perm_block".into(), self.w("ไม่อนุญาต", "Block").into()),
+                        ("perm_once".into(), self.w("อนุญาตครั้งนี้", "Allow this time").into()),
+                        ("perm_allow".into(), self.w("อนุญาตทุกครั้ง", "Allow always").into()),
+                    ];
+                    // Escape closes it unanswered (refused this time, not kept)
+                    d.cancel = None;
+                    d.top = self.page_rect().y + 6;
+                    self.live.dialog = Some(d);
+                    self.asking = Some((r, tab, origin));
+                    return true;
+                }
+            }
+        }
+        news
+    }
+
     /// The settings page (Chrome's chrome://settings), in the tab shown.
     fn settings_page(&mut self) {
         let get = |k: &str| match k {
@@ -684,6 +766,19 @@ impl Browser {
             "bookmarks_bar" => {
                 let _ = places::set_setting("bookmarks_bar", if v == "0" { "0" } else { "1" });
                 self.bar_refresh();
+            }
+            // a site's decision turned or taken back on the settings page ("origin feature act";
+            // origin empty and feature "*": all of them)
+            "perm" => {
+                let mut parts = v.split(' ');
+                if let (Some(origin), Some(feature), Some(act)) = (parts.next(), parts.next(), parts.next()) {
+                    match act {
+                        "allow" | "block" => crate::permissions::decide_key(origin, feature, act == "allow"),
+                        "forget" => crate::permissions::forget(origin, (feature != "*").then_some(feature)),
+                        _ => {}
+                    }
+                }
+                self.settings_page();
             }
             "start" | "search" | "home" | "download_dir" => {
                 let _ = places::set_setting(key, v);
@@ -1066,6 +1161,21 @@ input{{flex:1;font:12px Consolas,monospace;border:1px solid #cfd8d3;border-radiu
                 }
             }
             t if t.starts_with("tab_") => self.tab_menu_choice(t),
+            "perm_block" | "perm_once" | "perm_allow" => {
+                if let Some((r, _, _)) = self.asking.take() {
+                    let allow = id != "perm_block";
+                    if id != "perm_once" {
+                        crate::permissions::decide(r.origin(), r.feature(), allow);
+                    }
+                    if allow { r.allow() } else { r.deny() }
+                }
+            }
+            t if t.starts_with("perm_forget:") => {
+                let origin = self.page.as_ref().map(Page::origin).unwrap_or_default();
+                let feature = &t["perm_forget:".len()..];
+                crate::permissions::forget(&origin, (!feature.is_empty()).then_some(feature));
+                self.say(self.w("ลบสิทธิ์ที่ให้ไว้แล้ว มีผลเมื่อโหลดหน้าใหม่", "Permission removed; it takes effect when the page reloads"));
+            }
             "pw_save" => {
                 if let Some(l) = self.login.take() {
                     let dir = places::folder();
@@ -1215,6 +1325,26 @@ impl BrowserEvents for Browser {
 
     fn find_close(&mut self, _sender: &Control) {
         Browser::find_close(self);
+    }
+
+    fn site_info(&mut self, _sender: &Control) {
+        // what this site may use, as kept: each row takes one back (Chrome's site settings)
+        let Some(r) = FORM.rect(self.area, "site_kept") else { return };
+        let en = self.live.english();
+        let origin = self.page.as_ref().map(Page::origin).unwrap_or_default();
+        let kept = crate::permissions::of(&origin);
+        let mut items = vec![MenuItem::new("", &format!("{}: {}", self.w("สิทธิ์ของ", "Permissions of"), crate::permissions::host(&origin)))];
+        items.push(MenuItem::line());
+        for k in &kept {
+            let state = if k.allow { self.w("อนุญาต", "Allowed") } else { self.w("ไม่อนุญาต", "Blocked") };
+            let words = format!("{} · {state} · {}", crate::permissions::name(&k.feature, en), self.w("กดเพื่อลบ", "click to remove"));
+            items.push(MenuItem::new(&format!("perm_forget:{}", k.feature), &words));
+        }
+        items.push(MenuItem::line());
+        items.push(MenuItem::new("perm_forget:", self.w("ลบสิทธิ์ทั้งหมดของเว็บนี้", "Remove all of this site's permissions")).icon("delete"));
+        items.push(MenuItem::new("settings", self.w("การตั้งค่าเว็บไซต์ทั้งหมด", "All site settings")).icon("settings"));
+        // its top-left corner under the key (Menu::new takes the top-right; menus are 320 wide)
+        self.live.menu = Some(Menu::new(items, r.x + 320, r.bottom() + 2));
     }
 
     fn open_menu(&mut self, _sender: &Control) {
@@ -1643,6 +1773,18 @@ impl Program for Browser {
                 d.top = self.page_rect().y + 6;
                 self.live.dialog = Some(d);
                 self.login = Some(l);
+                news = true;
+            }
+        }
+        news |= self.ask_permission();
+        // a page's notification: shown in the window, only for a site the person allowed
+        let notes = self.page.as_ref().map(Page::take_notes).unwrap_or_default();
+        for (origin, title, body) in notes {
+            if crate::permissions::decided(&origin, servo::PermissionFeature::Notifications) == Some(true) {
+                let words = format!("{}: {title} {body}", crate::permissions::host(&origin));
+                // longer than the browser's own notes, as a site's message is read, not glanced at
+                self.note = Some((words.trim().to_string(), std::time::Instant::now() + std::time::Duration::from_secs(8)));
+                self.show();
                 news = true;
             }
         }

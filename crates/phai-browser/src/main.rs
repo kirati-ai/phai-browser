@@ -22,6 +22,7 @@ mod markdown;
 mod markdown_inline;
 mod page;
 mod passwords;
+mod permissions;
 mod places;
 mod processes;
 

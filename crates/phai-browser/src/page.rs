@@ -96,6 +96,12 @@ struct Heard {
     controls: RefCell<Vec<servo::EmbedderControl>>,
     /// Pages the page opens (a link with target=_blank, window.open, a sign-in popup).
     opened: RefCell<Vec<servo::CreateNewWebViewRequest>>,
+    /// What the page asks to use (camera, location...) that the person has not decided yet,
+    /// oldest first (permissions.rs); refused as the page goes elsewhere.
+    permissions: RefCell<Vec<servo::PermissionRequest>>,
+    /// Notifications the page showed (title, words), the last few, for the window to show if the
+    /// site is allowed to.
+    notes: RefCell<Vec<(String, String)>>,
     /// The site's icon changed.
     icon_changed: Cell<bool>,
     /// A <select>'s list was taken back as it opened (the first click focuses it, and focusing
@@ -129,7 +135,47 @@ impl WebViewDelegate for Heard {
             return;
         }
         *self.url.borrow_mut() = url.to_string();
+        // questions of the page that was here go with it, unanswered (refused, not kept)
+        self.permissions.borrow_mut().clear();
         self.changed.set(true);
+    }
+    fn request_permission(&self, _: WebView, request: servo::PermissionRequest) {
+        use crate::permissions as kept;
+        let feature = request.feature();
+        if kept::given_unasked(feature) {
+            return request.allow();
+        }
+        if !kept::keepable(request.origin()) {
+            return request.deny();
+        }
+        match kept::decided(request.origin(), feature) {
+            Some(true) => request.allow(),
+            Some(false) => request.deny(),
+            None => {
+                let mut waiting = self.permissions.borrow_mut();
+                if waiting.len() >= kept::MOST_WAITING {
+                    drop(waiting);
+                    return request.deny();
+                }
+                waiting.push(request);
+                self.changed.set(true);
+            }
+        }
+    }
+    fn show_notification(&self, _: WebView, n: servo::Notification) {
+        let mut notes = self.notes.borrow_mut();
+        if notes.len() >= 8 {
+            notes.remove(0);
+        }
+        notes.push((n.title.chars().take(200).collect(), n.body.chars().take(400).collect()));
+        self.changed.set(true);
+    }
+    fn remembered_permission(&self, _: WebView, feature: servo::PermissionFeature, origin: &str) -> Option<bool> {
+        use crate::permissions as kept;
+        if kept::given_unasked(feature) {
+            return Some(true);
+        }
+        kept::decided(origin, feature)
     }
     fn notify_page_title_changed(&self, _: WebView, title: Option<String>) {
         *self.title.borrow_mut() = title.unwrap_or_default();
@@ -549,9 +595,13 @@ impl Page {
         // what sites take for granted, as Chrome has it, which Servo keeps behind switches still
         // (servoshell turns them on with its experimental features): IntersectionObserver above
         // all, as sites fade their cards in with it and show nothing without it (monrak.net).
-        // Not those that ask the person (notifications, the clipboard) or are not ready (WebGPU).
+        // Not the clipboard's (navigator.clipboard), nor location (no position source yet), nor
+        // those not ready (WebGPU).
         for p in [
             "dom_intersection_observer_enabled",
+            // asked of the person in Thai, kept per site (permissions.rs, docs/security.md ส6)
+            "dom_permissions_enabled",
+            "dom_notification_enabled",
             "dom_fontface_enabled",
             "dom_indexeddb_enabled",
             "dom_exec_command_enabled",
@@ -693,6 +743,23 @@ impl Page {
     pub fn take_control(&self) -> Option<servo::EmbedderControl> {
         let mut c = self.tab().heard.controls.borrow_mut();
         (!c.is_empty()).then(|| c.remove(0))
+    }
+
+    /// Notifications the pages showed since last asked, each with its tab's origin.
+    pub fn take_notes(&self) -> Vec<(String, String, String)> {
+        self.tabs
+            .iter()
+            .flat_map(|t| {
+                let origin = url::Url::parse(&t.heard.url.borrow()).map(|u| u.origin().ascii_serialization()).unwrap_or_default();
+                t.heard.notes.borrow_mut().drain(..).map(|(a, b)| (origin.clone(), a, b)).collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// What the shown page asks to use next that the person has not decided (permissions.rs).
+    pub fn take_permission(&self) -> Option<servo::PermissionRequest> {
+        let mut w = self.tab().heard.permissions.borrow_mut();
+        (!w.is_empty()).then(|| w.remove(0))
     }
 
     /// The shown page's host, for a dialog's title ("th.wikipedia.org").

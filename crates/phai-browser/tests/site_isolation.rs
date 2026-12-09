@@ -1,6 +1,8 @@
-//! ส5 (docs/security.md): the browser's guard in front of a site's process (Servo's
-//! constellation, site_lock.rs) and Opaque Response Blocking (Servo's net, orb.rs), tested
-//! here because Servo's own crates cannot be tested from this workspace.
+//! ส5 and ส6 (docs/security.md): the browser's guard in front of a site's process (Servo's
+//! constellation, site_lock.rs), Opaque Response Blocking (Servo's net, orb.rs), files of this
+//! machine only for `file:` pages, the guard on the channel to the window, and the clipboard
+//! only on a person's act, tested here because Servo's own crates cannot be tested from this
+//! workspace.
 
 use net::orb::{ByHeaders, ByPrefix, by_body, by_headers, by_prefix};
 use net_traits::mime_classifier::MimeClassifier;
@@ -173,4 +175,100 @@ mod opaque_response_blocking {
         assert_eq!(by_prefix(&classifier, &response(Some("application/json"), 200, false), b"{}"), ByPrefix::Body);
     }
 
+}
+
+mod what_a_page_may_reach {
+    use embedder_traits::{AllowOrDeny, ClipboardAction, EmbedderMsg, InputEvent, KeyboardEvent, MouseButton, MouseButtonAction, MouseButtonEvent, PermissionFeature, WebViewPoint};
+    use keyboard_types::{Code, Key, KeyState, Location, Modifiers};
+    use net_traits::blob_url_store::UrlWithBlobClaim;
+    use net_traits::request::{Referrer, RequestBuilder, RequestMode};
+    use net_traits::{FetchChannels, FetchResponseMsg};
+    use servo_base::generic_channel::{self, GenericCallback};
+    use servo_base::id::{PipelineId, PipelineNamespace, ScriptEventLoopId, TEST_NAMESPACE, TEST_WEBVIEW_ID};
+    use servo_constellation::site_lock::{self, SiteLock, Verdict, check_embedder_message, check_resource_message, refuses_file_load};
+    use servo_url::{ImmutableOrigin, ServoUrl};
+
+    fn url(text: &str) -> ServoUrl {
+        ServoUrl::parse(text).unwrap()
+    }
+
+    fn fetch(lock: &SiteLock, from: &str, to: &str, mode: RequestMode) -> bool {
+        let origin = url(from).origin();
+        let request = RequestBuilder::new(None, UrlWithBlobClaim::from_url_without_having_claimed_blob(url(to)), Referrer::NoReferrer)
+            .origin(origin)
+            .mode(mode);
+        let (callback, _receiver) = GenericCallback::<FetchResponseMsg>::new_blocking().unwrap();
+        matches!(check_resource_message(lock, net_traits::CoreResourceMsg::Fetch(request, FetchChannels::ResponseMsg(callback))), Verdict::Forward(_))
+    }
+
+    #[test]
+    fn files_of_this_machine_only_for_file_pages() {
+        let web = SiteLock::for_page(&url("https://a.test/"), false);
+        let files = SiteLock::for_page(&url("file:///C:/page.html"), false);
+        assert_eq!(files, SiteLock::Files);
+        assert!(!fetch(&web, "https://a.test/", "file:///C:/Users/secret.jpg", RequestMode::NoCors), "a web page's <img src=file:...>");
+        assert!(!fetch(&web, "https://a.test/", "file:///C:/Users/", RequestMode::Navigate), "a web page's process loading a file as a document");
+        assert!(fetch(&files, "file:///C:/page.html", "file:///C:/icon.png", RequestMode::NoCors), "a file page's own picture");
+        assert!(fetch(&files, "file:///C:/page.html", "https://a.test/x.png", RequestMode::NoCors), "a file page may load from the web");
+        let data = SiteLock::for_page(&url("data:text/html,x"), false);
+        assert!(!fetch(&data, "data:text/html,x", "file:///C:/x", RequestMode::NoCors), "a data: page is not a file page");
+        // a process of a web site speaking as a file page
+        assert!(!fetch(&web, "file:///C:/page.html", "https://a.test/x", RequestMode::NoCors));
+        // going to a file: only from a file page's process
+        assert!(refuses_file_load(Some(&web), &url("file:///C:/x")));
+        assert!(refuses_file_load(None, &url("file:///C:/x")));
+        assert!(!refuses_file_load(Some(&files), &url("file:///C:/x")));
+        assert!(!refuses_file_load(Some(&web), &url("https://b.test/")));
+    }
+
+    #[test]
+    fn the_window_hears_a_process_only_of_its_own_tabs() {
+        PipelineNamespace::install(TEST_NAMESPACE);
+        let lock = SiteLock::for_page(&url("https://a.test/"), false);
+        let mine = ScriptEventLoopId::new();
+        let other = ScriptEventLoopId::new();
+        let page = PipelineId::new();
+        site_lock::pipeline_added(page, mine, TEST_WEBVIEW_ID);
+        let title = || EmbedderMsg::ChangePageTitle(TEST_WEBVIEW_ID, Some("x".into()));
+        assert!(check_embedder_message(&lock, mine, title()).is_some(), "its own tab's title");
+        assert!(check_embedder_message(&lock, other, title()).is_none(), "another process's tab");
+
+        // refused questions are answered no, never left waiting
+        let (sender, receiver) = generic_channel::channel().unwrap();
+        let ask = EmbedderMsg::PromptPermission(TEST_WEBVIEW_ID, PermissionFeature::Camera, url("https://b.test/").origin(), sender);
+        assert!(check_embedder_message(&lock, mine, ask).is_none(), "permission in another site's name");
+        assert!(matches!(receiver.recv().unwrap(), AllowOrDeny::Deny));
+        let (sender, _receiver) = generic_channel::channel().unwrap();
+        let ask = EmbedderMsg::PromptPermission(TEST_WEBVIEW_ID, PermissionFeature::Camera, url("https://www.a.test/").origin(), sender);
+        assert!(check_embedder_message(&lock, mine, ask).is_some(), "permission for its own site");
+        let (sender, receiver) = generic_channel::channel().unwrap();
+        let ask = EmbedderMsg::QueryPermission(TEST_WEBVIEW_ID, PermissionFeature::Camera, ImmutableOrigin::new_opaque_for_file(), sender);
+        assert!(check_embedder_message(&lock, mine, ask).is_none(), "a web site's process speaking as a file page");
+        assert_eq!(receiver.recv().unwrap().map(|_| ()), None);
+
+        let (callback, receiver) = GenericCallback::new_blocking().unwrap();
+        assert!(check_embedder_message(&lock, other, EmbedderMsg::GetClipboardText(TEST_WEBVIEW_ID, callback)).is_none());
+        assert!(receiver.recv().unwrap().is_err(), "the clipboard of another tab: an error, not its text");
+        assert!(check_embedder_message(&lock, mine, EmbedderMsg::OnDevtoolsStarted(Ok(7000), "token".into())).is_none(), "only the browser sends it");
+        site_lock::pipeline_removed(page);
+        assert!(check_embedder_message(&lock, mine, title()).is_none(), "a page gone");
+    }
+
+    #[test]
+    fn the_clipboard_only_on_a_persons_act() {
+        PipelineNamespace::install(TEST_NAMESPACE);
+        let tab = TEST_WEBVIEW_ID;
+        let key = |c: &str, modifiers: Modifiers| InputEvent::Keyboard(KeyboardEvent::new_without_event(KeyState::Down, Key::Character(c.into()), Code::KeyV, Location::Standard, modifiers, false, false));
+        assert!(!site_lock::may_read_clipboard(tab), "nothing done yet");
+        site_lock::person_input(tab, &key("v", Modifiers::empty()));
+        assert!(!site_lock::may_read_clipboard(tab), "typing a v is no paste");
+        assert!(site_lock::may_write_clipboard(tab), "a key pressed: copy may follow");
+        site_lock::person_input(tab, &key("V", Modifiers::CONTROL));
+        assert!(site_lock::may_read_clipboard(tab), "Ctrl+V");
+        assert!(!site_lock::may_read_clipboard(tab), "once for each paste");
+        site_lock::person_input(tab, &InputEvent::EditingAction(ClipboardAction::Paste));
+        assert!(site_lock::may_read_clipboard(tab), "paste chosen from a menu");
+        site_lock::person_input(tab, &InputEvent::MouseButton(MouseButtonEvent::new(MouseButtonAction::Down, MouseButton::Primary, WebViewPoint::Device(euclid::Point2D::new(1.0, 1.0)))));
+        assert!(!site_lock::may_read_clipboard(tab), "a click is no paste");
+    }
 }

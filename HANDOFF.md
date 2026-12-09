@@ -1417,3 +1417,31 @@ browser's own tests were not run. `phai-studio --words en crates/phai-browser/sr
   plain text gets through), the network partition key and frame tree against the process,
   guards for service and shared workers' processes, and the runner's `window.open` tests.
   Then ส6.
+
+## 2026-12-09: ส6, what a page may reach outside itself
+
+- Servo, `patches/servo/0029-what-a-page-may-reach.patch` (README there; made against the files
+  with 0001-0028 applied, checked to give back the current files):
+  - files of this machine only for `file:` pages: net (`main_fetch`), the constellation (a web
+    page's navigation to `file:`), and `SiteLock::Files` for the guard;
+  - the channel from a site's process to the window guarded (`check_embedder_message`): its own
+    tabs, pages and origins only;
+  - the clipboard only on a person's act (`site_lock::person_input`, checked in `servo.rs`);
+  - permission requests carry the origin; `QueryPermission` answers `permissions.query()` from
+    what the browser kept;
+  - the browser's hang monitor started always (a site past the process limit no longer panics).
+- phai-browser: `permissions.rs` (decisions per origin in `permissions.txt`; a private window in
+  memory), the Thai question in `browser.rs` (`ask_permission`), the key in the address box
+  (`site_kept` in browser.phf, a flat button over the globe, written by Studio), its list
+  (`site_info`), the settings section "การอนุญาตของเว็บไซต์" (`places::site_rows`), notifications
+  shown in the window for allowed sites; `dom_permissions_enabled` and `dom_notification_enabled`
+  on (page.rs).
+- Tests: tests/site_isolation.rs 11 passed (3 new), the shell's 22 (permissions.rs 4 new).
+  Window runs (`--window` with `--profile s6test`): the question, "อนุญาตทุกครั้ง" kept, query
+  granted next time, the key, taking it back. css-writing-modes same build: one process 963, per
+  site 962 (flaky one), 3 timeouts each.
+- Disk: D: was full (20 KB) during this work; old hashed test executables in
+  `servo/target/release/deps` (`phai_browser-*.exe/pdb`, `site_isolation-*`) were removed (2 GB,
+  rebuilt by the next `cargo test`). Something else on D: is filling it.
+- Next: location (Windows' location service), camera and microphone (Servo's WebRTC off),
+  notifications as Windows toasts, `navigator.clipboard` with its own question; then ส7.

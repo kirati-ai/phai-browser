@@ -52,6 +52,10 @@ servo-net-traits = { path = "../../servo/components/shared/net" }
 servo-storage-traits = { path = "../../servo/components/shared/storage" }
 servo-base = { path = "../../servo/components/shared/base" }
 servo-url = { path = "../../servo/components/url" }
+servo-embedder-traits = { path = "../../servo/components/shared/embedder" }
+servo-constellation-traits = { path = "../../servo/components/shared/constellation" }
+keyboard-types = "0.8.3"
+euclid = "0.22"
 http = "1"
 servo-default-resources = { path = "../../servo/components/default-resources" }
 # the icon (examples/make_icon.rs) and the Windows installer (examples/make_installer.rs)

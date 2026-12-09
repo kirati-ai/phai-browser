@@ -137,6 +137,7 @@ pub fn settings_page(en: bool, get: &dyn Fn(&str) -> String, version: &str) -> S
             ));
             v
         }),
+        ("sites", w("การอนุญาตของเว็บไซต์", "Site permissions"), site_rows(en)),
         ("privacy", w("ความเป็นส่วนตัว", "Privacy"), vec![row(w("ประวัติ, cookie และข้อมูลเว็บ", "History, cookies and site data"), format!("<a href=\"page-settings.html?do=clear\">{}</a>", escape(&w("ล้างข้อมูลการท่องเว็บ…", "Delete browsing data…"))))]),
         ("developers", w("สำหรับนักพัฒนา", "For developers"), vec![row(w("เซิร์ฟเวอร์ devtools (127.0.0.1:7000; มีผลเมื่อเปิดโปรแกรมใหม่)", "Devtools server (127.0.0.1:7000; from the next start)"), choice("devtools", &get("devtools"), &[("1", "เปิด", "On"), ("0", "ปิด", "Off")]))]),
         ("about", w("เกี่ยวกับ Phai Browser", "About Phai Browser"), vec![row(format!("Phai Browser {version}"), format!("<a href=\"page-settings.html?do=update\">{}</a>", escape(&w("ตรวจหารุ่นใหม่", "Check for updates"))))]),
@@ -152,6 +153,32 @@ pub fn settings_page(en: bool, get: &dyn Fn(&str) -> String, version: &str) -> S
     shell(en, &w("การตั้งค่า", "Settings"), Some(&w("ค้นหาการตั้งค่า", "Search settings")), &nav, &main)
 }
 
+/// The settings' rows of what sites may use (permissions.rs): each site's decisions, each to
+/// turn or take back, and one to take back all.
+fn site_rows(en: bool) -> Vec<String> {
+    let w = |th: &str, e: &str| if en { e.to_string() } else { th.to_string() };
+    let all = crate::permissions::all();
+    if all.is_empty() {
+        return vec![format!("<div class=\"row item\"><span>{}</span></div>", escape(&w("ยังไม่มีเว็บไซต์ใดขอใช้กล้อง ไมโครโฟน ตำแหน่ง หรือการแจ้งเตือน", "No site has asked for the camera, microphone, location or notifications yet")))];
+    }
+    let mut rows: Vec<String> = all
+        .iter()
+        .map(|k| {
+            let link = |act: &str, words: String, on: bool| format!("<a{} href=\"page-settings.html?perm={}\">{}</a>", if on { " class=\"on\"" } else { "" }, url_escape(&format!("{} {} {act}", k.origin, k.feature)), escape(&words));
+            let label = format!("{} · {}", crate::permissions::host(&k.origin), crate::permissions::name(&k.feature, en));
+            format!(
+                "<div class=\"row item\"><span>{}</span><div class=\"seg\">{}{}{}</div></div>",
+                escape(&label),
+                link("allow", w("อนุญาต", "Allow"), k.allow),
+                link("block", w("ไม่อนุญาต", "Block"), !k.allow),
+                link("forget", w("ลบ", "Remove"), false)
+            )
+        })
+        .collect();
+    rows.push(format!("<div class=\"row item\"><span>{}</span><div class=\"seg\"><a href=\"page-settings.html?perm={}\">{}</a></div></div>", escape(&w("ทุกเว็บไซต์", "Every site")), url_escape(" * forget"), escape(&w("ลบทั้งหมด", "Remove all"))));
+    rows
+}
+
 /// The icon of a section of the settings, from the shell's set.
 fn section_icon(id: &str) -> &'static str {
     match id {
@@ -160,7 +187,7 @@ fn section_icon(id: &str) -> &'static str {
         "search" => ICON_SEARCH,
         "you" => ICON_PERSON,
         "files" => ICON_FILE,
-        "privacy" => ICON_SHIELD,
+        "privacy" | "sites" => ICON_SHIELD,
         "developers" => ICON_CODE,
         _ => ICON_INFO,
     }
