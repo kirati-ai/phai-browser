@@ -293,7 +293,7 @@ impl Browser {
         // each tab's group, kept in step with the tabs (a tab a page opened has none)
         let n = p.urls().len();
         self.group_of.resize(n, None);
-        let tabs = Tabs { names, shown, pictures, group: self.group_of.clone(), groups: self.groups.clone() };
+        let tabs = Tabs { names, shown, pictures, group: self.group_of.clone(), groups: self.groups.clone(), ..Default::default() };
         self.live.tabs.insert("tabs".into(), tabs);
         // a page that has finished loading goes into the history, once
         if !self.private && !p.loading() && places::worth_keeping(&p.url()) && self.kept != p.url() {

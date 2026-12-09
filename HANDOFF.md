@@ -1512,3 +1512,11 @@ browser's own tests were not run. `phai-studio --words en crates/phai-browser/sr
 - Next: `$262.gc` for test pages; the checkout with LF; SpiderMonkey's completion values and
   assignment order, to fix in mozjs and offer back, or with a newer mozjs (the owner's word to
   download).
+
+## 2026-12-10: Tabs gets a colour for each tab (Phai Studio's change, from phai-office's ปล้องไผ่ session)
+
+- Studio's `phai_surface::Tabs` has a new field, `colors` (each tab's own colour, for a spreadsheet's tab
+  colour). browser.rs's one `Tabs { .. }` literal now ends with `..Default::default()`, so new fields of
+  `Tabs` never break the build here again. Nothing else changed: the browser's tabs have no colour.
+- Checked: `cargo test --release --offline -p phai-browser --bins`: 32 pass, 2 ignored. The release exe was
+  not rebuilt, because phai-browser.exe was running (two processes, left alone); the crate compiled.
