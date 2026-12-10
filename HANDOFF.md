@@ -1562,3 +1562,8 @@ browser's own tests were not run. `phai-studio --words en crates/phai-browser/sr
 - **Release notes**: `docs/releases/0.1.1.md` (Thai first, English), with the command to publish. The
   owner publishes: `gh release create v0.1.1` with the setup, its `.sig` and the notices (the update
   check needs the names as they are).
+- **Published** (the owner: "Push and release"): main pushed (184ec46), release
+  https://github.com/kirati-ai/phai-browser/releases/tag/v0.1.1 with the setup, its `.sig` and the
+  notices. Checked: `releases/latest` gives v0.1.1, not a draft, one `-setup.exe` whose GitHub digest
+  is the local file's SHA-256 (9e472def...), and the `.sig` downloaded is byte for byte ours. The copy
+  installed on the owner's Windows (built 2026-12-05, before signed updates) will offer it.
