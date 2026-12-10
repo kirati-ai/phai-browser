@@ -31,6 +31,8 @@
 
 - **ส่วนหน้าต่าง (shell)** เป็นของไผ่เอง: เขียนด้วย Rust ออกแบบด้วย **[Phai Studio](https://github.com/kirati-ai/phai-studio)**
   ทุกหน้าจอ ปุ่ม และเมนูมาจากฟอร์มของ Studio (`browser.phf`) และวาดด้วย crate ของ Studio
+  หน้าของเบราว์เซอร์เอง (แท็บใหม่ การตั้งค่า ประวัติ ที่คั่นหน้า ดาวน์โหลด หน้าเตือน) เป็นไฟล์หน้าใน
+  [`crates/phai-browser/pages/`](crates/phai-browser/pages) ที่ Studio เปิดแก้ได้ ใช้สีตามธีมของหน้าต่างและไอคอนชุดของไผ่
 - **เครื่องยนต์** คือ **[Servo](https://servo.org)** (Rust, MPL 2.0) ทั้ง HTML, CSS, layout และ WebRender
   ส่วน JavaScript ใช้ **SpiderMonkey** (เครื่องยนต์ของ Firefox)
   ไผ่แก้ Servo เพิ่มไปแล้ว 33 เรื่อง แก้ Stylo 8 เรื่อง และแก้ WebRender 2 เรื่อง ทุกเรื่องเก็บเป็น patch ไว้ใน [`patches/`](patches)
@@ -40,20 +42,20 @@
 - **ข้อมูลอยู่ในเครื่อง**: ไม่มีบัญชีออนไลน์และไม่ส่งข้อมูลกลับไปที่ใคร รายชื่อเว็บอันตรายก็ตรวจในเครื่อง
   ไม่ต้องส่งที่อยู่เว็บที่เปิดไปให้ใครตรวจ
 
-> **สถานะ: 0.1.1 รุ่นให้ลองใช้** เปิดเว็บส่วนใหญ่ได้จริง แต่การจัดหน้าด้วย CSS บางส่วนยังตามหลัง Chrome
+> **สถานะ: 0.1.2 รุ่นให้ลองใช้** เปิดเว็บส่วนใหญ่ได้จริง แต่การจัดหน้าด้วย CSS บางส่วนยังตามหลัง Chrome
 > (รายละเอียดอยู่ในหัวข้อ [ที่ยังไม่มี](#ที่ยังไม่มีหรือยังไม่ดี))
 
 ## ดาวน์โหลดและติดตั้ง
 
 | | |
 |---|---|
-| **รุ่นล่าสุด** | [0.1.1](https://github.com/kirati-ai/phai-browser/releases/tag/v0.1.1) (10 ธันวาคม 2026) |
-| **ไฟล์** | `PhaiBrowser-0.1.1-setup.exe` ขนาด 106 MB |
+| **รุ่นล่าสุด** | [0.1.2](https://github.com/kirati-ai/phai-browser/releases/tag/v0.1.2) (10 ธันวาคม 2026) |
+| **ไฟล์** | `PhaiBrowser-0.1.2-setup.exe` ขนาด 106 MB |
 | **ใช้กับ** | Windows 10 และ 11 แบบ 64 บิต (Phai OS จะตามมา) |
 | **ติดตั้งที่** | `%LOCALAPPDATA%\Programs\Phai Browser` สำหรับผู้ใช้คนเดียว **ไม่ต้องใช้สิทธิ์ผู้ดูแลระบบ** ใช้พื้นที่ประมาณ 290 MB |
 | **ได้อะไรบ้าง** | ทางลัดใน Start menu และบนเดสก์ท็อป รายการใน Apps ของ Windows พร้อมตัวถอนการติดตั้ง และตั้งเป็นเบราว์เซอร์หลักได้ใน Settings > Default apps |
 
-1. ดาวน์โหลด `PhaiBrowser-0.1.1-setup.exe` จาก [Releases](https://github.com/kirati-ai/phai-browser/releases/latest)
+1. ดาวน์โหลด `PhaiBrowser-0.1.2-setup.exe` จาก [Releases](https://github.com/kirati-ai/phai-browser/releases/latest)
 2. เปิดไฟล์ ถ้า Windows SmartScreen เตือน (ตัวติดตั้งยังไม่ได้ลงลายเซ็นของ Windows) ให้กด **ข้อมูลเพิ่มเติม**
    แล้วกด **เรียกใช้ต่อไป**
 3. ตัวติดตั้งจะถามว่าจะให้ Phai Browser เปิดไฟล์ชนิดไหนบ้าง (`.md`, `.svg`, `.txt`, `.json`, `.xml` และไฟล์ภาพ) แต่ละชนิดมีช่องให้เลือกเอง
@@ -287,7 +289,7 @@ Its shell is Rust, designed in [Phai Studio](https://github.com/kirati-ai/phai-s
 WebRender, kept in [`patches/`](patches) to offer back). Everything stays on your machine: no
 account, no telemetry, the dangerous-site list checked locally.
 
-- **Download:** [0.1.1](https://github.com/kirati-ai/phai-browser/releases/latest), Windows 10/11
+- **Download:** [0.1.2](https://github.com/kirati-ai/phai-browser/releases/latest), Windows 10/11
   64-bit, 106 MB, installs per user without an administrator. A preview: most of the web works,
   and some CSS layout is still behind Chrome.
 - **Has:** Chrome-like tabs and tab groups, bookmarks and their bar (imported from Chrome), history,

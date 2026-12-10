@@ -1,0 +1,137 @@
+/* Phai Browser's own pages (new tab, history, bookmarks, downloads, settings, profiles, crash, danger, console):
+   their look, in the names of Phai Studio's theme standard only (--canvas, --surface, --text, --accent...).
+   The colours come from the window's theme (phai_surface::Theme::page_css), so a page wears whichever theme
+   is chosen; this file has no colour of its own but the warning pages' red and amber (--danger, --warning). */
+*{box-sizing:border-box}
+body{margin:0;background:var(--canvas);color:var(--text);font:14px 'Noto Sans Thai','Segoe UI',sans-serif}
+a{color:inherit;text-decoration:none}
+p{line-height:1.7}
+.glyph{width:20px;height:20px;flex-shrink:0;display:block}
+
+/* the frame of the lists and the settings: a bar with the logo, the name and a round search box;
+   a column of pages on the left, the one shown lit; the contents in rounded cards */
+header{display:flex;align-items:center;gap:14px;height:64px;padding:0 20px}
+.logo{width:28px;height:28px}
+header h1{font-size:20px;font-weight:400;margin:0;width:222px}
+.search{flex:1;max-width:720px;display:flex;align-items:center;gap:12px;height:46px;padding:0 18px;border-radius:23px;background:var(--raised);color:var(--muted)}
+.search input{flex:1;min-width:0;border:0;background:transparent;font:inherit;font-size:15px;color:var(--text);outline:0}
+.wrap{display:flex;align-items:flex-start}
+nav{width:276px;flex-shrink:0;padding:4px 12px 24px;position:sticky;top:0}
+nav a{display:flex;align-items:center;gap:16px;height:44px;padding:0 18px;border-radius:22px;margin-bottom:2px}
+nav a:hover{background:var(--hover)}
+nav a.on{background:var(--accent-tint);color:var(--accent);font-weight:500}
+main{flex:1;min-width:0;max-width:880px;padding:4px 24px 48px}
+.card{background:var(--surface);border-radius:16px;box-shadow:var(--elevation-1);margin:0 0 16px;padding:6px 0;overflow:hidden}
+.card h2{font-size:15px;font-weight:500;margin:0;padding:14px 24px 8px}
+.item{display:flex;align-items:center;gap:16px;min-height:52px;padding:8px 24px}
+a.item:hover{background:var(--hover)}
+.fav{width:16px;height:16px;flex-shrink:0;border-radius:3px}
+.letter{display:inline-flex;align-items:center;justify-content:center;background:var(--accent-tint);color:var(--accent);font-size:10px;font-weight:600}
+.t{flex:1;min-width:0}
+.t b{display:block;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.t small{display:block;color:var(--muted);font-size:12px;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.time{color:var(--muted);font-size:12px;flex-shrink:0}
+.none{color:var(--muted);text-align:center;padding:36px 16px}
+.row{justify-content:space-between;border-top:1px solid var(--border)}
+.card h2+.row{border-top:0}
+.seg{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.seg a,.seg button{padding:7px 16px;border-radius:18px;border:1px solid var(--border);font:inherit;font-size:13px;color:var(--text);background:transparent}
+.seg a:hover{background:var(--hover)}
+.seg a.on{background:var(--accent-tint);border-color:var(--accent-tint);color:var(--accent);font-weight:500}
+.seg .plain{color:var(--muted)}
+.seg form{display:flex;gap:8px}
+.seg input{font:inherit;font-size:13px;padding:7px 14px;border:1px solid var(--border);border-radius:18px;width:320px;background:var(--surface);color:var(--text)}
+.seg button{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.about-logo{width:40px;height:40px}
+
+/* the new tab: the logo in 3D floating over a soft glow, the name, what it is, the search box, the
+   shortcuts, and what keeps the person safe, each in a glossy sphere */
+.nt{position:relative;min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:6vh 16px 40px;overflow:hidden}
+.glow{position:absolute;left:50%;top:-180px;width:900px;height:620px;margin-left:-450px;border-radius:50%;background:radial-gradient(closest-side,var(--accent-tint),transparent);opacity:.9;pointer-events:none}
+.mark{position:relative;width:96px;height:96px;animation:float 6s ease-in-out infinite}
+.mark img{width:96px;height:96px}
+.mark .shadow{position:absolute;left:18px;right:18px;bottom:-14px;height:12px;border-radius:50%;background:radial-gradient(closest-side,rgba(0,0,0,.22),transparent);animation:shade 6s ease-in-out infinite}
+@keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-8px)}}
+@keyframes shade{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(.82);opacity:.6}}
+.nt h1{position:relative;font-size:38px;font-weight:600;margin:18px 0 4px;letter-spacing:.3px}
+.nt h1 b{color:var(--accent);font-weight:600}
+.tag{position:relative;color:var(--muted);font-size:15px;margin:0 0 26px;text-align:center}
+.nt .search{position:relative;width:620px;max-width:92vw;flex:none;height:52px;border-radius:26px;background:var(--surface);box-shadow:var(--elevation-2);color:var(--muted)}
+.tiles{display:flex;flex-wrap:wrap;justify-content:center;width:640px;max-width:94vw;margin-top:22px}
+.tile{position:relative;width:112px;height:112px;border-radius:12px}
+.tile:hover{background:var(--hover)}
+.go{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;width:100%;height:100%;padding:0 8px}
+.ic{display:flex;align-items:center;justify-content:center;width:52px;height:52px;border-radius:26px;background:radial-gradient(circle at 35% 30%,var(--surface),var(--raised) 70%);box-shadow:inset 0 -3px 6px rgba(0,0,0,.08),0 2px 6px rgba(0,0,0,.12)}
+.ic img{width:24px;height:24px}
+.ic .letter{width:26px;height:26px;border-radius:13px;font-size:13px}
+.ic.add .glyph{width:24px;height:24px}
+.nm{font-size:13px;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.more{position:absolute;top:2px;right:2px;width:28px;height:28px;border:0;border-radius:14px;background:transparent;display:none;padding:4px}
+.tile:hover .more{display:block}
+.more:hover{background:var(--border)}
+.safe{display:flex;flex-wrap:wrap;justify-content:center;gap:14px;width:980px;max-width:96vw;margin-top:22px}
+.shield{display:flex;gap:14px;align-items:flex-start;width:230px;padding:16px;border-radius:16px;background:var(--surface);box-shadow:var(--elevation-1);transition:transform .2s}
+.shield:hover{transform:translateY(-3px);box-shadow:var(--elevation-2)}
+.shield .orb{flex-shrink:0;display:flex;align-items:center;justify-content:center;width:46px;height:46px;border-radius:23px;color:#fff;
+  background:radial-gradient(circle at 32% 28%,rgba(255,255,255,.75),rgba(255,255,255,0) 38%),radial-gradient(circle at 50% 60%,var(--accent),var(--accent-hover));
+  box-shadow:inset 0 -5px 8px rgba(0,0,0,.25),0 4px 10px rgba(0,0,0,.18)}
+.shield .orb .glyph{width:24px;height:24px}
+.shield .orb.red{background:radial-gradient(circle at 32% 28%,rgba(255,255,255,.75),rgba(255,255,255,0) 38%),radial-gradient(circle at 50% 60%,#e5484d,#9b1c1f)}
+.shield .orb.gold{background:radial-gradient(circle at 32% 28%,rgba(255,255,255,.75),rgba(255,255,255,0) 38%),radial-gradient(circle at 50% 60%,#f5b83d,#b7791f)}
+.shield .orb.blue{background:radial-gradient(circle at 32% 28%,rgba(255,255,255,.75),rgba(255,255,255,0) 38%),radial-gradient(circle at 50% 60%,#4c8df6,#1d4fb8)}
+.shield b{display:block;font-size:14px;font-weight:600;margin-bottom:3px}
+.shield .words{display:block;color:var(--muted);font-size:12px;line-height:1.55}
+.foot{margin-top:30px;color:var(--muted);font-size:12px;text-align:center}
+.foot a{color:var(--accent)}
+.dlg{display:none;position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.32);align-items:center;justify-content:center}
+.dlg.open{display:flex}
+.dlg form{width:340px;background:var(--surface);border-radius:12px;padding:20px 24px;box-shadow:var(--elevation-2)}
+.dlg h2{font-size:18px;font-weight:400;margin:0 0 16px}
+.dlg label{display:block;font-size:12px;color:var(--muted);margin-bottom:14px}
+.dlg input{display:block;width:100%;margin-top:6px;font:inherit;font-size:14px;padding:9px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text)}
+.acts{display:flex;align-items:center;gap:8px}
+.acts span{flex:1}
+.acts button{font:inherit;font-size:13px;padding:8px 18px;border-radius:18px;border:0;background:var(--accent);color:var(--on-accent)}
+.acts .ghost{background:transparent;color:var(--accent);border:1px solid var(--border)}
+
+/* who is using it: a card for each profile */
+.profiles{max-width:none;text-align:center;padding-top:70px}
+.big{font-size:26px;font-weight:500;margin:0}
+.sub{color:var(--muted);max-width:560px;margin:8px auto 30px;font-size:14px}
+.ps{display:flex;gap:18px;justify-content:center;flex-wrap:wrap}
+.p{display:flex;flex-direction:column;align-items:center;gap:12px;width:190px;padding:22px 10px;background:var(--surface);border-radius:12px;box-shadow:var(--elevation-1);font-size:14px}
+.av{width:84px;height:84px;border-radius:50%;background:var(--accent-tint);color:var(--accent);font-size:36px;line-height:84px}
+.add{border:1px dashed var(--border);box-shadow:none;background:none}
+.add .av{background:var(--raised);color:var(--muted)}
+.add input{width:150px;font:13px sans-serif;padding:4px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text)}
+.add button{font:13px sans-serif;padding:4px 14px;border:0;border-radius:14px;background:var(--accent);color:var(--on-accent)}
+.profiles .foot{margin-top:40px;font-size:13px}
+
+/* a page that stopped, and a site known to harm */
+.cr{max-width:560px;margin:14vh auto 0;padding:0 20px}
+.face{font-size:40px;color:var(--accent);margin-bottom:14px}
+.cr h1{font-size:22px;font-weight:500;margin:0 0 8px}
+.cr .sub{margin:0 0 6px;max-width:none}
+.at{color:var(--muted);font-size:12px;word-break:break-all;margin:0 0 20px}
+.btn{display:inline-block;background:var(--accent);color:var(--on-accent);border-radius:16px;padding:7px 18px;font-size:13px}
+.btn:hover{background:var(--accent-hover)}
+details{margin-top:26px;font-size:12px;color:var(--muted)}
+pre{white-space:pre-wrap;word-break:break-all;background:var(--raised);border-radius:6px;padding:8px}
+body.danger{--danger:#b3261e;background:#fbeeee;background:color-mix(in srgb,var(--danger) 9%,var(--canvas))}
+body.caution{--warning:#a15c00;background:#fdf6e3;background:color-mix(in srgb,var(--warning) 9%,var(--canvas))}
+.danger .face,.danger .on{color:var(--danger)}
+.danger .btn{background:var(--danger);color:#fff}
+.caution .face,.caution .on{color:var(--warning)}
+.on{font-size:12px}
+.caution .on{display:inline-block;margin:0 0 12px;font-size:13px}
+
+/* the console */
+body.console{font:12px Consolas,monospace;background:var(--surface)}
+.top{position:sticky;top:0;background:var(--raised);padding:8px 12px;border-bottom:1px solid var(--border);font:12px sans-serif}
+.top a{color:var(--accent)}
+.m{padding:3px 12px;border-bottom:1px solid var(--border);white-space:pre-wrap;word-break:break-all}
+.m.e{background:#fdecea;background:color-mix(in srgb,#d93025 12%,var(--surface))}
+.m.w{background:#fff8e1;background:color-mix(in srgb,#f9ab00 14%,var(--surface))}
+.m.r{color:var(--accent)}
+.console form{display:flex;padding:6px 12px;border-top:1px solid var(--border)}
+.console input{flex:1;font:12px Consolas,monospace;border:1px solid var(--border);border-radius:4px;padding:4px;background:var(--surface);color:var(--text)}

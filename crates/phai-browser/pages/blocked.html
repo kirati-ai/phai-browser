@@ -1,0 +1,7 @@
+<!doctype html>
+<!-- A site known to harm: what it is, a button back to safety, and under "details" a way on for one who knows
+     (through the browser, ?go_on=, only to a web address). A public body's site broken into (k=soft): a softer
+     amber warning to pass at once. The address and the site come in the query, put in as text. -->
+<html lang="{lang}"><head><meta charset="utf-8"><title>{title}</title><style>{theme}{style}</style></head>
+<body class="danger"><div class="cr"><div class="face">⚠</div><h1 id="t">{title}</h1><p class="sub" id="sub">{sub}</p><template id="soft"><b>{soft_title}</b><i>{soft_sub}</i></template><p class="at" id="at"></p><p><a class="btn" href="?back=1">{back}</a></p><details><summary>{more}</summary><p>{why}</p><p><a id="on" class="on" data-soft="{soft_on}" hidden>{on}</a></p></details></div>
+<script>(function(){var q=new URLSearchParams(location.search),u=q.get('u')||'',s=q.get('s')||'';document.getElementById('at').textContent=u;if(/^(https?|wss?):/i.test(u)){var a=document.getElementById('on');a.href='?go_on='+encodeURIComponent(u)+'&s='+encodeURIComponent(s);a.hidden=false;if(q.get('k')==='soft'){var f=document.getElementById('soft').content;document.getElementById('t').textContent=document.title=f.querySelector('b').textContent;document.getElementById('sub').textContent=f.querySelector('i').textContent;document.body.className='caution';a.textContent=a.dataset.soft;document.querySelector('.cr').insertBefore(a,document.querySelector('details'))}}})()</script></body></html>

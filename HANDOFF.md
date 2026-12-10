@@ -1567,3 +1567,35 @@ browser's own tests were not run. `phai-studio --words en crates/phai-browser/sr
   notices. Checked: `releases/latest` gives v0.1.1, not a draft, one `-setup.exe` whose GitHub digest
   is the local file's SHA-256 (9e472def...), and the `.sig` downloaded is byte for byte ours. The copy
   installed on the owner's Windows (built 2026-12-05, before signed updates) will offer it.
+
+## 2026-12-10: 0.1.2, the browser's own pages out of the code and through Studio; a new tab (monrak.net's session, at the owner's word)
+
+The owner: "ไปตรวจงานของ phai-browser ให้หน่อยนะ มันออกแบบ ผิดหลักของ phai studio หรือป่าว ช่วยมันแก้ไข และ push release
+เป็น 0.1.2 ได้เลย", then "หน้าตาแบบ ล้ำๆ icon 3D ... คำว่า phai กลางหน้าจอ คำเดียว ช่วยคิดคำอื่นเพิ่ม".
+
+- **The review, against "no screen written in a project's code"** (D:\Project.Rust\CLAUDE.md, 2026-12-08). The window is
+  right: browser.phf, `browser_ui.rs` as Studio writes it (the garden check passes), menus and dialogs Studio's
+  phai-surface controls given data. **Wrong:** every page of the browser's own (new tab, settings, history, bookmarks,
+  downloads, profiles, about, crash, danger, console) was HTML and CSS written in places.rs and browser.rs, with each
+  theme's colours copied into the CSS and the icons as SVG paths in the code.
+- **Fixed, the mother first** (children change the mother): phai-studio dafa202, c5b8fa2 - `phai_surface::page` (a
+  program's own pages as files of its project: `{name}`, `<template data-each|if|unless>`, escaped, nested, comments
+  left alone, `problems`/`wanted` for tests) and `Theme::page_css()` (the window's theme as the standard's variables).
+  Here: `crates/phai-browser/pages/*.html` + `pages.css` (standard variable names only, no theme colours), filled by
+  places.rs / browser.rs; icons from Phai's set (phai-os `assets/icons`) drawn by phai-icon into `icons/ui-*.png`
+  (Servo does not size or colour inline SVG from CSS: seen, the first try came out small, dark, in the corner).
+  docs/design.md says how the pages are made now.
+- **The new tab**: the logo in 3D (224 px from phai-icon, floating, a soft glow), "Phai Browser", "เบราว์เซอร์ของไผ่ ·
+  ปลอดภัย เป็นส่วนตัว ภาษาไทยมาก่อน", the search box, shortcuts, four guards in glossy spheres (แต่ละเว็บแยกกล่อง;
+  กันเว็บอันตราย with the list's real count, 387,656 that day; อัปเดตที่มีลายเซ็น; ข้อมูลอยู่ในเครื่องคุณ), a footer with
+  the version. docs/images/newtab.png is Servo's own picture of it (`--window ... about:blank 8 --key ctrl+t`).
+- **Checked**: phai-surface 260 pass; here `cargo test --release -p phai-browser --bins` 33 pass, 2 ignored (new:
+  `own_pages_are_files_filled_whole`: every page file well formed, every name filled, the theme in, each icon drawn);
+  the window drawn by Servo in a scratch profile: new tab (light), settings and history (dark) right.
+- **0.1.2**: version raised; `dist/PhaiBrowser-0.1.2-setup.exe` (106 MB, 93 files), `.sig` with the update key
+  (public key = `UPDATE_KEYS`), notices; docs/releases/0.1.2.md. **Not tried this time**: installing the setup (a
+  trial install and uninstall registers and unregisters the browser in Windows, which would touch the copy
+  installed on this machine); the program inside is the build pictured above, packed as 0.1.1 was.
+- **Left, smaller** (not screens laid out in code, but noted): menus' widths (240, 260) and dialogs' `top` (+6) set in
+  browser.rs; find-in-page's mark colours (#ff9632, #ffff00, as Chrome's) in its script; the words of menus and
+  pages chosen in code (`w(th, en)`), where Studio's string tables (`browser.en.phs`) could hold them.

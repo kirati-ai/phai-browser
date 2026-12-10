@@ -1,0 +1,7 @@
+<!doctype html>
+<!-- A tab whose page stopped: what happened, that the other tabs go on, a button to load it again, and what
+     Servo said under "details". The address and the reason come in the query (?u=...&r=...), put in by the
+     script as text, never as HTML; the button goes only to a web page or a file. -->
+<html lang="{lang}"><head><meta charset="utf-8"><title>{title}</title><style>{theme}{style}</style></head>
+<body><div class="cr"><div class="face">:(</div><h1>{title}</h1><p class="sub">{sub}</p><p class="at" id="at"></p><p><a class="btn" id="again" hidden>{again}</a></p><details><summary>{more}</summary><pre id="why"></pre></details></div>
+<script>(function(){var q=new URLSearchParams(location.search),u=q.get('u')||'',r=q.get('r')||'';document.getElementById('at').textContent=u;document.getElementById('why').textContent=r;if(/^(https?|file):/i.test(u)){var a=document.getElementById('again');a.href=u;a.hidden=false}})()</script></body></html>

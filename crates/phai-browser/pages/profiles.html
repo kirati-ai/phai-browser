@@ -1,0 +1,7 @@
+<!doctype html>
+<!-- Who's using Phai Browser: a card for each profile, one to add, a guest window, and whether this shows
+     as the program starts. Filled by places.rs (phai_surface::page). -->
+<html lang="{lang}"><head><meta charset="utf-8"><title>{title}</title><style>{theme}{style}</style></head>
+<body class="profiles"><h1 class="big">{title}</h1><p class="sub">{sub}</p><div class="ps"><template data-each="profiles"><a class="p" href="{href}"><span class="av">{first}</span><span>{name}</span></a></template>
+<form class="p add" action="page-profiles.html" onsubmit="location.href=this.getAttribute('action')+'?'+Array.prototype.map.call(this.querySelectorAll('input[name]'),function(i){return encodeURIComponent(i.name)+'='+encodeURIComponent(i.value)}).join('&');return false"><span class="av">+</span><input name="add" placeholder="{add_hint}"><button>{add}</button></form></div>
+<p class="foot"><a href="page-profiles.html?guest=1">{guest}</a> · <a href="page-profiles.html?picker={picker}">{picker_words}</a></p></body></html>

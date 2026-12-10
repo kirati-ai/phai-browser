@@ -1005,45 +1005,41 @@ Do not send passwords or card numbers.")
     /// The console page: the looked-at tab's console messages, what was run and its answers, and
     /// a line to run JavaScript in that page (its form comes back as `?js=`).
     fn console_html(&self) -> String {
-        let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+        use phai_surface::page::{self, Values};
         let (i, p) = match (self.inspect, &self.page) {
             (Some(i), Some(p)) => (i, p),
             _ => return String::new(),
         };
         let (url, title) = p.tab_url_title(i);
-        let mut rows = String::new();
-        for l in p.logs(i) {
-            let (level, words) = l.split_once('\t').unwrap_or(("Log", &l));
-            let class = match level {
-                "Error" => "e",
-                "Warn" => "w",
-                _ => "",
-            };
-            rows.push_str(&format!("<div class=\"m {class}\"><b>{}</b> {}</div>", esc(level), esc(words)));
-        }
-        for o in self.console_out.borrow().iter() {
-            rows.push_str(&format!("<div class=\"m r\">{}</div>", esc(o)));
-        }
+        let mut lines: Vec<Values> = p
+            .logs(i)
+            .iter()
+            .map(|l| {
+                let (level, words) = l.split_once('\t').unwrap_or(("Log", l));
+                let kind = match level {
+                    "Error" => "e",
+                    "Warn" => "w",
+                    _ => "",
+                };
+                Values::new().text("kind", kind).text("level", level).text("words", words)
+            })
+            .collect();
+        lines.extend(self.console_out.borrow().iter().map(|o| Values::new().text("kind", "r").text("level", "").text("words", o.as_str())));
         let devtools_on = places::setting("devtools").as_deref() == Some("1");
         let server = if devtools_on {
             self.w("เซิร์ฟเวอร์ devtools เปิดอยู่ที่ 127.0.0.1:7000: ใน Firefox เปิด about:debugging แล้วเชื่อมต่อ localhost:7000 เพื่อตรวจ DOM, CSS และเครือข่าย", "The devtools server is on at 127.0.0.1:7000: in Firefox open about:debugging and connect to localhost:7000 to inspect the DOM, CSS and network")
         } else {
             self.w("ตรวจ DOM/CSS แบบเต็ม: เปิดเซิร์ฟเวอร์ devtools ในการตั้งค่า แล้วเปิดโปรแกรมใหม่", "To inspect the DOM and CSS in full: turn on the devtools server in the settings and start again")
         };
-        format!(
-            "<!doctype html><html><head><meta charset=\"utf-8\"><title>Console: {t}</title><style>body{{font:12px Consolas,monospace;margin:0;background:#fff;color:#1f2924}}\
-.top{{position:sticky;top:0;background:#f1f3f2;padding:8px 12px;border-bottom:1px solid #dde3e0;font:12px sans-serif}}.m{{padding:3px 12px;border-bottom:1px solid #f0f2f1;white-space:pre-wrap;word-break:break-all}}\
-.e{{background:#fdecea;color:#a3221a}}.w{{background:#fff8e1;color:#7a5900}}.r{{color:#056e4d}}form{{display:flex;padding:6px 12px;border-top:1px solid #dde3e0}}\
-input{{flex:1;font:12px Consolas,monospace;border:1px solid #cfd8d3;border-radius:4px;padding:4px}}a{{color:#056e4d}}</style></head><body>\
-<div class=\"top\"><b>Console</b> · {u} · <a href=\"page-console.html?do=refresh\">{rf}</a> · <a href=\"page-console.html?do=clear\">{cl}</a><br><small>{server}</small></div>{rows}\
-<form action=\"page-console.html\" onsubmit=\"location.href=this.getAttribute('action')+'?'+Array.prototype.map.call(this.querySelectorAll('input[name]'),function(i){{return encodeURIComponent(i.name)+'='+encodeURIComponent(i.value)}}).join('&');return false\"><input name=\"js\" placeholder=\"{ph}\" autofocus></form></body></html>\n",
-            t = esc(&title),
-            u = esc(&url),
-            rf = esc(self.w("อ่านใหม่", "Refresh")),
-            cl = esc(self.w("ล้าง", "Clear")),
-            ph = esc(self.w("พิมพ์ JavaScript แล้วกด Enter: รันในหน้านั้น", "Type JavaScript and press Enter: it runs in that page")),
-            server = esc(server),
-        )
+        // its look is pages/console.html, in the window's theme
+        let v = places::page_values(self.live.english(), &title)
+            .text("url", url)
+            .list("lines", lines)
+            .text("refresh", self.w("อ่านใหม่", "Refresh"))
+            .text("clear", self.w("ล้าง", "Clear"))
+            .text("hint", self.w("พิมพ์ JavaScript แล้วกด Enter: รันในหน้านั้น", "Type JavaScript and press Enter: it runs in that page"))
+            .text("server", server);
+        page::fill(places::PAGE_CONSOLE, &v).into_string()
     }
 
     /// The console page drawn again (in its own tab).

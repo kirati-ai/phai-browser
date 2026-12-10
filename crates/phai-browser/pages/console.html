@@ -1,0 +1,7 @@
+<!doctype html>
+<!-- The console of the tab looked at: its messages, what was run and its answers, and a line to run JavaScript
+     in that page (its form comes back as ?js=). Filled by browser.rs (phai_surface::page). -->
+<html lang="{lang}"><head><meta charset="utf-8"><title>Console: {title}</title><style>{theme}{style}</style></head>
+<body class="console"><div class="top"><b>Console</b> · {url} · <a href="page-console.html?do=refresh">{refresh}</a> · <a href="page-console.html?do=clear">{clear}</a><br><small>{server}</small></div>
+<template data-each="lines"><div class="m {kind}"><template data-if="level"><b>{level}</b> </template>{words}</div></template>
+<form action="page-console.html" onsubmit="location.href=this.getAttribute('action')+'?'+Array.prototype.map.call(this.querySelectorAll('input[name]'),function(i){return encodeURIComponent(i.name)+'='+encodeURIComponent(i.value)}).join('&');return false"><input name="js" placeholder="{hint}" autofocus></form></body></html>

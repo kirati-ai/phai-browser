@@ -78,193 +78,157 @@ pub fn global_setting(name: &str) -> Option<String> {
 }
 
 /// The settings page (Chrome's chrome://settings): each choice a link or a small form back to
-/// this page with `?key=value`, which the browser takes instead of loading (page.rs).
+/// this page with `?key=value`, which the browser takes instead of loading (page.rs). Its look is
+/// `pages/shell.html` and `pages/pages.css`; this gives only the words and the choices.
 pub fn settings_page(en: bool, get: &dyn Fn(&str) -> String, version: &str) -> String {
     let w = |th: &str, e: &str| if en { e.to_string() } else { th.to_string() };
-    let choice = |key: &str, now: &str, opts: &[(&str, &str, &str)]| -> String {
-        opts.iter()
-            .map(|(v, th, e)| {
-                let on = if *v == now { " class=\"on\"" } else { "" };
-                format!("<a{on} href=\"page-settings.html?{key}={v}\">{}</a>", escape(&w(th, e)))
-            })
-            .collect::<Vec<_>>()
-            .join("")
+    let choice = |key: &str, now: &str, opts: &[(&str, &str, &str)]| -> Vec<Values> {
+        opts.iter().map(|(v, th, e)| link(&format!("page-settings.html?{key}={v}"), &w(th, e), *v == now)).collect()
     };
-    let row = |label: String, body: String| format!("<div class=\"row item\"><span>{}</span><div class=\"seg\">{body}</div></div>", escape(&label));
+    let row = |label: String, choices: Vec<Values>| Values::new().text("label", label).list("choices", choices);
+    let field = |label: String, key: &str, now: &str| Values::new().text("label", label).text("field", key).text("value", now).list("choices", vec![]);
+    let act = |label: String, href: &str, words: String| row(label, vec![link(href, &words, false)]);
     let theme = choice("theme", &get("theme"), &[("light", "สว่าง", "Light"), ("dark", "มืด", "Dark"), ("phai", "มรกต", "Phai")]);
     let lang = choice("lang", &get("lang"), &[("th", "ไทย", "ไทย"), ("en", "English", "English")]);
     let start = choice("start", &get("start"), &[("blank", "หน้าว่าง", "A blank page"), ("restore", "หน้าที่เปิดค้างไว้", "Where I left off"), ("home", "หน้าที่ตั้งไว้", "A page I choose")]);
     let search = choice("search", &get("search"), &[("none", "ไม่ใช้", "None"), ("duckduckgo", "DuckDuckGo", "DuckDuckGo"), ("google", "Google", "Google"), ("bing", "Bing", "Bing")]);
     let zoom = choice("zoom", &get("zoom"), &[("0.9", "90%", "90%"), ("1", "100%", "100%"), ("1.1", "110%", "110%"), ("1.25", "125%", "125%")]);
     let picker = choice("picker", &global_setting("picker").unwrap_or_else(|| "1".into()), &[("1", "แสดง", "Show"), ("0", "ไม่แสดง", "Don't show")]);
-    let field = |key: &str, now: &str, ok: &str| format!("<form action=\"page-settings.html\" onsubmit=\"location.href=this.getAttribute('action')+'?'+Array.prototype.map.call(this.querySelectorAll('input[name]'),function(i){{return encodeURIComponent(i.name)+'='+encodeURIComponent(i.value)}}).join('&');return false\"><input name=\"{key}\" value=\"{}\"><button>{}</button></form>", escape(now), escape(ok));
-    let save = w("บันทึก", "Save");
     // each kind of file: offered in Windows (Default apps, "Open with") or not
     let offered = offered_kinds();
-    let kinds = crate::kinds::KINDS
+    let mut kinds: Vec<Values> = crate::kinds::KINDS
         .iter()
         .map(|(ext, th, e, _)| {
             let on = offered.iter().any(|o| o == ext);
-            let link = |v: u8, label: String| format!("<a{} href=\"page-settings.html?kind={ext}:{v}\">{}</a>", if on == (v == 1) { " class=\"on\"" } else { "" }, escape(&label));
-            row(format!(".{ext}  {}", w(th, e)), link(1, w("เปิดได้", "Offered")) + &link(0, w("ไม่", "No")))
+            row(format!(".{ext}  {}", w(th, e)), vec![link(&format!("page-settings.html?kind={ext}:1"), &w("เปิดได้", "Offered"), on), link(&format!("page-settings.html?kind={ext}:0"), &w("ไม่", "No"), !on)])
         })
-        .collect::<Vec<_>>()
-        .join("
-");
+        .collect();
+    kinds.push(act(w("แต่ละชนิดเปิดด้วยโปรแกรมใด เลือกเองได้ใน Windows", "Windows lets you choose what opens each kind"), "page-settings.html?do=default_apps", w("ตั้งเป็นโปรแกรมหลัก…", "Make it the default…")));
     // the sections, each a card, with their names in the column on the left (Chrome's settings)
-    let sections: Vec<(&str, String, Vec<String>)> = vec![
+    let sections: Vec<(&str, String, Vec<Values>)> = vec![
         ("appearance", w("หน้าตา", "Appearance"), vec![row(w("ธีม", "Theme"), theme), row(w("ภาษา", "Language"), lang), row(w("ซูมหน้าเว็บ", "Page zoom"), zoom)]),
-        ("startup", w("เมื่อเปิดโปรแกรม", "On start-up"), vec![row(w("เปิด", "Open"), start), row(w("หน้าที่ตั้งไว้", "The page I choose"), field("home", &get("home"), &save))]),
+        ("startup", w("เมื่อเปิดโปรแกรม", "On start-up"), vec![row(w("เปิด", "Open"), start), field(w("หน้าที่ตั้งไว้", "The page I choose"), "home", &get("home"))]),
         ("search", w("ค้นหาและดาวน์โหลด", "Search and downloads"), vec![
             row(w("เครื่องมือค้นหาในช่องที่อยู่", "Search engine in the address box"), search),
-            row(w("เก็บไฟล์ที่ดาวน์โหลดไว้ที่", "Save downloads in"), field("download_dir", &crate::download::folder().to_string_lossy(), &save)),
+            field(w("เก็บไฟล์ที่ดาวน์โหลดไว้ที่", "Save downloads in"), "download_dir", &crate::download::folder().to_string_lossy()),
         ]),
         ("you", w("คุณและโปรไฟล์", "You and profiles"), vec![
             row(w("แถบที่คั่นหน้า", "Bookmarks bar"), choice("bookmarks_bar", &get("bookmarks_bar"), &[("1", "แสดง", "Show"), ("0", "ไม่แสดง", "Don't show")])),
-            row(w("ที่คั่นหน้าจาก Chrome", "Bookmarks from Chrome"), format!("<a href=\"page-settings.html?do=import_chrome\">{}</a>", escape(&w("นำเข้า", "Import")))),
-            row(
-                format!("{} ({})", w("รหัสผ่านที่บันทึกไว้", "Saved passwords"), crate::passwords::load(&folder()).len()),
-                format!("<a href=\"page-settings.html?do=forget_passwords\">{}</a>", escape(&w("ลบทั้งหมด", "Delete all"))),
-            ),
-            row(w("โปรไฟล์นี้", "This profile"), format!("<span class=\"plain\">{}</span><a href=\"page-settings.html?do=profiles\">{}</a>", escape(&profile_name(&profile())), escape(&w("โปรไฟล์ทั้งหมด", "All profiles")))),
+            act(w("ที่คั่นหน้าจาก Chrome", "Bookmarks from Chrome"), "page-settings.html?do=import_chrome", w("นำเข้า", "Import")),
+            act(format!("{} ({})", w("รหัสผ่านที่บันทึกไว้", "Saved passwords"), crate::passwords::load(&folder()).len()), "page-settings.html?do=forget_passwords", w("ลบทั้งหมด", "Delete all")),
+            act(w("โปรไฟล์นี้", "This profile"), "page-settings.html?do=profiles", w("โปรไฟล์ทั้งหมด", "All profiles")).text("plain", profile_name(&profile())),
             row(w("หน้าเลือกโปรไฟล์ตอนเปิด", "Profile picker on start-up"), picker),
         ]),
-        ("files", w("ชนิดไฟล์", "Kinds of file"), {
-            let mut v = vec![kinds];
-            v.push(row(
-                w("แต่ละชนิดเปิดด้วยโปรแกรมใด เลือกเองได้ใน Windows", "Windows lets you choose what opens each kind"),
-                format!("<a href=\"page-settings.html?do=default_apps\">{}</a>", escape(&w("ตั้งเป็นโปรแกรมหลัก…", "Make it the default…"))),
-            ));
-            v
-        }),
+        ("files", w("ชนิดไฟล์", "Kinds of file"), kinds),
         ("sites", w("การอนุญาตของเว็บไซต์", "Site permissions"), site_rows(en)),
         ("safety", w("เว็บไซต์อันตราย", "Dangerous sites"), safety_rows(en)),
-        ("privacy", w("ความเป็นส่วนตัว", "Privacy"), vec![row(w("ประวัติ, cookie และข้อมูลเว็บ", "History, cookies and site data"), format!("<a href=\"page-settings.html?do=clear\">{}</a>", escape(&w("ล้างข้อมูลการท่องเว็บ…", "Delete browsing data…"))))]),
+        ("privacy", w("ความเป็นส่วนตัว", "Privacy"), vec![act(w("ประวัติ, cookie และข้อมูลเว็บ", "History, cookies and site data"), "page-settings.html?do=clear", w("ล้างข้อมูลการท่องเว็บ…", "Delete browsing data…"))]),
         ("developers", w("สำหรับนักพัฒนา", "For developers"), vec![row(w("เซิร์ฟเวอร์ devtools (127.0.0.1:7000; มีผลเมื่อเปิดโปรแกรมใหม่)", "Devtools server (127.0.0.1:7000; from the next start)"), choice("devtools", &get("devtools"), &[("1", "เปิด", "On"), ("0", "ปิด", "Off")]))]),
-        ("about", w("เกี่ยวกับ Phai Browser", "About Phai Browser"), vec![row(format!("Phai Browser {version}"), format!("<a href=\"page-settings.html?do=update\">{}</a>", escape(&w("ตรวจหารุ่นใหม่", "Check for updates"))))]),
+        ("about", w("เกี่ยวกับ Phai Browser", "About Phai Browser"), vec![act(format!("Phai Browser {version}"), "page-settings.html?do=update", w("ตรวจหารุ่นใหม่", "Check for updates"))]),
     ];
-    let nav: Vec<(String, String, &str, bool)> = sections
-        .iter()
-        .map(|(id, name, _)| (format!("#{id}"), name.clone(), section_icon(id), false))
-        .collect();
-    let main: String = sections
-        .iter()
-        .map(|(id, name, rows)| format!("<section class=\"card\" id=\"{id}\"><h2>{}</h2>{}</section>", escape(name), rows.join("")))
-        .collect();
-    shell(en, &w("การตั้งค่า", "Settings"), Some(&w("ค้นหาการตั้งค่า", "Search settings")), &nav, &main)
+    let nav = sections.iter().map(|(id, name, _)| nav_item(&format!("#{id}"), name, section_icon(id), false)).collect();
+    let cards = sections.into_iter().map(|(id, name, rows)| Values::new().text("id", id).text("heading", name).list("rows", rows)).collect();
+    shell(en, &w("การตั้งค่า", "Settings"), Some(&w("ค้นหาการตั้งค่า", "Search settings")), nav, cards)
 }
 
-/// The settings' rows of what sites may use (permissions.rs): each site's decisions, each to
-/// turn or take back, and one to take back all.
+/// A choice or an act of a settings row: where it goes, its words, whether it is the one chosen.
+fn link(href: &str, words: &str, on: bool) -> Values {
+    Values::new().text("href", href).text("words", words).text("on", if on { "on" } else { "" })
+}
+
+/// A row of words only.
+fn words_row(label: String) -> Values {
+    Values::new().text("label", label).list("choices", vec![])
+}
+
 /// The lists of sites known to harm (safelist.rs): how many, from which files, where to put more.
-fn safety_rows(en: bool) -> Vec<String> {
+fn safety_rows(en: bool) -> Vec<Values> {
     let w = |th: &str, e: &str| if en { e.to_string() } else { th.to_string() };
     let (count, files) = crate::safelist::counts();
-    let read_again = format!("<a href=\"page-settings.html?do=safelist\">{}</a>", escape(&w("อ่านรายชื่อใหม่", "Read the lists again")));
-    let mut rows = vec![format!(
-        "<div class=\"row item\"><span>{}</span><div class=\"seg\">{read_again}</div></div>",
-        escape(&if en { format!("{count} sites from {} lists, checked on this computer", files.iter().filter(|f| f.1 > 0).count()) } else { format!("{count} เว็บ จาก {} รายชื่อ ตรวจในเครื่องนี้ ไม่ส่งไปถามที่ใด", files.iter().filter(|f| f.1 > 0).count()) })
-    )];
+    let lists = files.iter().filter(|f| f.1 > 0).count();
+    let mut rows = vec![words_row(if en { format!("{count} sites from {lists} lists, checked on this computer") } else { format!("{count} เว็บ จาก {lists} รายชื่อ ตรวจในเครื่องนี้ ไม่ส่งไปถามที่ใด") })
+        .list("choices", vec![link("page-settings.html?do=safelist", &w("อ่านรายชื่อใหม่", "Read the lists again"), false)])];
     // the lists the browser fetches itself: whose, when last fetched, fetched again daily
-    let fetch_now = format!("<a href=\"page-settings.html?do=safelist_fetch\">{}</a>", escape(&w("ดาวน์โหลดตอนนี้", "Download now")));
     for feed in crate::safelist::FEEDS {
         let (file, when) = crate::safelist::fetched(feed);
         let n = files.iter().find(|f| f.0 == file).map(|f| f.1).unwrap_or(0);
         let date = when.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| thai_time(d.as_secs() + THAI_HOURS * 3600)).unwrap_or_else(|| w("ยังไม่ได้ดาวน์โหลด", "not downloaded yet"));
         let words = if en { format!("{} - {n} sites, {date}, fetched again each day", feed.source) } else { format!("{} - {n} เว็บ, {date}, ดาวน์โหลดใหม่ทุกวัน", feed.source) };
-        rows.push(format!("<div class=\"row item\"><span>{}</span><div class=\"seg\">{fetch_now}</div></div>", escape(&words)));
+        rows.push(words_row(words).list("choices", vec![link("page-settings.html?do=safelist_fetch", &w("ดาวน์โหลดตอนนี้", "Download now"), false)]));
     }
     let left = crate::safelist::left_out_count();
     if left > 0 {
-        rows.push(format!(
-            "<div class=\"row item\"><span>{}</span></div>",
-            escape(&if en { format!("{left} names of big services and shared platforms (such as docs.google.com) left out of the downloaded lists, so they are never blocked whole") } else { format!("ไม่นับ {left} ชื่อที่เป็นบริการใหญ่หรือแพลตฟอร์มที่หลายคนใช้ร่วมกัน (เช่น docs.google.com) จากรายชื่อที่ดาวน์โหลด จึงไม่ถูกบล็อกทั้งบริการ") })
-        ));
+        rows.push(words_row(if en { format!("{left} names of big services and shared platforms (such as docs.google.com) left out of the downloaded lists, so they are never blocked whole") } else { format!("ไม่นับ {left} ชื่อที่เป็นบริการใหญ่หรือแพลตฟอร์มที่หลายคนใช้ร่วมกัน (เช่น docs.google.com) จากรายชื่อที่ดาวน์โหลด จึงไม่ถูกบล็อกทั้งบริการ") }));
     }
     let fetched: Vec<PathBuf> = crate::safelist::FEEDS.iter().map(|f| crate::safelist::fetched(f).0).collect();
     for (file, n) in files.iter().filter(|f| f.1 > 0 && !fetched.contains(&f.0)) {
-        rows.push(format!("<div class=\"row item\"><span>{}</span><span>{}</span></div>", escape(&file.display().to_string()), escape(&format!("{n} {}", w("เว็บ", "sites")))));
+        rows.push(words_row(file.display().to_string()).text("count", format!("{n} {}", w("เว็บ", "sites"))));
     }
     let folder = folder().join("blocked");
-    rows.push(format!(
-        "<div class=\"row item\"><span>{}</span></div>",
-        escape(&if en { format!("Add a list: a .txt file, one site a line, in {}", folder.display()) } else { format!("เพิ่มรายชื่อ: ไฟล์ .txt หนึ่งเว็บต่อบรรทัด วางไว้ที่ {}", folder.display()) })
-    ));
+    rows.push(words_row(if en { format!("Add a list: a .txt file, one site a line, in {}", folder.display()) } else { format!("เพิ่มรายชื่อ: ไฟล์ .txt หนึ่งเว็บต่อบรรทัด วางไว้ที่ {}", folder.display()) }));
     rows
 }
 
-fn site_rows(en: bool) -> Vec<String> {
+/// The settings' rows of what sites may use (permissions.rs): each site's decisions, each to
+/// turn or take back, and one to take back all.
+fn site_rows(en: bool) -> Vec<Values> {
     let w = |th: &str, e: &str| if en { e.to_string() } else { th.to_string() };
     let all = crate::permissions::all();
     if all.is_empty() {
-        return vec![format!("<div class=\"row item\"><span>{}</span></div>", escape(&w("ยังไม่มีเว็บไซต์ใดขอใช้กล้อง ไมโครโฟน ตำแหน่ง หรือการแจ้งเตือน", "No site has asked for the camera, microphone, location or notifications yet")))];
+        return vec![words_row(w("ยังไม่มีเว็บไซต์ใดขอใช้กล้อง ไมโครโฟน ตำแหน่ง หรือการแจ้งเตือน", "No site has asked for the camera, microphone, location or notifications yet"))];
     }
-    let mut rows: Vec<String> = all
+    let mut rows: Vec<Values> = all
         .iter()
         .map(|k| {
-            let link = |act: &str, words: String, on: bool| format!("<a{} href=\"page-settings.html?perm={}\">{}</a>", if on { " class=\"on\"" } else { "" }, url_escape(&format!("{} {} {act}", k.origin, k.feature)), escape(&words));
+            let href = |act: &str| format!("page-settings.html?perm={}", url_escape(&format!("{} {} {act}", k.origin, k.feature)));
             let label = format!("{} · {}", crate::permissions::host(&k.origin), crate::permissions::name(&k.feature, en));
-            format!(
-                "<div class=\"row item\"><span>{}</span><div class=\"seg\">{}{}{}</div></div>",
-                escape(&label),
-                link("allow", w("อนุญาต", "Allow"), k.allow),
-                link("block", w("ไม่อนุญาต", "Block"), !k.allow),
-                link("forget", w("ลบ", "Remove"), false)
-            )
+            words_row(label).list("choices", vec![link(&href("allow"), &w("อนุญาต", "Allow"), k.allow), link(&href("block"), &w("ไม่อนุญาต", "Block"), !k.allow), link(&href("forget"), &w("ลบ", "Remove"), false)])
         })
         .collect();
-    rows.push(format!("<div class=\"row item\"><span>{}</span><div class=\"seg\"><a href=\"page-settings.html?perm={}\">{}</a></div></div>", escape(&w("ทุกเว็บไซต์", "Every site")), url_escape(" * forget"), escape(&w("ลบทั้งหมด", "Remove all"))));
+    rows.push(words_row(w("ทุกเว็บไซต์", "Every site")).list("choices", vec![link(&format!("page-settings.html?perm={}", url_escape(" * forget")), &w("ลบทั้งหมด", "Remove all"), false)]));
     rows
 }
 
-/// The icon of a section of the settings, from the shell's set.
-fn section_icon(id: &str) -> &'static str {
+/// The icon of a section of the settings, from Phai's icon set.
+fn section_icon(id: &str) -> Icon {
     match id {
-        "appearance" => ICON_PALETTE,
+        "appearance" => ICON_BRIGHTNESS,
         "startup" => ICON_POWER,
         "search" => ICON_SEARCH,
-        "you" => ICON_PERSON,
+        "you" => ICON_USER,
         "files" => ICON_FILE,
-        "privacy" | "sites" | "safety" => ICON_SHIELD,
-        "developers" => ICON_CODE,
-        _ => ICON_INFO,
+        "sites" => ICON_WEB,
+        "safety" => ICON_WARNING,
+        "privacy" => ICON_EYE_OFF,
+        "developers" => ICON_GRID,
+        _ => ICON_HELP,
     }
 }
 
 /// The profile picker (Chrome's "Who's using Chrome?"): a card for each profile, one to add, a
-/// guest window, and whether it shows as the program starts.
+/// guest window, and whether it shows as the program starts (`pages/profiles.html`).
 pub fn profiles_page(en: bool) -> String {
     let w = |th: &str, e: &str| if en { e.to_string() } else { th.to_string() };
-    let cards: String = profiles()
+    let cards = profiles()
         .iter()
         .map(|p| {
             let name = profile_name(p);
             let first: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
             let href = if p.is_empty() { "page-profiles.html?use=.".to_string() } else { format!("page-profiles.html?use={}", url_escape(p)) };
-            format!("<a class=\"p\" href=\"{href}\"><span class=\"av\">{}</span><span>{}</span></a>", escape(&first), escape(&name))
+            Values::new().text("href", href).text("first", first).text("name", name)
         })
         .collect();
     let picker_on = global_setting("picker").as_deref() != Some("0");
-    format!(
-        "<!doctype html><html lang=\"th\"><head><meta charset=\"utf-8\"><title>{t}</title><style>{STYLE}{PROFILES_STYLE}</style></head><body>\
-<h1 class=\"big\">{t}</h1><p class=\"sub\">{sub}</p><div class=\"ps\">{cards}\
-<form class=\"p add\" action=\"page-profiles.html\" onsubmit=\"location.href=this.getAttribute('action')+'?'+Array.prototype.map.call(this.querySelectorAll('input[name]'),function(i){{return encodeURIComponent(i.name)+'='+encodeURIComponent(i.value)}}).join('&');return false\"><span class=\"av\">+</span><input name=\"add\" placeholder=\"{addh}\"><button>{add}</button></form></div>\
-<p class=\"foot\"><a href=\"page-profiles.html?guest=1\">{guest}</a> · <a href=\"page-profiles.html?picker={pk}\">{pkw}</a></p></body></html>\n",
-        t = escape(&w("ใครกำลังใช้ Phai Browser", "Who's using Phai Browser?")),
-        sub = escape(&w("แต่ละโปรไฟล์มีบุ๊กมาร์ก ประวัติ การล็อกอิน และการตั้งค่าแยกกัน แยกงานกับเรื่องส่วนตัว หรือแบ่งให้คนในบ้าน", "Each profile keeps its own bookmarks, history, sign-ins and settings: for work and home, or for each person.")),
-        addh = escape(&w("ชื่อโปรไฟล์ใหม่", "New profile's name")),
-        add = escape(&w("เพิ่ม", "Add")),
-        guest = escape(&w("โหมดผู้เยี่ยมชม", "Guest mode")),
-        pk = if picker_on { "0" } else { "1" },
-        pkw = escape(&if picker_on { w("แสดงหน้านี้ตอนเปิด: เปิดอยู่ (กดเพื่อปิด)", "Show on start-up: on (click to turn off)") } else { w("แสดงหน้านี้ตอนเปิด: ปิดอยู่ (กดเพื่อเปิด)", "Show on start-up: off (click to turn on)") }),
-    )
+    let v = page_values(en, &w("ใครกำลังใช้ Phai Browser", "Who's using Phai Browser?"))
+        .list("profiles", cards)
+        .text("sub", w("แต่ละโปรไฟล์มีบุ๊กมาร์ก ประวัติ การล็อกอิน และการตั้งค่าแยกกัน แยกงานกับเรื่องส่วนตัว หรือแบ่งให้คนในบ้าน", "Each profile keeps its own bookmarks, history, sign-ins and settings: for work and home, or for each person."))
+        .text("add_hint", w("ชื่อโปรไฟล์ใหม่", "New profile's name"))
+        .text("add", w("เพิ่ม", "Add"))
+        .text("guest", w("โหมดผู้เยี่ยมชม", "Guest mode"))
+        .text("picker", if picker_on { "0" } else { "1" })
+        .text("picker_words", if picker_on { w("แสดงหน้านี้ตอนเปิด: เปิดอยู่ (กดเพื่อปิด)", "Show on start-up: on (click to turn off)") } else { w("แสดงหน้านี้ตอนเปิด: ปิดอยู่ (กดเพื่อเปิด)", "Show on start-up: off (click to turn on)") });
+    page::fill(PAGE_PROFILES, &v).into_string()
 }
-
-const PROFILES_STYLE: &str = "body{max-width:none;text-align:center;padding-top:70px}.big{font-size:26px;font-weight:500}.sub{color:#5c6c64;max-width:560px;margin:8px auto 30px;font-size:14px}\
-.ps{display:flex;gap:18px;justify-content:center;flex-wrap:wrap}.p{display:flex;flex-direction:column;align-items:center;gap:12px;width:190px;padding:22px 10px;background:#fff;border-radius:12px;box-shadow:0 1px 3px rgba(0,0,0,.12);color:#1f2924;font-size:14px}\
-.av{width:84px;height:84px;border-radius:50%;background:#d1fae5;color:#056e4d;font-size:36px;line-height:84px}.add{border:1px dashed #b9c6bf;box-shadow:none;background:none}\
-.add .av{background:#eef1ef;color:#5c6c64}.add input{width:150px;font:13px sans-serif;padding:4px;border:1px solid #d5ddd9;border-radius:6px}.add button{font:13px sans-serif;padding:4px 14px;border:0;border-radius:14px;background:#059669;color:#fff}\
-.foot{margin-top:40px;font-size:13px}";
 
 /// Words for a URL's query (Thai and spaces escaped).
 fn url_escape(s: &str) -> String {
@@ -361,9 +325,6 @@ pub fn worth_keeping(url: &str) -> bool {
     (url.starts_with("http://") || url.starts_with("https://") || url.starts_with("file:")) && !url.contains("/phai-browser/page-")
 }
 
-fn escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
-}
 
 /// Thailand's hours ahead of UTC: the times on the pages are Thai time.
 pub const THAI_HOURS: u64 = 7;
@@ -405,7 +366,7 @@ pub fn list_page(en: bool, which: List, places: &[Place], most: usize) -> String
         List::Downloads => (w("ดาวน์โหลด", "Downloads"), w("ค้นหาไฟล์ที่ดาวน์โหลด", "Search downloads"), w("ยังไม่มีไฟล์ที่ดาวน์โหลด", "No downloads yet")),
     };
     let today = (now() + THAI_HOURS * 3600) / 86400;
-    let mut cards: Vec<(String, String)> = Vec::new();
+    let mut cards: Vec<(String, Vec<Values>)> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut count = 0;
     for p in places.iter().rev() {
@@ -431,45 +392,32 @@ pub fn list_page(en: bool, which: List, places: &[Place], most: usize) -> String
             List::History => format!("{:02}.{:02}", local % 86400 / 3600, local % 3600 / 60),
             _ => thai_date(local),
         };
-        let row = format!(
-            "<a class=\"item\" href=\"{}\">{}<span class=\"t\"><b>{}</b><small>{}</small></span><span class=\"time\">{}</span></a>",
-            escape(&p.url),
-            icon_html(&p.url),
-            escape(&name),
-            escape(&short_address(&p.url)),
-            when
-        );
+        let row = icon_values(&p.url).text("url", p.url.clone()).text("name", name).text("address", short_address(&p.url)).text("when", when);
         match cards.last_mut() {
-            Some((h, rows)) if *h == heading => rows.push_str(&row),
-            _ => cards.push((heading, row)),
+            Some((h, rows)) if *h == heading => rows.push(row),
+            _ => cards.push((heading, vec![row])),
         }
     }
-    let main = if cards.is_empty() {
-        format!("<section class=\"card\"><p class=\"none\">{}</p></section>", escape(&empty))
+    let cards: Vec<Values> = if cards.is_empty() {
+        vec![Values::new().text("id", "").text("none", empty)]
     } else {
-        cards
-            .iter()
-            .map(|(h, rows)| {
-                let h = if h.is_empty() { String::new() } else { format!("<h2>{}</h2>", escape(h)) };
-                format!("<section class=\"card\">{h}{rows}</section>")
-            })
-            .collect()
+        cards.into_iter().map(|(h, rows)| Values::new().text("id", "").text("heading", h).list("places", rows)).collect()
     };
     let here = match which {
         List::History => "history",
         List::Bookmarks => "bookmarks",
         List::Downloads => "downloads",
     };
-    let nav: Vec<(String, String, &str, bool)> = [
-        ("history", w("ประวัติ", "History"), ICON_HISTORY),
+    let nav = [
+        ("history", w("ประวัติ", "History"), ICON_CLOCK),
         ("bookmarks", w("ที่คั่นหน้า", "Bookmarks"), ICON_BOOKMARK),
-        ("downloads", w("ดาวน์โหลด", "Downloads"), ICON_DOWNLOAD),
+        ("downloads", w("ดาวน์โหลด", "Downloads"), ICON_INSTALL),
         ("settings", w("การตั้งค่า", "Settings"), ICON_SETTINGS),
     ]
     .into_iter()
-    .map(|(id, name, icon)| (format!("page-nav.html?open={id}"), name, icon, id == here))
+    .map(|(id, name, icon)| nav_item(&format!("page-nav.html?open={id}"), &name, icon, id == here))
     .collect();
-    shell(en, &title, Some(&search), &nav, &main)
+    shell(en, &title, Some(&search), nav, cards)
 }
 
 /// A date as Thai people write it: day, month, Buddhist year.
@@ -485,85 +433,99 @@ fn short_address(url: &str) -> String {
     r.strip_prefix("www.").map(str::to_string).unwrap_or(r)
 }
 
-/// The frame of Phai Browser's own pages, as Chrome's own pages are in 2026: a bar with the
-/// logo, the page's name and a round search box that filters the rows as one types; a column of
-/// pages (or sections) on the left, the one shown lit; the contents in rounded cards. In the
-/// theme chosen (light, dark, Phai's emerald).
-fn shell(en: bool, title: &str, search: Option<&str>, nav: &[(String, String, &str, bool)], main: &str) -> String {
+// Phai Browser's own pages: files of this project (`pages/`, opened and edited in Phai Studio), filled
+// here with words and rows by Studio's phai_surface::page; their colours are the window's theme
+// (phai_surface::Theme::page_css), their icons Phai's own set (phai-os assets/icons).
+use phai_surface::page::{self, Html, Values};
+const PAGE_STYLE: &str = include_str!("../pages/pages.css");
+const PAGE_SHELL: &str = include_str!("../pages/shell.html");
+const PAGE_NEWTAB: &str = include_str!("../pages/newtab.html");
+const PAGE_PROFILES: &str = include_str!("../pages/profiles.html");
+const PAGE_CRASHED: &str = include_str!("../pages/crashed.html");
+const PAGE_BLOCKED: &str = include_str!("../pages/blocked.html");
+pub const PAGE_CONSOLE: &str = include_str!("../pages/console.html");
+
+/// Every page file, by name, for the test that checks them.
+#[cfg(test)]
+pub const PAGES: &[(&str, &str)] = &[("shell", PAGE_SHELL), ("newtab", PAGE_NEWTAB), ("profiles", PAGE_PROFILES), ("crashed", PAGE_CRASHED), ("blocked", PAGE_BLOCKED), ("console", PAGE_CONSOLE)];
+
+/// What every page of the browser's is given: its language, its name, the theme chosen and the look.
+pub fn page_values(en: bool, title: &str) -> Values {
+    let theme = chosen_theme();
+    Values::new().text("lang", if en { "en" } else { "th" }).text("title", title).html("theme", Html::trusted(theme.page_css())).html("style", Html::trusted(PAGE_STYLE))
+}
+
+/// An entry of the column on the left.
+fn nav_item(href: &str, name: &str, icon: Icon, on: bool) -> Values {
+    let t = chosen_theme();
+    Values::new().text("href", href).text("name", name).html("glyph", glyph(icon, if on { t.accent } else { t.dim })).text("on", if on { "on" } else { "" })
+}
+
+/// The frame of Phai Browser's own pages (`pages/shell.html`), as Chrome's own pages are in 2026: a
+/// bar with the logo, the page's name and a round search box that filters the rows as one types; a
+/// column of pages (or sections) on the left, the one shown lit; the contents in rounded cards.
+fn shell(en: bool, title: &str, search: Option<&str>, nav: Vec<Values>, cards: Vec<Values>) -> String {
     ensure_logo();
-    let theme = setting("theme").unwrap_or_default();
-    let search = search
-        .map(|hint| format!("<label class=\"search\">{}<input placeholder=\"{}\" oninput=\"filter(this.value)\" autofocus></label>", svg(ICON_SEARCH), escape(hint)))
-        .unwrap_or_default();
-    let nav: String = nav
-        .iter()
-        .map(|(href, name, icon, on)| format!("<a{} href=\"{}\">{}<span>{}</span></a>", if *on { " class=\"on\"" } else { "" }, escape(href), svg(icon), escape(name)))
-        .collect();
-    format!(
-        "<!doctype html><html lang=\"{lang}\"><head><meta charset=\"utf-8\"><title>{t}</title><link rel=\"icon\" href=\"icons/phai.png\"><style>{STYLE}</style></head>\
-<body class=\"{theme}\"><header><img class=\"logo\" src=\"icons/phai.png\" alt=\"\"><h1>{t}</h1>{search}</header>\
-<div class=\"wrap\"><nav>{nav}</nav><main>{main}</main></div>{FILTER}</body></html>\n",
-        lang = if en { "en" } else { "th" },
-        t = escape(title),
-        theme = escape(&theme),
-    )
+    let mut v = page_values(en, title).list("nav", nav).list("cards", cards).html("search_icon", glyph(ICON_SEARCH, chosen_theme().dim)).text("save", if en { "Save" } else { "บันทึก" });
+    if let Some(s) = search {
+        v = v.text("search", s);
+    }
+    page::fill(PAGE_SHELL, &v).into_string()
 }
 
-/// An icon of the shell's set (Material-style paths on a 24-unit box) as inline SVG.
-fn svg(path: &str) -> String {
-    format!("<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path fill-rule=\"evenodd\" d=\"{path}\"/></svg>")
+// Phai's icon set (phai-os assets/icons, the one Studio's menus draw): each drawn by Studio's phai-icon as
+// a picture in the colour it is wanted in (Servo does not give an inline SVG the page's size and colour).
+type Icon = (&'static str, &'static str);
+
+/// The theme chosen (light when none).
+fn chosen_theme() -> phai_surface::Theme {
+    setting("theme").and_then(|t| phai_surface::Theme::named(&t)).unwrap_or(phai_surface::Theme::LIGHT)
 }
 
-const ICON_SEARCH: &str = "M9.5 3a6.5 6.5 0 0 1 5.2 10.4l5.5 5.5-1.4 1.4-5.5-5.5A6.5 6.5 0 1 1 9.5 3zm0 2a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9z";
-const ICON_HISTORY: &str = "M13 3a9 9 0 0 0-9 9H1l4 4 4-4H6a7 7 0 1 1 2.1 5l-1.4 1.4A9 9 0 1 0 13 3zm-1 5v5l4.3 2.5.7-1.2-3.5-2.1V8z";
-const ICON_BOOKMARK: &str = "M17 3H7a2 2 0 0 0-2 2v16l7-3 7 3V5a2 2 0 0 0-2-2zm0 15-5-2.2L7 18V5h10z";
-const ICON_DOWNLOAD: &str = "M5 20h14v-2H5zm7-3 5-5h-3V4h-4v8H7z";
-const ICON_SETTINGS: &str = "M19.1 12.9a7 7 0 0 0 0-1.9l2.1-1.6-2-3.4-2.4 1a7 7 0 0 0-1.6-1L14.9 3h-3.8l-.4 2.1a7 7 0 0 0-1.6 1l-2.4-1-2 3.4 2.1 1.6a7 7 0 0 0 0 1.9l-2.1 1.6 2 3.4 2.4-1a7 7 0 0 0 1.6 1l.4 2.1h3.8l.4-2.1a7 7 0 0 0 1.6-1l2.4 1 2-3.4zM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z";
-const ICON_PALETTE: &str = "M12 3a9 9 0 0 0 0 18c.8 0 1.5-.7 1.5-1.5 0-.4-.2-.7-.4-1a1.5 1.5 0 0 1 1.1-2.5H16a5 5 0 0 0 5-5c0-4.4-4-8-9-8zm-5.5 9a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm3-4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm5 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm3 4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z";
-const ICON_POWER: &str = "M13 3h-2v10h2zm4.8 2.2-1.4 1.4A7 7 0 1 1 7.6 6.6L6.2 5.2A9 9 0 1 0 17.8 5.2z";
-const ICON_PERSON: &str = "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm0 2c-2.7 0-8 1.3-8 4v2h16v-2c0-2.7-5.3-4-8-4z";
-const ICON_FILE: &str = "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zm4 18H6V4h7v5h5z";
-const ICON_SHIELD: &str = "M12 2 4 5v6c0 5 3.4 9.7 8 11 4.6-1.3 8-6 8-11V5zm0 18c-3.5-1.2-6-4.9-6-9V6.3l6-2.2 6 2.2V11c0 4.1-2.5 7.8-6 9z";
-const ICON_CODE: &str = "M9.4 16.6 4.8 12l4.6-4.6L8 6l-6 6 6 6zm5.2 0 4.6-4.6-4.6-4.6L16 6l6 6-6 6z";
-const ICON_INFO: &str = "M11 7h2v2h-2zm0 4h2v6h-2zm1-9a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16z";
-const ICON_MORE: &str = "M12 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4zm0 2a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm0 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4z";
-const ICON_ADD: &str = "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6z";
+/// Phai's icon drawn in `colour` at 48 pixels (sharp at 200 %), kept in `icons/` under a name of its
+/// own (the icon, a hash of its drawing, the colour: a changed icon is drawn again), as an `<img>`.
+fn glyph(icon: Icon, colour: (u8, u8, u8)) -> Html {
+    let (name, svg) = icon;
+    let hash = svg.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    let file = format!("ui-{name}-{:08x}-{:02x}{:02x}{:02x}.png", hash as u32, colour.0, colour.1, colour.2);
+    let path = icon_dir().join(&file);
+    if !path.is_file() {
+        if let Ok(i) = phai_icon::read(svg, phai_icon::Kind::Icon) {
+            let _ = std::fs::create_dir_all(icon_dir());
+            let _ = std::fs::write(&path, phai_icon::png::encode(&phai_icon::draw::draw(&i, 48, 48, colour)));
+        }
+    }
+    Html::trusted(format!("<img class=\"glyph\" src=\"icons/{}\" alt=\"\">", page::escape(&file)))
+}
 
-/// The search box's filter: rows whose words do not hold what is typed are hidden, and cards left
-/// with none.
-const FILTER: &str = "<script>function filter(q){q=q.toLowerCase();var cards=document.querySelectorAll('.card');for(var i=0;i<cards.length;i++){var rows=cards[i].querySelectorAll('.item'),left=0;for(var j=0;j<rows.length;j++){var on=rows[j].textContent.toLowerCase().indexOf(q)>=0;rows[j].style.display=on?'':'none';if(on)left++}cards[i].style.display=(rows.length&&!left)?'none':''}}</script>";
+const WHITE: (u8, u8, u8) = (255, 255, 255);
+const ICON_SEARCH: Icon = ("search", include_str!("../../../../phai-os/assets/icons/search.svg"));
+const ICON_CLOCK: Icon = ("clock", include_str!("../../../../phai-os/assets/icons/clock.svg"));
+const ICON_BOOKMARK: Icon = ("bookmark", include_str!("../../../../phai-os/assets/icons/bookmark.svg"));
+const ICON_INSTALL: Icon = ("install", include_str!("../../../../phai-os/assets/icons/install.svg"));
+const ICON_SETTINGS: Icon = ("settings", include_str!("../../../../phai-os/assets/icons/settings.svg"));
+const ICON_BRIGHTNESS: Icon = ("brightness", include_str!("../../../../phai-os/assets/icons/brightness.svg"));
+const ICON_POWER: Icon = ("power", include_str!("../../../../phai-os/assets/icons/power.svg"));
+const ICON_USER: Icon = ("user", include_str!("../../../../phai-os/assets/icons/user.svg"));
+const ICON_FILE: Icon = ("file", include_str!("../../../../phai-os/assets/icons/file.svg"));
+const ICON_WEB: Icon = ("web", include_str!("../../../../phai-os/assets/icons/web.svg"));
+const ICON_WARNING: Icon = ("warning", include_str!("../../../../phai-os/assets/icons/warning.svg"));
+const ICON_EYE_OFF: Icon = ("eye-off", include_str!("../../../../phai-os/assets/icons/eye-off.svg"));
+const ICON_GRID: Icon = ("grid", include_str!("../../../../phai-os/assets/icons/grid.svg"));
+const ICON_HELP: Icon = ("help", include_str!("../../../../phai-os/assets/icons/help.svg"));
+const ICON_MORE: Icon = ("more", include_str!("../../../../phai-os/assets/icons/more.svg"));
+const ICON_ADD: Icon = ("add", include_str!("../../../../phai-os/assets/icons/add.svg"));
+const ICON_WINDOW: Icon = ("window", include_str!("../../../../phai-os/assets/icons/window.svg"));
+const ICON_KEY: Icon = ("key", include_str!("../../../../phai-os/assets/icons/key.svg"));
+const ICON_DISK: Icon = ("disk", include_str!("../../../../phai-os/assets/icons/disk.svg"));
 
-/// The look of Phai Browser's own pages: Chrome's of 2026 (Material 3: round search box,
-/// pill-shaped lit row in the column, cards with soft shadows, 14 px words), in Phai's emerald,
-/// with dark and emerald themes.
-const STYLE: &str = ":root{--bg:#f7f9f8;--surface:#fff;--text:#1d2320;--muted:#5d6a64;--line:#e5ebe8;--accent:#08775a;--soft:#d6f2e5;--hover:#edf2ef;--field:#eaf0ed;--shadow:0 1px 2px rgba(0,0,0,.06),0 1px 3px 1px rgba(0,0,0,.05)}\
-body.dark{--bg:#1c1f1e;--surface:#262a28;--text:#e5e9e7;--muted:#a2ada8;--line:#353a38;--accent:#6fdcae;--soft:#1f4537;--hover:#2f3432;--field:#2f3432;--shadow:none}\
-body.phai{--bg:#0e271f;--surface:#133126;--text:#e8f5ef;--muted:#9cc5b4;--line:#204638;--accent:#71e6b6;--soft:#1c5342;--hover:#1a3e31;--field:#1a3e31;--shadow:none}\
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px 'Noto Sans Thai','Segoe UI',sans-serif}a{color:inherit;text-decoration:none}\
-header{display:flex;align-items:center;gap:14px;height:64px;padding:0 20px}.logo{width:28px;height:28px}header h1{font-size:20px;font-weight:400;margin:0;width:222px}\
-.search{flex:1;max-width:720px;display:flex;align-items:center;gap:12px;height:46px;padding:0 18px;border-radius:23px;background:var(--field);color:var(--muted)}\
-.search svg{width:20px;height:20px;fill:currentColor;flex-shrink:0}.search input{flex:1;min-width:0;border:0;background:transparent;font:inherit;font-size:15px;color:var(--text);outline:0}\
-.wrap{display:flex;align-items:flex-start}nav{width:276px;flex-shrink:0;padding:4px 12px 24px;position:sticky;top:0}\
-nav a{display:flex;align-items:center;gap:16px;height:44px;padding:0 18px;border-radius:22px;margin-bottom:2px}nav a:hover{background:var(--hover)}\
-nav a.on{background:var(--soft);color:var(--accent);font-weight:500}nav svg{width:20px;height:20px;fill:currentColor;flex-shrink:0}\
-main{flex:1;min-width:0;max-width:880px;padding:4px 24px 48px}.card{background:var(--surface);border-radius:16px;box-shadow:var(--shadow);margin:0 0 16px;padding:6px 0;overflow:hidden}\
-.card h2{font-size:15px;font-weight:500;margin:0;padding:14px 24px 8px}.item{display:flex;align-items:center;gap:16px;min-height:52px;padding:8px 24px}a.item:hover{background:var(--hover)}\
-.fav{width:16px;height:16px;flex-shrink:0;border-radius:3px}.letter{display:inline-flex;align-items:center;justify-content:center;background:var(--soft);color:var(--accent);font-size:10px;font-weight:600}\
-.t{flex:1;min-width:0}.t b{display:block;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\
-.t small{display:block;color:var(--muted);font-size:12px;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.time{color:var(--muted);font-size:12px;flex-shrink:0}\
-.none{color:var(--muted);text-align:center;padding:36px 16px}.row{justify-content:space-between;border-top:1px solid var(--line)}.card h2+.row{border-top:0}\
-.seg{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}.seg a,.seg button{padding:7px 16px;border-radius:18px;border:1px solid var(--line);font:inherit;font-size:13px;color:var(--text);background:transparent}\
-.seg a:hover{background:var(--hover)}.seg a.on{background:var(--soft);border-color:var(--soft);color:var(--accent);font-weight:500}.seg .plain{color:var(--muted)}\
-.seg form{display:flex;gap:8px}.seg input{font:inherit;font-size:13px;padding:7px 14px;border:1px solid var(--line);border-radius:18px;width:320px;background:var(--surface);color:var(--text)}\
-.seg button{background:var(--accent);border-color:var(--accent);color:var(--surface)}p{line-height:1.7}";
-
-/// The site icon of an address in a row: its icon as kept (`icons/<host>.png`), or the host's
-/// first letter in a small square.
-fn icon_html(url: &str) -> String {
+/// A row's site icon: its icon as kept (`icons/<host>.png`, as `favicon`), or the host's first
+/// letter (as `letter`).
+fn icon_values(url: &str) -> Values {
     match host_of(url) {
-        Some(h) if icon_dir().join(format!("{h}.png")).is_file() => format!("<img class=\"fav\" src=\"icons/{}.png\" alt=\"\">", escape(&h)),
-        Some(h) => format!("<span class=\"fav letter\">{}</span>", escape(&h.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default())),
-        None => format!("<span class=\"fav letter\">{}</span>", if url.starts_with("file:") { "F" } else { "·" }),
+        Some(h) if icon_dir().join(format!("{h}.png")).is_file() => Values::new().text("favicon", format!("icons/{h}.png")),
+        Some(h) => Values::new().text("letter", h.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()),
+        None => Values::new().text("letter", if url.starts_with("file:") { "F" } else { "·" }),
     }
 }
 
@@ -601,17 +563,21 @@ pub fn icon_of(url: &str) -> Vec<u8> {
         .unwrap_or_default()
 }
 
-/// Phai Browser's own icon for its own pages (`icons/phai.png`, 32 pixels), drawn once from the
-/// logo by Phai Studio's phai-icon.
+/// Phai Browser's own icon for its own pages, drawn once from the logo by Phai Studio's phai-icon:
+/// `icons/phai.png` (32 pixels) and the new tab's `icons/phai-big.png` (224, shown at 112, sharp at
+/// 200 %); drawn again when the logo changes (its length kept beside them, `phai.logo`).
 fn ensure_logo() {
-    let file = icon_dir().join("phai.png");
-    if file.is_file() {
+    let svg = include_str!("../../../assets/phai-browser-logo.svg");
+    let mark = icon_dir().join("phai.logo");
+    let stamp = svg.len().to_string();
+    if std::fs::read_to_string(&mark).ok().as_deref() == Some(stamp.as_str()) && icon_dir().join("phai-big.png").is_file() {
         return;
     }
-    let svg = include_str!("../../../assets/phai-browser-logo.svg");
     if let Ok(logo) = phai_icon::read(svg, phai_icon::Kind::Logo) {
         let _ = std::fs::create_dir_all(icon_dir());
-        let _ = std::fs::write(file, phai_icon::png::encode(&phai_icon::draw::draw(&logo, 32, 32, (0, 0, 0))));
+        let _ = std::fs::write(icon_dir().join("phai.png"), phai_icon::png::encode(&phai_icon::draw::draw(&logo, 32, 32, (0, 0, 0))));
+        let _ = std::fs::write(icon_dir().join("phai-big.png"), phai_icon::png::encode(&phai_icon::draw::draw(&logo, 224, 224, (0, 0, 0))));
+        let _ = std::fs::write(mark, stamp);
     }
 }
 
@@ -676,87 +642,65 @@ pub fn change_shortcuts(add: Option<(&str, &str)>, edit: Option<(&str, &str, &st
     let _ = std::fs::write(folder().join("shortcuts.txt"), list.iter().map(line).collect::<String>());
 }
 
-/// The new tab page (Chrome's): the logo, a round box to search or type an address, and the
-/// shortcuts, each a tile with its site's icon; one to add more; each with ⋮ to edit or remove it.
+/// The new tab page (`pages/newtab.html`): the logo in 3D, "Phai Browser" and what it is, a round
+/// box to search or type an address, the shortcuts (each a tile with its site's icon, ⋮ to edit or
+/// remove it, one to add more), and what keeps the person safe, with this computer's own numbers.
 pub fn newtab_page(en: bool) -> String {
     ensure_logo();
     let w = |th: &str, e: &str| if en { e.to_string() } else { th.to_string() };
-    let theme = setting("theme").unwrap_or_default();
     let list = shortcuts();
-    let mut tiles: String = list
+    let tiles: Vec<Values> = list
         .iter()
         .map(|p| {
             let name = if p.title.trim().is_empty() { host_of(&p.url).unwrap_or_else(|| p.url.clone()) } else { p.title.clone() };
-            let icon = match host_of(&p.url) {
-                Some(h) if icon_dir().join(format!("{h}.png")).is_file() => format!("<img src=\"icons/{}.png\" alt=\"\">", escape(&h)),
-                Some(h) => format!("<span class=\"letter\">{}</span>", escape(&h.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default())),
-                None => "<span class=\"letter\">·</span>".into(),
-            };
-            format!(
-                "<div class=\"tile\"><a class=\"go\" href=\"{u}\"><span class=\"ic\">{icon}</span><span class=\"nm\">{n}</span></a>\
-<button class=\"more\" title=\"{more}\" onclick=\"edit(this,'{ju}','{jn}')\">{dots}</button></div>",
-                u = escape(&p.url),
-                n = escape(&name),
-                ju = escape(&js(&p.url)),
-                jn = escape(&js(&name)),
-                more = escape(&w("แก้ไขหรือนำออก", "Edit or remove")),
-                dots = svg(ICON_MORE),
-            )
+            icon_values(&p.url).text("url", p.url.clone()).text("name", name)
         })
         .collect();
-    if list.len() < 10 {
-        tiles.push_str(&format!(
-            "<div class=\"tile\"><a class=\"go\" href=\"#\" onclick=\"edit(null,'','');return false\"><span class=\"ic add\">{}</span><span class=\"nm\">{}</span></a></div>",
-            svg(ICON_ADD),
-            escape(&w("เพิ่มทางลัด", "Add shortcut"))
-        ));
+    let (sites, _) = crate::safelist::counts();
+    let sites = thousands(sites);
+    let shields = vec![
+        shield("", ICON_WINDOW, w("แต่ละเว็บแยกกล่อง", "Each site in its own box"), w("ทุกเว็บไซต์ทำงานในโปรเซสของตัวเอง แยกกันอย่างเข้มงวด เว็บหนึ่งล้มไม่ลามไปเว็บอื่น", "Every site runs in a process of its own, strictly apart: one falling never takes another")),
+        shield("red", ICON_WARNING, w("กันเว็บอันตราย", "Dangerous sites stopped"), if en { format!("{sites} sites on the lists, checked on this computer, updated daily") } else { format!("{sites} เว็บในรายชื่อ ตรวจในเครื่องนี้ อัปเดตทุกวัน") }),
+        shield("gold", ICON_KEY, w("อัปเดตที่มีลายเซ็น", "Signed updates"), w("รับเฉพาะรุ่นใหม่ที่ผู้สร้างลงลายเซ็นไว้ ของปลอมติดตั้งไม่ได้", "Only new versions signed by their maker install: a fake cannot")),
+        shield("blue", ICON_DISK, w("ข้อมูลอยู่ในเครื่องคุณ", "Your data stays here"), w("ประวัติ ที่คั่นหน้า และรหัสผ่าน เก็บในเครื่องนี้ ไม่ส่งไปที่ใด", "History, bookmarks and passwords are kept on this computer, sent nowhere")),
+    ];
+    let v = page_values(en, &w("แท็บใหม่", "New tab"))
+        .text("tagline", w("เบราว์เซอร์ของไผ่ · ปลอดภัย เป็นส่วนตัว ภาษาไทยมาก่อน", "Phai's browser · safe, private, Thai first"))
+        .html("search_icon", glyph(ICON_SEARCH, chosen_theme().dim))
+        .text("hint", w("ค้นหาหรือพิมพ์ที่อยู่เว็บ", "Search or type a web address"))
+        .list("tiles", tiles)
+        .flag("can_add", list.len() < 10)
+        .html("more_icon", glyph(ICON_MORE, chosen_theme().dim))
+        .html("add_icon", glyph(ICON_ADD, chosen_theme().text))
+        .text("more", w("แก้ไขหรือนำออก", "Edit or remove"))
+        .text("add_title", w("เพิ่มทางลัด", "Add shortcut"))
+        .text("edit_title", w("แก้ไขทางลัด", "Edit shortcut"))
+        .list("shields", shields)
+        .text("foot", if en { format!("Phai Browser {} · the Servo engine, written in Rust · free to use, learn from and build on", env!("CARGO_PKG_VERSION")) } else { format!("Phai Browser {} · เครื่องยนต์ Servo เขียนด้วย Rust · วิทยาทาน ใช้ เรียน และต่อยอดได้ฟรี", env!("CARGO_PKG_VERSION")) })
+        .text("name_word", w("ชื่อ", "Name"))
+        .text("remove", w("นำออก", "Remove"))
+        .text("cancel", w("ยกเลิก", "Cancel"))
+        .text("done", w("เสร็จ", "Done"));
+    page::fill(PAGE_NEWTAB, &v).into_string()
+}
+
+/// One of the new tab's guards: its sphere's colour ("" the theme's accent), icon, name and words.
+fn shield(colour: &str, icon: Icon, name: String, words: String) -> Values {
+    Values::new().text("colour", colour).html("glyph", glyph(icon, WHITE)).text("name", name).text("words", words)
+}
+
+/// 387654 as 387,654.
+fn thousands(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
     }
-    format!(
-        "<!doctype html><html lang=\"{lang}\"><head><meta charset=\"utf-8\"><title>{t}</title><link rel=\"icon\" href=\"icons/phai.png\"><style>{STYLE}{NEWTAB_STYLE}</style></head>\
-<body class=\"{theme}\"><div class=\"nt\"><img class=\"big\" src=\"icons/phai.png\" alt=\"\"><h1>Phai</h1>\
-<form class=\"search\" onsubmit=\"location.href='page-nav.html?go='+encodeURIComponent(this.q.value);return false\">{sicon}<input name=\"q\" placeholder=\"{hint}\" autofocus></form>\
-<div class=\"tiles\">{tiles}</div></div>\
-<div class=\"dlg\" id=\"dlg\"><form onsubmit=\"save();return false\"><h2 id=\"dt\">{addt}</h2><label>{namew}<input id=\"dn\"></label><label>{urlw}<input id=\"du\"></label>\
-<div class=\"acts\"><button type=\"button\" class=\"ghost\" id=\"drm\" onclick=\"rm()\">{rmw}</button><span></span><button type=\"button\" class=\"ghost\" onclick=\"closeDlg()\">{cancel}</button><button>{done}</button></div></form></div>\
-<script>var from='';function edit(b,u,n){{from=u;document.getElementById('dt').textContent=u?'{editt}':'{addt}';document.getElementById('dn').value=n;document.getElementById('du').value=u;\
-document.getElementById('drm').style.visibility=u?'visible':'hidden';document.getElementById('dlg').className='dlg open';document.getElementById('dn').focus()}}\
-function closeDlg(){{document.getElementById('dlg').className='dlg'}}function q(s){{return encodeURIComponent(s)}}\
-function save(){{var n=document.getElementById('dn').value,u=document.getElementById('du').value;location.href=from?'page-nav.html?edit='+q(from)+'&name='+q(n)+'&url='+q(u):'page-nav.html?add='+q(u)+'&name='+q(n)}}\
-function rm(){{location.href='page-nav.html?remove='+q(from)}}</script></body></html>\n",
-        lang = if en { "en" } else { "th" },
-        t = escape(&w("แท็บใหม่", "New tab")),
-        theme = escape(&theme),
-        sicon = svg(ICON_SEARCH),
-        hint = escape(&w("ค้นหาหรือพิมพ์ที่อยู่เว็บ", "Search or type a web address")),
-        addt = escape(&js(&w("เพิ่มทางลัด", "Add shortcut"))),
-        editt = escape(&js(&w("แก้ไขทางลัด", "Edit shortcut"))),
-        namew = escape(&w("ชื่อ", "Name")),
-        urlw = escape(&w("URL", "URL")),
-        rmw = escape(&w("นำออก", "Remove")),
-        cancel = escape(&w("ยกเลิก", "Cancel")),
-        done = escape(&w("เสร็จ", "Done")),
-    )
+    out
 }
-
-/// Words put in a JavaScript string between single quotes.
-fn js(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('\'', "\\'")
-}
-
-const NEWTAB_STYLE: &str = ".nt{display:flex;flex-direction:column;align-items:center;padding-top:14vh}.nt .big{width:72px;height:72px}.nt h1{font-size:30px;font-weight:400;margin:10px 0 26px;letter-spacing:.5px}\
-.nt .search{width:584px;max-width:90vw;flex:none;height:48px;border-radius:24px;background:var(--surface);box-shadow:0 1px 6px rgba(32,33,36,.18);color:var(--muted)}body.dark .nt .search,body.phai .nt .search{background:var(--field);box-shadow:none}\
-.tiles{display:flex;flex-wrap:wrap;justify-content:center;width:600px;max-width:94vw;margin-top:34px}.tile{position:relative;width:112px;height:112px;border-radius:8px}.tile:hover{background:var(--hover)}\
-.go{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;width:100%;height:100%;padding:0 8px}\
-.ic{display:flex;align-items:center;justify-content:center;width:48px;height:48px;border-radius:24px;background:var(--field)}.ic img{width:24px;height:24px}\
-.ic .letter{width:24px;height:24px;border-radius:12px;font-size:13px}.ic.add svg{width:24px;height:24px;fill:var(--text)}\
-.nm{font-size:13px;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\
-.more{position:absolute;top:2px;right:2px;width:28px;height:28px;border:0;border-radius:14px;background:transparent;display:none;padding:4px}.tile:hover .more{display:block}.more:hover{background:var(--line)}\
-.more svg{width:20px;height:20px;fill:var(--muted)}\
-.dlg{display:none;position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.32);align-items:center;justify-content:center}.dlg.open{display:flex}\
-.dlg form{width:340px;background:var(--surface);border-radius:12px;padding:20px 24px;box-shadow:0 4px 18px rgba(0,0,0,.25)}.dlg h2{font-size:18px;font-weight:400;margin:0 0 16px}\
-.dlg label{display:block;font-size:12px;color:var(--muted);margin-bottom:14px}.dlg input{display:block;width:100%;margin-top:6px;font:inherit;font-size:14px;padding:9px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text)}\
-.acts{display:flex;align-items:center;gap:8px}.acts span{flex:1}.acts button{font:inherit;font-size:13px;padding:8px 18px;border-radius:18px;border:0;background:var(--accent);color:var(--surface)}\
-.acts .ghost{background:transparent;color:var(--accent);border:1px solid var(--line)}";
 
 /// The files in `dir` (downloads), as places: newest last, each its file's address and name.
 pub fn files(dir: &Path) -> Vec<Place> {
@@ -777,12 +721,13 @@ pub fn files(dir: &Path) -> Vec<Place> {
 
 /// The page "เกี่ยวกับ Phai Browser".
 pub fn about(version: &str) -> String {
-    let main = format!(
-        "<section class=\"card\"><div class=\"item\"><img class=\"fav\" style=\"width:40px;height:40px\" src=\"icons/phai.png\" alt=\"\"><span class=\"t\"><b>Phai Browser {v}</b>\
-<small>เปลือกของไผ่ (Rust ออกแบบด้วย Phai Studio) บนเครื่องยนต์ Servo (Rust, MPL 2.0)</small><small>Monrak Net · วิทยาทาน ใช้ เรียน และต่อยอดได้ฟรี</small></span></div></section>",
-        v = escape(version)
-    );
-    shell(false, "เกี่ยวกับ Phai Browser", None, &[], &main)
+    let card = Values::new()
+        .text("id", "")
+        .flag("about", true)
+        .text("version", version)
+        .text("about", "เปลือกของไผ่ (Rust ออกแบบด้วย Phai Studio) บนเครื่องยนต์ Servo (Rust, MPL 2.0)")
+        .text("maker", "Monrak Net · วิทยาทาน ใช้ เรียน และต่อยอดได้ฟรี");
+    shell(false, "เกี่ยวกับ Phai Browser", None, vec![], vec![card])
 }
 
 /// A setting kept in `settings.txt` beside the history (`name=value` a line), if set.
@@ -802,50 +747,38 @@ pub fn set_setting(name: &str, value: &str) -> std::io::Result<()> {
 }
 
 /// The page a tab shows when its page failed (its process ended or it broke; Chrome's "Aw,
-/// Snap!"): what happened, that the other tabs go on, a button to load it again, and what Servo
-/// said under "details". One page for every tab: the address and the reason are in its query
-/// (`?u=...&r=...`), put in by its script as text, never as HTML; the button goes only to a web
-/// page or a file.
+/// Snap!", `pages/crashed.html`): what happened, that the other tabs go on, a button to load it
+/// again, and what Servo said under "details". One page for every tab: the address and the reason
+/// are in its query (`?u=...&r=...`), put in by its script as text, never as HTML; the button goes
+/// only to a web page or a file.
 pub fn crashed_page(en: bool) -> String {
     let w = |th: &str, e: &str| if en { e.to_string() } else { th.to_string() };
-    format!(
-        "<!doctype html><html lang=\"{lang}\"><head><meta charset=\"utf-8\"><title>{t}</title><style>{STYLE}{CRASHED_STYLE}</style></head><body><div class=\"cr\"><div class=\"face\">:(</div><h1>{t}</h1><p class=\"sub\">{sub}</p><p class=\"at\" id=\"at\"></p><p><a class=\"btn\" id=\"again\" hidden>{again}</a></p><details><summary>{more}</summary><pre id=\"why\"></pre></details></div><script>(function(){{var q=new URLSearchParams(location.search),u=q.get('u')||'',r=q.get('r')||'';document.getElementById('at').textContent=u;document.getElementById('why').textContent=r;if(/^(https?|file):/i.test(u)){{var a=document.getElementById('again');a.href=u;a.hidden=false}}}})()</script></body></html>
-",
-        lang = if en { "en" } else { "th" },
-        t = escape(&w("หน้านี้หยุดทำงาน", "This page stopped working")),
-        sub = escape(&w("เกิดปัญหาระหว่างแสดงหน้าเว็บนี้ แท็บอื่นยังทำงานตามปกติ ลองโหลดใหม่อีกครั้ง", "Something went wrong while showing this page. Your other tabs are fine. Try loading it again.")),
-        again = escape(&w("โหลดใหม่", "Reload")),
-        more = escape(&w("รายละเอียด", "Details")),
-    )
+    let v = page_values(en, &w("หน้านี้หยุดทำงาน", "This page stopped working"))
+        .text("sub", w("เกิดปัญหาระหว่างแสดงหน้าเว็บนี้ แท็บอื่นยังทำงานตามปกติ ลองโหลดใหม่อีกครั้ง", "Something went wrong while showing this page. Your other tabs are fine. Try loading it again."))
+        .text("again", w("โหลดใหม่", "Reload"))
+        .text("more", w("รายละเอียด", "Details"));
+    page::fill(PAGE_CRASHED, &v).into_string()
 }
-
-const CRASHED_STYLE: &str = ".cr{max-width:560px;margin:14vh auto 0;padding:0 20px}.face{font-size:40px;color:#08775a;margin-bottom:14px}.cr h1{font-size:22px;font-weight:500;margin:0 0 8px}.sub{color:#5d6a64;font-size:14px;margin:0 0 6px}.at{color:#5d6a64;font-size:12px;word-break:break-all;margin:0 0 20px}.btn{display:inline-block;background:#08775a;color:#fff;border-radius:16px;padding:7px 18px;font-size:13px;text-decoration:none}.btn:hover{background:#06604a}details{margin-top:26px;font-size:12px;color:#5d6a64}pre{white-space:pre-wrap;word-break:break-all;background:#eaf0ed;border-radius:6px;padding:8px}";
 
 /// The page a tab shows instead of a site known to harm (safelist.rs; Chrome's red "Dangerous
-/// site"): what it is, a button back to safety, and under "details" a way on for one who knows.
-/// One page for every tab: the address and the site are in its query (`?u=...&s=...`), put in as
-/// text; going on goes only to a web address, through the browser (`?go_on=`), which lets that
-/// site through until the window closes.
+/// site", `pages/blocked.html`): what it is, a button back to safety, and under "details" a way on
+/// for one who knows. One page for every tab: the address and the site are in its query
+/// (`?u=...&s=...`), put in as text; going on goes only to a web address, through the browser
+/// (`?go_on=`), which lets that site through until the window closes.
 pub fn blocked_page(en: bool) -> String {
     let w = |th: &str, e: &str| if en { e.to_string() } else { th.to_string() };
-    format!(
-        "<!doctype html><html lang=\"{lang}\"><head><meta charset=\"utf-8\"><title>{t}</title><style>{STYLE}{CRASHED_STYLE}{BLOCKED_STYLE}</style></head><body class=\"danger\"><div class=\"cr\"><div class=\"face\">⚠</div><h1 id=\"t\">{t}</h1><p class=\"sub\" id=\"sub\">{sub}</p><template id=\"soft\"><b>{t2}</b><i>{sub2}</i></template><p class=\"at\" id=\"at\"></p><p><a class=\"btn\" href=\"?back=1\">{back}</a></p><details><summary>{more}</summary><p>{why}</p><p><a id=\"on\" class=\"on\" data-soft=\"{on2}\" hidden>{on}</a></p></details></div><script>(function(){{var q=new URLSearchParams(location.search),u=q.get('u')||'',s=q.get('s')||'';document.getElementById('at').textContent=u;if(/^(https?|wss?):/i.test(u)){{var a=document.getElementById('on');a.href='?go_on='+encodeURIComponent(u)+'&s='+encodeURIComponent(s);a.hidden=false;if(q.get('k')==='soft'){{var f=document.getElementById('soft').content;document.getElementById('t').textContent=document.title=f.querySelector('b').textContent;document.getElementById('sub').textContent=f.querySelector('i').textContent;document.body.className='caution';a.textContent=a.dataset.soft;document.querySelector('.cr').insertBefore(a,document.querySelector('details'))}}}}}})()</script></body></html>
-",
-        lang = if en { "en" } else { "th" },
-        t = escape(&w("เว็บไซต์นี้อันตราย", "Dangerous site")),
-        sub = escape(&w("เว็บไซต์นี้อยู่ในรายชื่อเว็บที่หลอกลวง แพร่ไวรัส หรือขโมยข้อมูล Phai Browser จึงไม่เปิดให้", "This site is on a list of sites that deceive, spread malware or steal information, so Phai Browser did not open it.")),
-        back = escape(&w("กลับไปที่ปลอดภัย", "Back to safety")),
-        more = escape(&w("รายละเอียด", "Details")),
-        why = escape(&w("รายชื่อนี้เก็บไว้ในเครื่องนี้ (ดูได้ในการตั้งค่า) ไม่มีการส่งเว็บที่คุณเปิดไปถามที่ใด", "The list is kept on this computer (see Settings); the sites you visit are not sent anywhere to be checked.")),
-        on = escape(&w("ไปที่เว็บนี้ต่อ (ไม่แนะนำ)", "Visit this site anyway (not recommended)")),
+    let v = page_values(en, &w("เว็บไซต์นี้อันตราย", "Dangerous site"))
+        .text("sub", w("เว็บไซต์นี้อยู่ในรายชื่อเว็บที่หลอกลวง แพร่ไวรัส หรือขโมยข้อมูล Phai Browser จึงไม่เปิดให้", "This site is on a list of sites that deceive, spread malware or steal information, so Phai Browser did not open it."))
+        .text("back", w("กลับไปที่ปลอดภัย", "Back to safety"))
+        .text("more", w("รายละเอียด", "Details"))
+        .text("why", w("รายชื่อนี้เก็บไว้ในเครื่องนี้ (ดูได้ในการตั้งค่า) ไม่มีการส่งเว็บที่คุณเปิดไปถามที่ใด", "The list is kept on this computer (see Settings); the sites you visit are not sent anywhere to be checked."))
+        .text("on", w("ไปที่เว็บนี้ต่อ (ไม่แนะนำ)", "Visit this site anyway (not recommended)"))
         // a public body's own site broken into (safelist::soft): a warning to pass at once
-        t2 = escape(&w("เว็บไซต์นี้อาจถูกเจาะ", "This site may have been broken into")),
-        sub2 = escape(&w("เว็บนี้เป็นของหน่วยงานจริง แต่มีรายงานว่ามีหน้าหลอกลวงฝากอยู่ ถ้าเข้าต่อ อย่ากรอกรหัสผ่าน เลขบัตร หรือข้อมูลส่วนตัว", "This is a real organisation's site, but pages that deceive were reported on it. If you go on, do not type passwords, card numbers or personal details.")),
-        on2 = escape(&w("ไปต่ออย่างระวัง", "Go on carefully")),
-    )
+        .text("soft_title", w("เว็บไซต์นี้อาจถูกเจาะ", "This site may have been broken into"))
+        .text("soft_sub", w("เว็บนี้เป็นของหน่วยงานจริง แต่มีรายงานว่ามีหน้าหลอกลวงฝากอยู่ ถ้าเข้าต่อ อย่ากรอกรหัสผ่าน เลขบัตร หรือข้อมูลส่วนตัว", "This is a real organisation's site, but pages that deceive were reported on it. If you go on, do not type passwords, card numbers or personal details."))
+        .text("soft_on", w("ไปต่ออย่างระวัง", "Go on carefully"));
+    page::fill(PAGE_BLOCKED, &v).into_string()
 }
-
-const BLOCKED_STYLE: &str = "body.caution{background:#fdf6e3}.caution .face{color:#a15c00}.caution .on{display:inline-block;margin:0 0 12px;font-size:13px;color:#a15c00}body.danger{background:#fbeeee}.danger .face{color:#b3261e}.danger .btn{background:#b3261e}.danger .btn:hover{background:#8c1d18}.on{color:#b3261e;font-size:12px}";
 
 /// The warning page's address for a tab sent to `url`, listed as `site`.
 pub fn blocked_address(en: bool, url: &str, site: &str) -> Option<url::Url> {
@@ -947,6 +880,48 @@ mod tests {
         assert!(html.contains("https://b/?x=1&amp;y=&lt;2&gt;"), "escaped");
         assert!(list_page(false, List::Bookmarks, &[], 100).contains("ยังไม่มีที่คั่นหน้า"));
         assert!(!worth_keeping("file:///home/x/.local/share/phai-browser/page-history.html") && worth_keeping("https://a/"));
+    }
+
+    #[test]
+    fn own_pages_are_files_filled_whole() {
+        // the pages draw their icons into the profile: a test's own folder, never the person's
+        if std::env::var_os("PHAI_BROWSER_HOME").is_none() {
+            std::env::set_var("PHAI_BROWSER_HOME", std::env::temp_dir().join("phai-browser-test-pages"));
+        }
+        // every page file well formed, and every {name} it asks for given (none left on the page)
+        for (name, t) in PAGES {
+            assert!(page::problems(t).is_empty(), "{name}: {:?}", page::problems(t));
+        }
+        let get = |_: &str| String::new();
+        let p = |when, url: &str, title: &str| Place { when, url: url.into(), title: title.into() };
+        let filled = [
+            ("settings", settings_page(false, &get, "9.9")),
+            ("history", list_page(true, List::History, &[p(1, "https://a/", "A")], 10)),
+            ("empty", list_page(false, List::Downloads, &[], 10)),
+            ("about", about("9.9")),
+            ("newtab", newtab_page(false)),
+            ("profiles", profiles_page(true)),
+            ("crashed", crashed_page(false)),
+            ("blocked", blocked_page(true)),
+        ];
+        for (name, html) in &filled {
+            let left: Vec<String> = page::wanted(html).into_iter().filter(|n| html.contains(&format!("{{{n}}}"))).collect();
+            // what scripts write with braces is not a name: only names the page files ask for count
+            let asked: Vec<String> = PAGES.iter().flat_map(|(_, t)| page::wanted(t)).collect();
+            let left: Vec<&String> = left.iter().filter(|n| asked.contains(n)).collect();
+            assert!(left.is_empty(), "{name} left {left:?}");
+            assert!(!html.contains("<template data-"), "{name}");
+            assert!(html.contains("--accent:"), "{name} wears the theme");
+        }
+        let nt = &filled[4].1;
+        assert!(nt.contains("Phai <b>Browser</b>") && nt.contains("แต่ละเว็บแยกกล่อง") && nt.contains("icons/phai-big.png"));
+        // each icon drawn once as a picture in its colour, and there
+        assert!(nt.contains("ui-window-") && nt.contains("-ffffff.png"));
+        let shown: Vec<&str> = nt.split("src=\"icons/ui-").skip(1).filter_map(|r| r.split('"').next()).collect();
+        assert!(!shown.is_empty() && shown.iter().all(|f| icon_dir().join(format!("ui-{f}")).is_file()), "{shown:?}");
+        assert!(filled[0].1.contains("class=\"on\" href=\"page-settings.html?theme=light\"") || filled[0].1.contains("href=\"page-settings.html?theme=light\""));
+        assert_eq!(thousands(387654), "387,654");
+        assert_eq!(thousands(12), "12");
     }
 
     #[test]

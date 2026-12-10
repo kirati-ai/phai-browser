@@ -59,3 +59,17 @@ settings; the settings' sections), the one shown lit as an emerald pill; content
 history in cards by day (วันนี้, เมื่อวาน, then dates). They follow the theme (light, dark, Phai).
 The address box shows them as `phai://settings`, `phai://history`... Site icons are kept per host
 in the profile's `icons/` (PNG for the pages, R G B A for the bookmarks bar and the tabs).
+
+Since 2026-12-10 (0.1.2) these pages are files of the project, never markup in the Rust:
+`crates/phai-browser/pages/` (`shell.html` for the lists, settings and about; `newtab.html`,
+`profiles.html`, `crashed.html`, `blocked.html`, `console.html`; one `pages.css`), filled by
+places.rs and browser.rs with words and rows through Studio's `phai_surface::page`. Their colours
+are the window's theme (`Theme::page_css`: the standard's `--canvas`, `--surface`, `--accent`...),
+so `pages.css` has none of its own but the warning pages' red and amber; their icons are Phai's set
+(phai-os `assets/icons`) drawn by Studio's phai-icon as pictures in the colour wanted (Servo does not
+size or colour an inline SVG from the page's CSS). To change how a page looks, change its file.
+
+The new tab (the owner, 2026-12-10: "ล้ำๆ icon 3D", more than the one word "Phai"): the logo in 3D
+floating over a soft glow, "Phai **Browser**", a line of what it is, the search box, the shortcuts,
+and four guards in glossy spheres with this computer's own numbers (each site in its own box; the
+dangerous-site list's count; signed updates; data kept here), each a link to the settings.

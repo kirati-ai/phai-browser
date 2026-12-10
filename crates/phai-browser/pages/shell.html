@@ -1,0 +1,15 @@
+<!doctype html>
+<!-- Phai Browser's lists and settings (history, bookmarks, downloads, settings, about): the frame and its
+     cards. Filled by places.rs (phai_surface::page: docs/phaiform.md in phai-studio). -->
+<html lang="{lang}"><head><meta charset="utf-8"><title>{title}</title><link rel="icon" href="icons/phai.png"><style>{theme}{style}</style></head>
+<body>
+<header><img class="logo" src="icons/phai.png" alt=""><h1>{title}</h1><template data-if="search"><label class="search">{search_icon}<input placeholder="{search}" oninput="filter(this.value)" autofocus></label></template></header>
+<div class="wrap"><nav><template data-each="nav"><a class="{on}" href="{href}">{glyph}<span>{name}</span></a></template></nav>
+<main><template data-each="cards"><section class="card" id="{id}"><template data-if="heading"><h2>{heading}</h2></template>
+<template data-each="places"><a class="item" href="{url}"><template data-if="favicon"><img class="fav" src="{favicon}" alt=""></template><template data-unless="favicon"><span class="fav letter">{letter}</span></template><span class="t"><b>{name}</b><small>{address}</small></span><span class="time">{when}</span></a></template>
+<template data-each="rows"><div class="row item"><span>{label}</span><div class="seg"><template data-if="plain"><span class="plain">{plain}</span></template><template data-each="choices"><a class="{on}" href="{href}">{words}</a></template><template data-if="field"><form action="page-settings.html" onsubmit="location.href=this.getAttribute('action')+'?'+Array.prototype.map.call(this.querySelectorAll('input[name]'),function(i){return encodeURIComponent(i.name)+'='+encodeURIComponent(i.value)}).join('&');return false"><input name="{field}" value="{value}"><button>{save}</button></form></template><template data-if="count"><span>{count}</span></template></div></div></template>
+<template data-if="about"><div class="item"><img class="about-logo" src="icons/phai.png" alt=""><span class="t"><b>Phai Browser {version}</b><small>{about}</small><small>{maker}</small></span></div></template>
+<template data-if="none"><p class="none">{none}</p></template>
+</section></template></main></div>
+<script>function filter(q){q=q.toLowerCase();var cards=document.querySelectorAll('.card');for(var i=0;i<cards.length;i++){var rows=cards[i].querySelectorAll('.item'),left=0;for(var j=0;j<rows.length;j++){var on=rows[j].textContent.toLowerCase().indexOf(q)>=0;rows[j].style.display=on?'':'none';if(on)left++}cards[i].style.display=(rows.length&&!left)?'none':''}}</script>
+</body></html>
