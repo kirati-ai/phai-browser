@@ -1,0 +1,27 @@
+<!doctype html>
+<!-- Phai Browser's About page (phai://about): the logo in 3D over its glow, the name, the version and whether
+     a newer one is out, with buttons to look for one, read what is new and see the source; the numbers that
+     are true on this computer now; what is inside, in glossy spheres; the keys to know; Phai's family, each
+     with its logo; and the licences. Filled by places.rs (phai_surface::page). -->
+<html lang="{lang}"><head><meta charset="utf-8"><title>{title}</title><link rel="icon" href="icons/phai.png"><style>{theme}{style}</style></head>
+<body><div class="nt ab"><div class="glow"></div>
+<div class="mark"><img src="icons/phai-big.png" alt=""><div class="shadow"></div></div>
+<h1>Phai <b>Browser</b></h1>
+<p class="tag">{tagline}</p>
+<div class="ver"><span class="pill">{version_words}</span><template data-if="newer"><span class="pill new">{newer}</span></template><template data-unless="newer"><span class="pill ok">{latest}</span></template></div>
+<div class="acts-row"><a class="btn" href="page-nav.html?do=update">{update_icon}{check}</a><a class="btn ghost" href="{notes_url}">{notes_icon}{notes}</a><a class="btn ghost" href="https://github.com/kirati-ai/phai-browser">{source_icon}{source}</a></div>
+
+<div class="stats"><template data-each="stats"><div class="stat"><b>{number}</b><span>{words}</span></div></template></div>
+
+<h2 class="sec">{inside_title}</h2>
+<div class="safe"><template data-each="inside"><div class="shield"><span class="orb {colour}">{glyph}</span><span><b>{name}</b><span class="words">{words}</span></span></div></template></div>
+
+<h2 class="sec">{keys_title}</h2>
+<div class="keys"><template data-each="keys"><div class="key"><span class="caps"><template data-each="caps"><kbd>{cap}</kbd></template></span><span>{words}</span></div></template></div>
+
+<h2 class="sec">{family_title}</h2>
+<p class="tag">{family_words}</p>
+<div class="family"><template data-each="family"><a class="kin" href="{url}"><template data-if="logo"><img src="{logo}" alt=""></template><template data-unless="logo"><span class="letter">{letter}</span></template><b>{name}</b><span>{words}</span></a></template></div>
+
+<div class="legal"><template data-each="legal"><p>{line}</p></template></div>
+<p class="foot">{foot}</p></div></body></html>

@@ -5,6 +5,13 @@
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../../assets/phai-browser.ico");
+    // how many changes Phai made to the engine (patches/<part>/*.patch), for the About page
+    for part in ["servo", "stylo", "webrender"] {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../patches").join(part);
+        println!("cargo:rerun-if-changed={}", dir.display());
+        let n = std::fs::read_dir(&dir).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "patch")).count();
+        println!("cargo:rustc-env=PHAI_PATCHES_{}={n}", part.to_uppercase());
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }

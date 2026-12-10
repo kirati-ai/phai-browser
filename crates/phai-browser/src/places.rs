@@ -443,11 +443,12 @@ const PAGE_NEWTAB: &str = include_str!("../pages/newtab.html");
 const PAGE_PROFILES: &str = include_str!("../pages/profiles.html");
 const PAGE_CRASHED: &str = include_str!("../pages/crashed.html");
 const PAGE_BLOCKED: &str = include_str!("../pages/blocked.html");
+const PAGE_ABOUT: &str = include_str!("../pages/about.html");
 pub const PAGE_CONSOLE: &str = include_str!("../pages/console.html");
 
 /// Every page file, by name, for the test that checks them.
 #[cfg(test)]
-pub const PAGES: &[(&str, &str)] = &[("shell", PAGE_SHELL), ("newtab", PAGE_NEWTAB), ("profiles", PAGE_PROFILES), ("crashed", PAGE_CRASHED), ("blocked", PAGE_BLOCKED), ("console", PAGE_CONSOLE)];
+pub const PAGES: &[(&str, &str)] = &[("shell", PAGE_SHELL), ("newtab", PAGE_NEWTAB), ("profiles", PAGE_PROFILES), ("crashed", PAGE_CRASHED), ("blocked", PAGE_BLOCKED), ("console", PAGE_CONSOLE), ("about", PAGE_ABOUT)];
 
 /// What every page of the browser's is given: its language, its name, the theme chosen and the look.
 pub fn page_values(en: bool, title: &str) -> Values {
@@ -518,6 +519,10 @@ const ICON_ADD: Icon = ("add", include_str!("../../../../phai-os/assets/icons/ad
 const ICON_WINDOW: Icon = ("window", include_str!("../../../../phai-os/assets/icons/window.svg"));
 const ICON_KEY: Icon = ("key", include_str!("../../../../phai-os/assets/icons/key.svg"));
 const ICON_DISK: Icon = ("disk", include_str!("../../../../phai-os/assets/icons/disk.svg"));
+const ICON_UPDATE: Icon = ("update", include_str!("../../../../phai-os/assets/icons/update.svg"));
+const ICON_LIST: Icon = ("list", include_str!("../../../../phai-os/assets/icons/list.svg"));
+const ICON_LANG_TH: Icon = ("lang-th", include_str!("../../../../phai-os/assets/icons/lang-th.svg"));
+const ICON_VIEW: Icon = ("view", include_str!("../../../../phai-os/assets/icons/view.svg"));
 
 /// A row's site icon: its icon as kept (`icons/<host>.png`, as `favicon`), or the host's first
 /// letter (as `letter`).
@@ -719,15 +724,131 @@ pub fn files(dir: &Path) -> Vec<Place> {
     v
 }
 
-/// The page "เกี่ยวกับ Phai Browser".
-pub fn about(version: &str) -> String {
-    let card = Values::new()
-        .text("id", "")
-        .flag("about", true)
-        .text("version", version)
-        .text("about", "เปลือกของไผ่ (Rust ออกแบบด้วย Phai Studio) บนเครื่องยนต์ Servo (Rust, MPL 2.0)")
-        .text("maker", "Monrak Net · วิทยาทาน ใช้ เรียน และต่อยอดได้ฟรี");
-    shell(false, "เกี่ยวกับ Phai Browser", None, vec![], vec![card])
+/// The page "เกี่ยวกับ Phai Browser" (`pages/about.html`, the owner, 2026-12-10: "ให้มีอะไรเยอะๆ"): the logo
+/// in 3D, the version and `newer` (a newer version found, if one was), buttons to look for one, read
+/// this version's notes and see the source; the numbers true on this computer now (the sites on the
+/// lists of harm, the changes Phai made to the engine, the pages in the history, the bookmarks);
+/// what is inside; the keys to know; Phai's family with their logos; the licences.
+pub fn about(en: bool, version: &str, newer: Option<&str>) -> String {
+    ensure_logo();
+    let w = |th: &str, e: &str| if en { e.to_string() } else { th.to_string() };
+    let t = chosen_theme();
+    let (sites, _) = crate::safelist::counts();
+    let patches = |n: &str| n.parse::<usize>().unwrap_or(0);
+    let (servo, stylo, webrender) = (patches(env!("PHAI_PATCHES_SERVO")), patches(env!("PHAI_PATCHES_STYLO")), patches(env!("PHAI_PATCHES_WEBRENDER")));
+    let history = read(&folder().join("history.txt")).len();
+    let bookmarks = read(&folder().join("bookmarks.txt")).len();
+    let stat = |n: usize, words: String| Values::new().text("number", thousands(n)).text("words", words);
+    let stats = vec![
+        stat(sites, w("เว็บอันตรายในรายชื่อ ตรวจในเครื่องนี้", "harmful sites on the lists, checked here")),
+        stat(servo + stylo + webrender, if en { format!("changes Phai made to the engine (Servo {servo}, Stylo {stylo}, WebRender {webrender})") } else { format!("เรื่องที่ไผ่แก้เครื่องยนต์ (Servo {servo}, Stylo {stylo}, WebRender {webrender})") }),
+        stat(history, w("หน้าในประวัติ เก็บในเครื่องนี้", "pages in your history, kept here")),
+        stat(bookmarks, w("ที่คั่นหน้าของคุณ", "your bookmarks")),
+    ];
+    let inside = vec![
+        shield("teal", ICON_WEB, w("เครื่องยนต์ Servo", "The Servo engine"), w("HTML, CSS, layout และ WebRender เขียนด้วย Rust ปลอดภัย เรื่องหน่วยความจำ", "HTML, CSS, layout and WebRender in Rust, memory-safe")),
+        shield("", ICON_GRID, w("ออกแบบใน Phai Studio", "Designed in Phai Studio"), w("หน้าต่าง เมนู และหน้าของเบราว์เซอร์ มาจากฟอร์มและธีมของ Studio", "The window, menus and own pages come from Studio's forms and themes")),
+        shield("purple", ICON_LANG_TH, w("ภาษาไทยมาก่อน", "Thai first"), w("ตัดคำไทยถูกต้อง ตัวเลขไทย และ @counter-style เมนูภาษาไทยทั้งหมด", "Thai line breaks, Thai digits and @counter-style; every menu in Thai")),
+        shield("", ICON_WINDOW, w("แต่ละเว็บแยกกล่อง", "Each site in its own box"), w("ทุกเว็บไซต์ทำงานในโปรเซสของตัวเอง เว็บหนึ่งล้มไม่ลามไปเว็บอื่น", "Every site runs in a process of its own: one falling never takes another")),
+        shield("red", ICON_WARNING, w("กันเว็บอันตราย", "Dangerous sites stopped"), w("รายชื่อเว็บหลอกลวงและมัลแวร์ ตรวจในเครื่อง ไม่ส่งที่อยู่เว็บออกไป อัปเดตทุกวัน", "Lists of scams and malware, checked here without sending the address out, updated daily")),
+        shield("gold", ICON_KEY, w("อัปเดตที่มีลายเซ็น", "Signed updates"), w("รับเฉพาะรุ่นใหม่ที่ผู้สร้างลงลายเซ็นไว้ ของปลอมติดตั้งไม่ได้", "Only new versions signed by their maker install: a fake cannot")),
+        shield("blue", ICON_DISK, w("ข้อมูลอยู่ในเครื่องคุณ", "Your data stays here"), w("ประวัติ ที่คั่นหน้า และรหัสผ่าน เก็บในเครื่องนี้ แยกตามโปรไฟล์", "History, bookmarks and passwords stay on this computer, apart for each profile")),
+        shield("slate", ICON_VIEW, w("เครื่องมือนักพัฒนา", "Developer tools"), w("กด F12 ดู Console ของหน้า และรัน JavaScript ได้", "F12: the page's console, and JavaScript to run")),
+    ];
+    let key = |caps: &[&str], words: String| Values::new().list("caps", caps.iter().map(|c| Values::new().text("cap", *c)).collect()).text("words", words);
+    let keys = vec![
+        key(&["Ctrl", "T"], w("แท็บใหม่", "New tab")),
+        key(&["Ctrl", "W"], w("ปิดแท็บ", "Close tab")),
+        key(&["Ctrl", "Shift", "N"], w("หน้าต่างส่วนตัวใหม่", "New private window")),
+        key(&["Ctrl", "H"], w("ประวัติ", "History")),
+        key(&["Ctrl", "J"], w("ดาวน์โหลด", "Downloads")),
+        key(&["Ctrl", "Shift", "B"], w("แถบที่คั่นหน้า", "Bookmarks bar")),
+        key(&["Ctrl", "F"], w("ค้นหาในหน้า", "Find in page")),
+        key(&["Ctrl", "P"], w("พิมพ์", "Print")),
+        key(&["Ctrl", "S"], w("บันทึกหน้านี้", "Save page")),
+        key(&["F11"], w("เต็มจอ", "Full screen")),
+        key(&["F12"], w("เครื่องมือนักพัฒนา", "Developer tools")),
+        key(&["Ctrl", "+"], w("ซูมเข้า (Ctrl − ซูมออก)", "Zoom in (Ctrl − out)")),
+    ];
+    let family: Vec<Values> = FAMILY
+        .iter()
+        .map(|(file, name, th, e, url)| Values::new().text("logo", family_logo(file)).text("letter", name.chars().next().map(String::from).unwrap_or_default()).text("name", *name).text("words", w(th, e)).text("url", *url))
+        .collect();
+    let legal = vec![
+        Values::new().text("line", w("Phai Browser: สัญญาอนุญาต MIT © 2026 Monrak Net (กีรติ กิตติคุณ)", "Phai Browser: MIT License © 2026 Monrak Net (Kirati Kittikhun)")),
+        Values::new().text("line", w("เครื่องยนต์ Servo, Stylo และ WebRender: Mozilla Public License 2.0 โดยผู้ร่วมพัฒนา Servo", "The Servo, Stylo and WebRender engine: Mozilla Public License 2.0, by the Servo contributors")),
+        Values::new().text("line", w("ไอคอนจาก Phai OS · หน้าต่างและหน้าของเบราว์เซอร์จาก Phai Studio", "Icons from Phai OS · the window and its own pages from Phai Studio")),
+    ];
+    let v = page_values(en, &w("เกี่ยวกับ Phai Browser", "About Phai Browser"))
+        .text("tagline", w("เบราว์เซอร์ของไผ่ · ปลอดภัย เป็นส่วนตัว ภาษาไทยมาก่อน", "Phai's browser · safe, private, Thai first"))
+        .text("version_words", if en { format!("Version {version} · Windows x64") } else { format!("รุ่น {version} · Windows x64") })
+        .text("newer", newer.map(|n| if en { format!("Version {n} is out: in the ⋮ menu") } else { format!("มีรุ่น {n} แล้ว: อยู่ในเมนู ⋮") }).unwrap_or_default())
+        .text("latest", w("ยังไม่พบรุ่นใหม่", "No newer version found"))
+        .html("update_icon", glyph(ICON_UPDATE, if t.menu.0 as u32 + t.menu.1 as u32 + t.menu.2 as u32 > 384 { WHITE } else { t.menu }))
+        .text("check", w("ตรวจหารุ่นใหม่", "Check for updates"))
+        .html("notes_icon", glyph(ICON_LIST, t.text))
+        .text("notes", w("มีอะไรใหม่ในรุ่นนี้", "What's new"))
+        .text("notes_url", format!("https://github.com/kirati-ai/phai-browser/releases/tag/v{version}"))
+        .html("source_icon", glyph(ICON_FILE, t.text))
+        .text("source", w("ซอร์สโค้ดบน GitHub", "Source on GitHub"))
+        .list("stats", stats)
+        .text("inside_title", w("ข้างในมีอะไร", "What is inside"))
+        .list("inside", inside)
+        .text("keys_title", w("ปุ่มลัดที่ควรรู้", "Keys to know"))
+        .list("keys", keys)
+        .text("family_title", w("ตระกูลไผ่", "Phai's family"))
+        .text("family_words", w("โปรแกรมพี่น้องของ Phai Browser ทำงานในเครื่อง ไม่ผูกกับบริการของใคร", "Phai Browser's brothers and sisters: they run on your computer, tied to no one's service"))
+        .list("family", family)
+        .list("legal", legal)
+        .text("foot", w("วิทยาทาน ใช้ เรียน และต่อยอดได้ฟรี · monrak.net", "Given freely: to use, learn from and build on · monrak.net"));
+    page::fill(PAGE_ABOUT, &v).into_string()
+}
+
+/// Phai's family on the About page: the logo's file in `assets/family`, the name, what it is in Thai
+/// and English, and where to read of it.
+const FAMILY: &[(&str, &str, &str, &str, &str)] = &[
+    ("phai-studio.svg", "Phai Studio", "ออกแบบโปรแกรมด้วย Rust", "Design programs in Rust", "https://phai-studio.monrak.net/"),
+    ("phai-os.svg", "Phai OS", "ระบบปฏิบัติการของไผ่", "Phai's operating system", "https://www.monrak.net/"),
+    ("phai-sql.svg", "Phai SQL", "ฐานข้อมูลของไผ่", "Phai's database engine", "https://www.monrak.net/"),
+    ("phai-desk.svg", "Phai Desk", "ช่วยเหลือระยะไกล และทรัพย์สินไอที", "Remote support and IT assets", "https://www.monrak.net/"),
+    ("phai-dbstudio.png", "Phai DB Studio", "ออกแบบและดูฐานข้อมูล", "Design and look into databases", "https://www.monrak.net/"),
+    ("ko-phai.svg", "กอไผ่", "เอกสาร ตาราง และงานนำเสนอ", "Documents, sheets and slides", "https://www.monrak.net/"),
+    ("saphan.svg", "สะพานไผ่", "เปิดโปรแกรม Windows บน Phai OS", "Windows programs on Phai OS", "https://www.monrak.net/"),
+    ("phai-erp.svg", "Phai ERP", "บัญชีและภาษีไทย บนเว็บ", "Thai accounting and tax, on the web", "https://phai-erp.monrak.net/"),
+    ("phai-suite.svg", "Phai Suite", "เซิร์ฟเวอร์และโปรแกรมไผ่ ติดตั้งทีเดียว", "A server and Phai's programs in one go", "https://www.monrak.net/"),
+    ("phai-ai.svg", "Phai AI", "AI ในเครื่องของคุณเอง", "AI on your own computer", "https://www.monrak.net/"),
+];
+
+/// A logo of Phai's family drawn once into the icons folder (an SVG as a 112 px picture, a PNG as it
+/// is), its address for a page ("" when it could not be drawn: the page shows its first letter);
+/// again only when the logo's file changes.
+fn family_logo(file: &str) -> String {
+    let bytes: &[u8] = match file {
+        "phai-studio.svg" => include_bytes!("../../../assets/family/phai-studio.svg"),
+        "phai-os.svg" => include_bytes!("../../../assets/family/phai-os.svg"),
+        "phai-sql.svg" => include_bytes!("../../../assets/family/phai-sql.svg"),
+        "phai-desk.svg" => include_bytes!("../../../assets/family/phai-desk.svg"),
+        "phai-dbstudio.png" => include_bytes!("../../../assets/family/phai-dbstudio.png"),
+        "ko-phai.svg" => include_bytes!("../../../assets/family/ko-phai.svg"),
+        "saphan.svg" => include_bytes!("../../../assets/family/saphan.svg"),
+        "phai-erp.svg" => include_bytes!("../../../assets/family/phai-erp.svg"),
+        "phai-suite.svg" => include_bytes!("../../../assets/family/phai-suite.svg"),
+        "phai-ai.svg" => include_bytes!("../../../assets/family/phai-ai.svg"),
+        _ => return String::new(),
+    };
+    let hash = bytes.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3));
+    let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
+    let name = format!("family-{stem}-{:08x}.png", hash as u32);
+    let path = icon_dir().join(&name);
+    if !path.is_file() {
+        let _ = std::fs::create_dir_all(icon_dir());
+        if file.ends_with(".png") {
+            let _ = std::fs::write(&path, bytes);
+        } else if let Ok(logo) = phai_icon::read(&String::from_utf8_lossy(bytes), phai_icon::Kind::Logo) {
+            let _ = std::fs::write(&path, phai_icon::png::encode(&phai_icon::draw::draw(&logo, 112, 112, (0, 0, 0))));
+        }
+    }
+    if path.is_file() { format!("icons/{name}") } else { String::new() }
 }
 
 /// A setting kept in `settings.txt` beside the history (`name=value` a line), if set.
@@ -898,7 +1019,7 @@ mod tests {
             ("settings", settings_page(false, &get, "9.9")),
             ("history", list_page(true, List::History, &[p(1, "https://a/", "A")], 10)),
             ("empty", list_page(false, List::Downloads, &[], 10)),
-            ("about", about("9.9")),
+            ("about", about(false, "9.9", Some("10.0"))),
             ("newtab", newtab_page(false)),
             ("profiles", profiles_page(true)),
             ("crashed", crashed_page(false)),

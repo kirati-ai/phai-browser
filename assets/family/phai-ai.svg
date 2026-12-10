@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Phai AI mark for monrak.net, 2026-12-10: the Phai family's ring around a bamboo leaf and a spark -
+       a local AI that grows in the office, not in someone's cloud. -->
+  <defs>
+    <linearGradient id="leaf" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2fb07c"/><stop offset="1" stop-color="#0e5c41"/>
+    </linearGradient>
+  </defs>
+  <circle cx="32" cy="32" r="30.5" fill="none" stroke="#12855f" stroke-width="1.6"/>
+  <path d="M14 50C18 34 30 22 50 15C46 34 34 46 14 50Z" fill="url(#leaf)"/>
+  <path d="M15.5 48.5C24 38 34 28 47 17.5" fill="none" stroke="#c6ecd9" stroke-opacity=".85" stroke-width="1.4" stroke-linecap="round"/>
+  <path d="M46 34l2 5.5 5.5 2-5.5 2-2 5.5-2-5.5-5.5-2 5.5-2z" fill="#e8a317"/>
+  <path d="M20 17l1.2 3.3 3.3 1.2-3.3 1.2-1.2 3.3-1.2-3.3-3.3-1.2 3.3-1.2z" fill="#e8a317"/>
+</svg>

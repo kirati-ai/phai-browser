@@ -42,7 +42,6 @@ a.item:hover{background:var(--hover)}
 .seg form{display:flex;gap:8px}
 .seg input{font:inherit;font-size:13px;padding:7px 14px;border:1px solid var(--border);border-radius:18px;width:320px;background:var(--surface);color:var(--text)}
 .seg button{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
-.about-logo{width:40px;height:40px}
 
 /* the new tab: the logo in 3D floating over a soft glow, the name, what it is, the search box, the
    shortcuts, and what keeps the person safe, each in a glossy sphere */
@@ -93,6 +92,42 @@ a.item:hover{background:var(--hover)}
 .acts span{flex:1}
 .acts button{font:inherit;font-size:13px;padding:8px 18px;border-radius:18px;border:0;background:var(--accent);color:var(--on-accent)}
 .acts .ghost{background:transparent;color:var(--accent);border:1px solid var(--border)}
+
+/* the About page (about.html): the new tab's hero, then the version, the numbers, what is inside, the keys,
+   Phai's family and the licences, each a band under a small heading */
+.ab{padding-bottom:56px}
+.ver{position:relative;display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:-12px}
+.pill{padding:5px 14px;border-radius:16px;background:var(--surface);box-shadow:var(--elevation-1);font-size:13px}
+.pill.ok{background:var(--accent-tint);color:var(--accent);box-shadow:none}
+.pill.new{background:var(--accent);color:var(--on-accent)}
+.acts-row{position:relative;display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:18px}
+.acts-row .btn{display:inline-flex;align-items:center;gap:8px;padding:9px 20px;border-radius:20px;font-size:14px;box-shadow:var(--elevation-1)}
+.acts-row .btn .glyph{width:18px;height:18px}
+.btn.ghost{background:var(--surface);color:var(--text)}
+.btn.ghost:hover{background:var(--hover)}
+.stats{display:flex;flex-wrap:wrap;justify-content:center;gap:14px;width:980px;max-width:96vw;margin-top:30px}
+.stat{width:230px;padding:18px 16px;border-radius:16px;text-align:center;background:linear-gradient(160deg,var(--surface),var(--raised));box-shadow:var(--elevation-1)}
+.stat b{display:block;font-size:30px;font-weight:700;color:var(--accent);letter-spacing:.5px}
+.stat span{display:block;color:var(--muted);font-size:12px;margin-top:2px}
+.sec{position:relative;font-size:19px;font-weight:600;margin:40px 0 4px}
+.sec+.safe,.sec+.keys{margin-top:16px}
+.shield .orb.purple{background:radial-gradient(circle at 32% 28%,rgba(255,255,255,.75),rgba(255,255,255,0) 38%),radial-gradient(circle at 50% 60%,#9d6cf0,#5b2fb0)}
+.shield .orb.teal{background:radial-gradient(circle at 32% 28%,rgba(255,255,255,.75),rgba(255,255,255,0) 38%),radial-gradient(circle at 50% 60%,#2cc4c9,#127a86)}
+.shield .orb.slate{background:radial-gradient(circle at 32% 28%,rgba(255,255,255,.75),rgba(255,255,255,0) 38%),radial-gradient(circle at 50% 60%,#7b8794,#3e4a56)}
+.keys{display:flex;flex-wrap:wrap;justify-content:center;gap:10px;width:980px;max-width:96vw}
+.key{display:flex;align-items:center;gap:12px;width:310px;padding:10px 14px;border-radius:12px;background:var(--surface);box-shadow:var(--elevation-1);font-size:13px}
+.key>span:last-child{flex:1;text-align:left}
+.caps{display:flex;gap:4px;flex-shrink:0;min-width:118px}
+kbd{display:inline-block;min-width:26px;padding:3px 7px;border-radius:6px;background:var(--raised);border:1px solid var(--border);border-bottom-width:3px;font:600 11px 'Segoe UI',sans-serif;text-align:center}
+.family{display:flex;flex-wrap:wrap;justify-content:center;gap:14px;width:980px;max-width:96vw;margin-top:4px}
+.kin{display:flex;flex-direction:column;align-items:center;gap:6px;width:150px;padding:18px 10px 16px;border-radius:16px;background:var(--surface);box-shadow:var(--elevation-1);text-align:center;transition:transform .2s}
+.kin:hover{transform:translateY(-3px);box-shadow:var(--elevation-2)}
+.kin img{width:56px;height:56px}
+.kin .letter{width:56px;height:56px;border-radius:28px;font-size:24px}
+.kin b{font-size:14px;font-weight:600}
+.kin span{color:var(--muted);font-size:12px;line-height:1.5}
+.legal{width:760px;max-width:94vw;margin-top:36px;padding:14px 22px;border-radius:14px;background:var(--surface);box-shadow:var(--elevation-1)}
+.legal p{margin:4px 0;color:var(--muted);font-size:12px;line-height:1.6}
 
 /* who is using it: a card for each profile */
 .profiles{max-width:none;text-align:center;padding-top:70px}

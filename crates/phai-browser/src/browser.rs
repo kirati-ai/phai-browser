@@ -1302,7 +1302,8 @@ Do not send passwords or card numbers.")
                 }
             }
             "about" => {
-                let html = places::about(env!("CARGO_PKG_VERSION"));
+                let newer = self.newer.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|r| r.version.clone());
+                let html = places::about(self.live.english(), env!("CARGO_PKG_VERSION"), newer.as_deref());
                 self.own_page("about", &html);
             }
             "quit" => self.orders.push(Order::Close),
@@ -1571,7 +1572,7 @@ impl Program for Browser {
             Key::PageDown => p.named(N::PageDown),
             // the page's own editing keys: copy, cut, paste, select all, undo, redo
             Key::Ctrl(c @ ('c' | 'x' | 'v' | 'a' | 'z' | 'y'), false) => p.ctrl(c),
-            Key::Ctrl(..) | Key::F(_) => {}
+            Key::Ctrl(..) | Key::F(_) | Key::CtrlF(..) => {}
         }
     }
 

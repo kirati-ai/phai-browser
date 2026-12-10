@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- กอไผ่ (Ko Phai, Phai Office) mark for monrak.net, 2026-12-10: the Phai family's ring around a clump of five
+       culms from one root - the five programs (ใบไผ่, ปล้องไผ่, ขลุ่ยไผ่, ใบลานไผ่, สารไผ่) of one suite. -->
+  <defs>
+    <linearGradient id="culm" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#0e5c41"/><stop offset="1" stop-color="#1f9d72"/>
+    </linearGradient>
+  </defs>
+  <circle cx="32" cy="32" r="30.5" fill="none" stroke="#12855f" stroke-width="1.6"/>
+  <g fill="url(#culm)">
+    <rect x="29.6" y="22" width="4.8" height="30" rx="1" transform="rotate(-30 32 52)"/>
+    <rect x="29.6" y="16" width="4.8" height="36" rx="1" transform="rotate(-15 32 52)"/>
+    <rect x="29.6" y="10" width="4.8" height="42" rx="1"/>
+    <rect x="29.6" y="16" width="4.8" height="36" rx="1" transform="rotate(15 32 52)"/>
+    <rect x="29.6" y="22" width="4.8" height="30" rx="1" transform="rotate(30 32 52)"/>
+  </g>
+  <g stroke="#c6ecd9" stroke-opacity=".9" stroke-width="1.4">
+    <path d="M29.6 36h4.8" transform="rotate(-30 32 52)"/>
+    <path d="M29.6 30h4.8M29.6 42h4.8" transform="rotate(-15 32 52)"/>
+    <path d="M29.6 24h4.8M29.6 38h4.8"/>
+    <path d="M29.6 30h4.8M29.6 42h4.8" transform="rotate(15 32 52)"/>
+    <path d="M29.6 36h4.8" transform="rotate(30 32 52)"/>
+  </g>
+  <path d="M34.4 18C38 13 43 11 48.5 11.8C45 16.5 40 18.5 34.4 18Z" fill="#2fb07c"/>
+  <path d="M29.6 26C26 22 21 20.5 16 21.5C19.5 25.5 24.5 27 29.6 26Z" fill="#178a5f"/>
+  <ellipse cx="32" cy="52.5" rx="9" ry="2.2" fill="#0e5c41"/>
+</svg>
