@@ -1775,3 +1775,18 @@ markup carried as words; 20,000 history rows). 40 + 11 tests pass.
   real notification are the owner's to see (a download; a site allowed to notify, the window behind another).
 - Tests are run with exactly build.ps1's environment (a different spelling of the GStreamer path made Servo's
   build scripts build much of Servo again).
+
+## 2026-12-10: touch screens (batch 3, part 2); every event of the system asked of Studio
+
+- phai-app `touch.rs` + WM_POINTER (phai-os): a tap clicks, a finger moved scrolls and flings on when let go
+  moving, a long press (0.6 s) is the right button, two fingers zoom; a pen and the mouse go on as the mouse.
+  The browser reads Ctrl through `phai_app::mods()` too, so a pinch zooms the page. Tried on the real window
+  with Windows' InjectTouchInput (scratchpad touch.ps1: it checks the test window is in front first): a swipe
+  of 400 px scrolled the long page to line 41 (the fling), a pinch made the page larger, a long press on the
+  address box opened its menu. 6 tests in touch.rs. Not installed in this step (the owner's window was open).
+- The owner asked why Windows' events do not all arrive: phai-app turns each system message into events by
+  hand and grew as gaps were found. The owner: "เขียนไปบอก phai studio ... ทำให้ได้ event ให้ครบๆ ทั้งหมด ทั้ง
+  linux และ windows": written in phai-studio docs/requests.md (8cc0583): a list of every Windows message and
+  Wayland protocol, each done or not, then do them all.
+- Narrator (screen readers): needs UI Automation from phai-app (WM_GETOBJECT); the accesskit crates would
+  need a download: waiting for the owner's word, then the plan.

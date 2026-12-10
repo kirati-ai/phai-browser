@@ -2777,7 +2777,8 @@ fn ctrl_held() -> bool {
             fn GetKeyState(key: i32) -> i16;
         }
         // VK_CONTROL
-        unsafe { GetKeyState(0x11) < 0 }
+        // or two fingers pinching on a touch screen (phai-app holds Ctrl for them)
+        phai_app::mods().1 || unsafe { GetKeyState(0x11) < 0 }
     }
     #[cfg(not(windows))]
     {
