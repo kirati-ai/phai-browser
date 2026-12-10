@@ -1790,3 +1790,14 @@ markup carried as words; 20,000 history rows). 40 + 11 tests pass.
   Wayland protocol, each done or not, then do them all.
 - Narrator (screen readers): needs UI Automation from phai-app (WM_GETOBJECT); the accesskit crates would
   need a download: waiting for the owner's word, then the plan.
+
+## 2026-12-10: every event of the system, Windows' part (phai-app)
+
+- `phai-os/crates/phai-app/docs/events.md`: every event Windows and Wayland give, each done (and what a program
+  sees), to do, or not, with the order of what is left. Asked in phai-studio docs/requests.md; the owner: "ถ้าแก้แล้ว
+  ก็ push เองเลย".
+- Done on Windows: shutting down or signing out saves first (tried: WM_ENDSESSION sent to the window, its tabs in
+  settings.txt and the process ended within 102 ms); focus back redraws; a window left on no screen comes back;
+  an IME (Chinese, Japanese, Korean) opens at the text box (not tried: no IME installed here).
+- Pushed: phai-browser. phai-studio and phai-os have other sessions' commits waiting too; the push of those was
+  stopped by the permission check, for the owner to push.
