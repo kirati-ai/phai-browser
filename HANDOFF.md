@@ -1669,3 +1669,15 @@ The owner: "ไปตรวจงานของ phai-browser ให้หน่
   `patches/servo/0035`, Servo's error page as Phai Browser's: the logo (inside the page), Thai first and
   English, the reason in words with the network's words under them, try again, go back; light and dark.
   The logo there is the still one (a site's process may not read the clock's files).
+- Then (the owner's picture at a large zoom): "เส้นขาวๆ", the hour leaf too fat, the minute leaf to be broader than
+  the second. **The white line was our own CSS**: the console's `.m{padding:3px 12px;border-bottom:1px solid}`
+  reached the clock's minute hand (class `m`): padded to a stub, its bottom border a pale line, hardly seen
+  at 100 %, plain at 250 % (found by taking the page's 165 rules away a part at a time, then one at a
+  time). The hands' classes are now `hour`, `minute`, `second`, the console's rules are under `.console`,
+  and a test fails if any rule of pages.css reaches a class of the clock from outside `.clock`/`.mark`.
+  Each hand is now its own SVG at its own proportions (`icons/phai-hand-h.svg`, `-m`, `-s`, no
+  `preserveAspectRatio="none"`, no pale veins), placed by pages.css as the logo places it (a test checks
+  the CSS against the logo's scales). The logo: hour 0.44 x 0.74, minute 0.64 x 0.60, second 0.68 x 0.34.
+- **Ctrl with the mouse wheel** zooms the page a step a notch, as Chrome (Chrome's steps, `ZOOMS`); a
+  touchpad's pinch (many small turns) adds up to whole notches (`zoom_steps`, tested), at most 8 steps
+  at once; never the engine's own pinch. Not tried by hand here (the screenshot mode cannot hold Ctrl).

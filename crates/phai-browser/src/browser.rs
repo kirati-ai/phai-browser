@@ -115,6 +115,9 @@ pub struct Browser {
     later: Vec<Later>,
     /// The wheel's scrolling still to give the page, as Chrome glides it (Glide).
     glide: Glide,
+    /// Ctrl with the wheel turned and not yet a whole zoom step (a touchpad's pinch comes in
+    /// many small turns): see [`zoom_steps`].
+    zoom_turned: f32,
     /// Markdown files from the web being fetched, to be made into pages to read.
     markdown: Vec<(url::Url, crate::download::Download)>,
     /// A short word for the person (a bookmark kept), shown in the corner until then.
@@ -176,7 +179,7 @@ impl Browser {
 
     /// The window, opening `url`; `private`: a private window (no history kept).
     pub fn open_as(url: &str, private: bool) -> Browser {
-        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), start: None, later: Vec::new(), glide: Glide::default(), markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, asking: None, form_asking: None, kept_for: (String::new(), u64::MAX), groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default(), scroll_lit: None, scroll_drag: None, scroll_hold: None };
+        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), start: None, later: Vec::new(), glide: Glide::default(), zoom_turned: 0.0, markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, asking: None, form_asking: None, kept_for: (String::new(), u64::MAX), groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default(), scroll_lit: None, scroll_drag: None, scroll_hold: None };
         b.bar_refresh();
         // decisions on what sites may use: a private window keeps them in memory only
         crate::permissions::set_private(private);
@@ -1607,6 +1610,18 @@ impl Program for Browser {
                 }
             }
             Pointer::Wheel(x, y, across, down) => {
+                // Ctrl with the wheel: the page's zoom a step a notch, as Chrome's (never the
+                // engine's pinch, which scales the drawn page without laying it out again)
+                if ctrl_held() {
+                    if self.on_page(x, y).is_some() {
+                        self.glide = Glide::default();
+                        for _ in 0..zoom_steps(&mut self.zoom_turned, down).unsigned_abs() {
+                            self.zoom(Some(down < 0.0));
+                        }
+                    }
+                    return true;
+                }
+                self.zoom_turned = 0.0;
                 if let Some((x, y)) = self.on_page(x, y) {
                     // a notch (48 from the window) as far as Chrome on Windows takes it: each of
                     // the lines Windows is set to scroll is 5 % of what is seen of the page (its
@@ -2044,6 +2059,33 @@ impl Glide {
 }
 
 #[cfg(test)]
+mod zoom_wheel_tests {
+    use super::zoom_steps;
+
+    #[test]
+    fn ctrl_with_the_wheel_zooms_a_step_a_notch() {
+        let mut t = 0.0;
+        assert_eq!(zoom_steps(&mut t, -48.0), 1, "a notch away: in");
+        assert_eq!(zoom_steps(&mut t, 48.0), -1, "a notch back: out");
+        assert_eq!(zoom_steps(&mut t, -144.0), 3, "three notches at once");
+        // a touchpad's pinch: many small turns make a step only when they add up to a notch
+        let mut t = 0.0;
+        let steps: i32 = (0..24).map(|_| zoom_steps(&mut t, -6.0)).sum();
+        assert_eq!(steps, 3, "144 in small turns");
+        // turned the other way, what was kept is forgotten
+        let mut t = 0.0;
+        assert_eq!(zoom_steps(&mut t, -40.0), 0);
+        assert_eq!(zoom_steps(&mut t, 40.0), 0);
+        assert_eq!(zoom_steps(&mut t, 8.0), -1, "40 + 8 out is a notch out");
+        // flung, or nonsense
+        let mut t = 0.0;
+        assert_eq!(zoom_steps(&mut t, -48_000.0), 8);
+        assert_eq!(zoom_steps(&mut t, f32::NAN), 0);
+        assert_eq!(zoom_steps(&mut t, 0.0), 0);
+    }
+}
+
+#[cfg(test)]
 mod glide_tests {
     use super::Glide;
 
@@ -2370,6 +2412,41 @@ impl Browser {
         let Some(p) = &self.page else { return };
         let (frame, id) = at;
         if vertical { p.scroll_box_by(frame, id, 0.0, css) } else { p.scroll_box_by(frame, id, css, 0.0) }
+    }
+}
+
+/// Zoom steps for Ctrl with the wheel turned `down` pixels (48 a notch; negative, away from the
+/// person, zooms in): a step each whole notch, the rest kept in `turned` for the next turns (a
+/// touchpad's pinch sends many small ones), forgotten when turned the other way; at most 8 steps
+/// at once however far it is flung.
+fn zoom_steps(turned: &mut f32, down: f32) -> i32 {
+    if !down.is_finite() || down == 0.0 {
+        return 0;
+    }
+    if *turned != 0.0 && turned.signum() != down.signum() {
+        *turned = 0.0;
+    }
+    *turned += down;
+    let steps = (*turned / 48.0).trunc();
+    *turned -= steps * 48.0;
+    // up the page (negative) zooms in: positive steps in
+    (-steps as i32).clamp(-8, 8)
+}
+
+/// Is Ctrl held down now?
+fn ctrl_held() -> bool {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetKeyState(key: i32) -> i16;
+        }
+        // VK_CONTROL
+        unsafe { GetKeyState(0x11) < 0 }
+    }
+    #[cfg(not(windows))]
+    {
+        false
     }
 }
 

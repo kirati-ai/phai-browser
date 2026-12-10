@@ -578,8 +578,9 @@ pub fn icon_of(url: &str) -> Vec<u8> {
 /// Phai Browser's own icon for its own pages, drawn once from the logo by Phai Studio's phai-icon:
 /// `icons/phai.png` (32 pixels, the lists' bar and the tab); and the logo as a clock for the new
 /// tab and About (clock.js turns its leaves to this computer's time): the globe without its hands
-/// (`icons/phai-globe.svg`), one leaf filling its own box (`icons/phai-leaf.svg`, stretched to
-/// each hand's size by pages.css) and the script. All of them come from the one logo file, so the
+/// (`icons/phai-globe-<theme>.svg`), each hand's leaf in a picture of its own at the hand's own
+/// proportions (`icons/phai-hand-h.svg`, `-m`, `-s`; never stretched, sharp at any zoom), and the
+/// script. All of them come from the one logo file, so the
 /// clock is never other than the logo. Written again when the logo or the script changes (their
 /// lengths kept beside them, `phai.logo`).
 fn ensure_logo() {
@@ -587,7 +588,7 @@ fn ensure_logo() {
     let svg = include_str!("../../../assets/phai-browser-logo.svg");
     let mark = icon_dir().join("phai.logo");
     let stamp = format!("{} {}", svg.len(), CLOCK_JS.len());
-    let all_there = ["phai.png", "phai-leaf.svg", "phai-leaf-plain.svg", "phai-clock.js"].iter().all(|f| icon_dir().join(f).is_file()) && phai_surface::Theme::ALL.iter().all(|t| icon_dir().join(globe_file(t)).is_file());
+    let all_there = ["phai.png", "phai-hand-h.svg", "phai-hand-m.svg", "phai-hand-s.svg", "phai-clock.js"].iter().all(|f| icon_dir().join(f).is_file()) && phai_surface::Theme::ALL.iter().all(|t| icon_dir().join(globe_file(t)).is_file());
     if std::fs::read_to_string(&mark).ok().as_deref() == Some(stamp.as_str()) && all_there {
         return;
     }
@@ -595,16 +596,17 @@ fn ensure_logo() {
     if let Ok(logo) = phai_icon::read(svg, phai_icon::Kind::Logo) {
         let _ = std::fs::write(icon_dir().join("phai.png"), phai_icon::png::encode(&phai_icon::draw::draw(&logo, 32, 32, (0, 0, 0))));
     }
-    let (globe, leaf) = clock_parts(svg);
+    let (globe, hands) = clock_parts(svg);
     for t in phai_surface::Theme::ALL {
         let _ = std::fs::write(icon_dir().join(globe_file(&t)), themed_globe(&globe, &t));
     }
     let _ = std::fs::remove_file(icon_dir().join("phai-globe.svg"));
-    // the second hand's leaf: no pale veins, which at its slenderness read as a white line
-    // (the owner, 2026-12-10: "มีเส้นอะไรขาวๆ")
-    let plain: String = leaf.lines().filter(|l| !l.contains("stroke=\"#FFE1DA\"")).collect::<Vec<_>>().join("\n");
-    let _ = std::fs::write(icon_dir().join("phai-leaf-plain.svg"), plain);
-    let _ = std::fs::write(icon_dir().join("phai-leaf.svg"), leaf);
+    for (name, hand) in hands {
+        let _ = std::fs::write(icon_dir().join(format!("phai-hand-{name}.svg")), hand);
+    }
+    // the stretched leaves of the first clock
+    let _ = std::fs::remove_file(icon_dir().join("phai-leaf.svg"));
+    let _ = std::fs::remove_file(icon_dir().join("phai-leaf-plain.svg"));
     let _ = std::fs::write(icon_dir().join("phai-clock.js"), CLOCK_JS);
     // the old logo's big picture, which versions before the clock wrote
     let _ = std::fs::remove_file(icon_dir().join("phai-big.png"));
@@ -631,20 +633,56 @@ fn themed_globe(globe: &str, t: &phai_surface::Theme) -> String {
     globe.replace("#3DD68C", &light).replace("#139A5E", &mid).replace("#086B3F", &deep)
 }
 
-/// The logo taken apart for the clock: the globe (the logo without `<g id="hands">`) and one leaf
-/// (the logo's `defs` and `#bamboo-leaf`, its box 152 along and 34 across, stretched as it is
-/// shown). A logo without hands is the globe as it is.
-fn clock_parts(svg: &str) -> (String, String) {
-    let globe = match (svg.find("<g id=\"hands\">"), svg.find("<g id=\"hands\">").and_then(|a| svg[a..].find("</g>").map(|e| a + e + 4))) {
-        (Some(a), Some(e)) => format!("{}{}", &svg[..a], &svg[e..]),
-        _ => svg.to_string(),
+/// The logo taken apart for the clock: the globe (the logo without `<g id="hands">`) and each
+/// hand's leaf, named h, m and s in the order the logo gives them, in a picture of its own: the
+/// logo's `defs` without the leaf's pale veins (at a hand's slenderness they read as a white line,
+/// the owner, 2026-12-10: "มีเส้นอะไรขาวๆ"), `#bamboo-leaf` scaled as the logo scales it, the box
+/// just around it (152 along and 34 across, scaled), so the picture is never stretched. A logo
+/// without hands is the globe as it is, with none.
+fn clock_parts(svg: &str) -> (String, Vec<(&'static str, String)>) {
+    let hands_at = svg.find("<g id=\"hands\">").and_then(|a| svg[a..].find("</g>").map(|e| (a, a + e + 4)));
+    let Some((a, e)) = hands_at else { return (svg.to_string(), Vec::new()) };
+    let globe = format!("{}{}", &svg[..a], &svg[e..]);
+    let defs: String = match (svg.find("<defs>"), svg.find("</defs>")) {
+        (Some(a), Some(e)) if a < e => svg[a..e + 7].lines().filter(|l| !l.contains("stroke=\"#FFE1DA\"")).collect::<Vec<_>>().join("\n"),
+        _ => String::new(),
     };
-    let defs = match (svg.find("<defs>"), svg.find("</defs>")) {
-        (Some(a), Some(e)) if a < e => &svg[a..e + 7],
-        _ => "",
-    };
-    let leaf = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 -17 152 34\" preserveAspectRatio=\"none\">{defs}<use href=\"#bamboo-leaf\"/></svg>\n");
-    (globe, leaf)
+    let hands = ["h", "m", "s"].into_iter().zip(hand_scales(&svg[a..e])).map(|(name, (along, across))| {
+        let (w, h) = (152.0 * along, 34.0 * across);
+        let n = |v: f32| format!("{}", (v * 1000.0).round() / 1000.0);
+        let picture = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"0 {top} {w} {h}\">{defs}<use href=\"#bamboo-leaf\" transform=\"scale({along} {across})\"/></svg>\n",
+            w = n(w), h = n(h), top = n(-h / 2.0), along = n(along), across = n(across),
+        );
+        (name, picture)
+    }).collect();
+    (globe, hands)
+}
+
+/// The scales (along, across) of the hands' leaves, as the logo's `hands` group gives them.
+fn hand_scales(hands: &str) -> Vec<(f32, f32)> {
+    hands.split("scale(").skip(1).filter_map(|rest| {
+        let inside = rest.split(')').next()?;
+        let mut v = inside.split([' ', ',']).filter(|t| !t.is_empty()).map(|t| t.parse::<f32>().ok());
+        match (v.next()??, v.next()) {
+            (a, Some(Some(b))) if a > 0.0 && b > 0.0 => Some((a, b)),
+            (a, None) if a > 0.0 => Some((a, a)),
+            _ => None,
+        }
+    }).collect()
+}
+
+/// Each hand's place on the clock, as pages.css gives it (in hundredths of the clock's side; its
+/// left is the middle, and it turns round the middle of its left end): its top, width and height,
+/// worked out from the logo (256 across, the pin at 128, 136), so pages.css can be checked to
+/// match it.
+#[cfg(test)]
+fn hand_boxes(svg: &str) -> Vec<(f32, f32, f32)> {
+    let Some(a) = svg.find("<g id=\"hands\">") else { return Vec::new() };
+    hand_scales(&svg[a..svg[a..].find("</g>").map_or(svg.len(), |e| a + e)])
+        .into_iter()
+        .map(|(along, across)| ((136.0 - 17.0 * across) / 2.56, 152.0 * along / 2.56, 34.0 * across / 2.56))
+        .collect()
 }
 
 /// The shortcuts of the new tab page (`shortcuts.txt`); until the person changes them, the sites
@@ -1020,16 +1058,69 @@ mod tests {
     #[test]
     fn the_logo_comes_apart_into_a_clock() {
         let svg = include_str!("../../../assets/phai-browser-logo.svg");
-        let (globe, leaf) = clock_parts(svg);
+        let (globe, hands) = clock_parts(svg);
         // the globe: no hands, the rest whole, still a logo phai-icon reads
         assert!(!globe.contains("id=\"hands\"") && !globe.contains("rotate(118)") && globe.contains("<circle cx=\"128\" cy=\"136\" r=\"100\""));
         let whole = phai_icon::read(svg, phai_icon::Kind::Logo).expect("the logo");
         let bare = phai_icon::read(&globe, phai_icon::Kind::Logo).expect("the globe");
         assert_eq!(whole.shapes.len() - bare.shapes.len(), 3 * 3 + 1, "three leaves of three shapes, and the pin");
-        // the leaf: its box, stretched as shown, with the logo's own drawing of it
-        assert!(leaf.contains("viewBox=\"0 -17 152 34\" preserveAspectRatio=\"none\"") && leaf.contains("<g id=\"bamboo-leaf\">") && leaf.contains("<use href=\"#bamboo-leaf\"/>"));
+        // three hands, each its own picture at its own proportions: never stretched, no pale veins
+        assert_eq!(hands.iter().map(|h| h.0).collect::<Vec<_>>(), ["h", "m", "s"]);
+        for (_, hand) in &hands {
+            assert!(hand.contains("<g id=\"bamboo-leaf\">") && hand.contains("<use href=\"#bamboo-leaf\" transform=\"scale("));
+            assert!(!hand.contains("preserveAspectRatio") && !hand.contains("#FFE1DA"), "{hand}");
+        }
+        assert!(hands[0].1.contains("width=\"66.88\" height=\"25.16\" viewBox=\"0 -12.58 66.88 25.16\""), "{}", hands[0].1);
+        // phai-icon reads each: red in its middle, clear at its corners
+        for (_, hand) in &hands {
+            let leaf = phai_icon::read(hand, phai_icon::Kind::Logo).expect("a hand phai-icon reads");
+            let (w, h) = ((leaf.view[2] * 4.0).round() as usize, (leaf.view[3] * 4.0).round() as usize);
+            let img = phai_icon::draw::draw(&leaf, w, h, (0, 0, 0));
+            let at = |x: usize, y: usize| { let i = (y * w + x) * 4; (img.rgba[i], img.rgba[i + 1], img.rgba[i + 3]) };
+            let (r, g, a) = at(w / 3, h / 2);
+            assert!(a > 200 && r > 100 && g < 80, "red in its middle: {r} {g} {a}");
+            assert_eq!(at(0, 0).2, 0, "clear at its corner");
+        }
+        // the hour leaf the broadest, the minute broader than the second, the second the longest
+        let s = hand_scales(&svg[svg.find("<g id=\"hands\">").unwrap()..]);
+        assert_eq!(s.len(), 3);
+        assert!(s[0].1 > s[1].1 && s[1].1 > s[2].1 && s[2].0 > s[1].0 && s[1].0 > s[0].0, "{s:?}");
+        // pages.css places each hand as the logo does
+        let css = include_str!("../pages/pages.css");
+        for ((top, w, h), name) in hand_boxes(svg).into_iter().zip(["hour", "minute", "second"]) {
+            let rule = format!(".clock .{name}{{top:{top:.3}%;width:{w:.3}%;height:{h:.3}%;");
+            assert!(css.contains(&rule), "pages.css wants {rule}");
+        }
+        assert_eq!(hand_scales("scale(2) scale(0.5, 0.25) scale(x) scale(-1 1)"), [(2.0, 2.0), (0.5, 0.25)]);
+        // no other rule of the pages reaches the clock's parts: a rule for a bare class the clock
+        // also has (the console's .m was the minute hand's, a white line and a stub at 250 %)
+        let clock_classes = ["clock", "globe", "hand", "hour", "minute", "second", "pin"];
+        let html = include_str!("../pages/newtab.html");
+        for c in clock_classes {
+            assert!(html.contains(&format!("{c}\"")) || html.contains(&format!("{c} ")), "the clock has {c}");
+        }
+        // the rules without their comments
+        let mut rules = String::new();
+        let mut rest = css;
+        while let Some(a) = rest.find("/*") {
+            rules.push_str(&rest[..a]);
+            rest = rest[a..].find("*/").map_or("", |e| &rest[a + e + 2..]);
+        }
+        rules.push_str(rest);
+        for rule in rules.split('}') {
+            let Some((selectors, _)) = rule.split_once('{') else { continue };
+            for sel in selectors.split(',') {
+                let sel = sel.trim();
+                // the last compound of the selector, the element it styles
+                let last = sel.rsplit([' ', '>', '+', '~']).next().unwrap_or("");
+                let classes: Vec<&str> = last.split('.').skip(1).map(|c| c.split([':', '[']).next().unwrap_or("")).collect();
+                if classes.iter().any(|c| clock_classes.contains(c)) {
+                    assert!(sel.starts_with(".clock") || sel.starts_with(".mark"), "a rule reaches the clock from outside it: {sel}");
+                }
+            }
+        }
         // a logo without hands is the globe as it is
-        assert_eq!(clock_parts("<svg></svg>").0, "<svg></svg>");
+        assert_eq!(clock_parts("<svg></svg>"), ("<svg></svg>".to_string(), Vec::new()));
         // the globe in each theme's greens: lighter on a dark window, never the light theme's deep green there
         let light = themed_globe(&globe, &phai_surface::Theme::LIGHT);
         let dark = themed_globe(&globe, &phai_surface::Theme::DARK);

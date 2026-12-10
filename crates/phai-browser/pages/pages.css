@@ -50,18 +50,20 @@ a.item:hover{background:var(--hover)}
 .mark{position:relative;width:112px;height:112px}
 .mark>img{width:112px;height:112px}
 /* the logo as a clock (clock.js turns the leaves to this computer's time): the globe, three leaves
-   each a picture turned about its stalk at the globe's middle, sized as the logo's (along x across,
-   of 256: hour 0.44 x 0.96, minute 0.64 x 0.62, second 0.68 x 0.42 of a leaf 152 x 34: the minute slimmer
-   than the hour, as a clock's, a shadow keeping it clear of the equator at 3 and 9 (the owner:
-   "เข็มนาที ไม่ชัด", then "ไม่สมส่วน"); the second leaf plain red, no pale veins), at 10:10
-   until the script runs, and the pin over them; in hundredths, so it is right at any size */
+   each a picture at its own proportions (never stretched) turned about its stalk at the globe's
+   middle, placed as the logo places them (of 256, a leaf 152 x 34 scaled along x across: hour
+   0.44 x 0.74, minute 0.64 x 0.60, second 0.68 x 0.34: the hour the broadest, the minute broader
+   than the second, the second the longest; the owner, 2026-12-10), a shadow keeping each clear of
+   the globe's lines, at 10:10 until the script runs, and the pin over them; in hundredths, so it is
+   right at any size (places.rs checks these against the logo). Their classes are the clock's own:
+   no other rule may reach them (places.rs checks that too) */
 .clock{position:relative;width:100%;height:100%}
 .clock img{position:absolute}
 .clock .globe{left:0;top:0;width:100%;height:100%}
 .clock .hand{left:50%;transform-origin:0 50%;filter:drop-shadow(0 1px 1.2px rgba(40,0,0,.45))}
-.clock .h{top:46.750%;width:26.125%;height:12.750%;transform:rotate(-148deg)}
-.clock .m{top:49.008%;width:38%;height:8.234%;transform:rotate(-32deg)}
-.clock .s{top:50.336%;width:40.375%;height:5.578%;transform:rotate(118deg)}
+.clock .hour{top:48.211%;width:26.125%;height:9.828%;transform:rotate(-148deg)}
+.clock .minute{top:49.141%;width:38.000%;height:7.969%;transform:rotate(-32deg)}
+.clock .second{top:50.867%;width:40.375%;height:4.516%;transform:rotate(118deg)}
 .clock .pin{position:absolute;left:47.266%;top:50.391%;width:5.469%;height:5.469%;border-radius:50%;background:var(--accent)}
 .mark .shadow{position:absolute;left:18px;right:18px;bottom:-14px;height:12px;border-radius:50%;background:radial-gradient(closest-side,rgba(0,0,0,.22),transparent)}
 .nt h1{position:relative;font-size:38px;font-weight:600;margin:18px 0 4px;letter-spacing:.3px}
@@ -181,13 +183,14 @@ body.caution{--warning:#a15c00;background:#fdf6e3;background:color-mix(in srgb,v
 .on{font-size:12px}
 .caution .on{display:inline-block;margin:0 0 12px;font-size:13px}
 
-/* the console */
+/* the console (its rules under .console: a short class such as .m once reached the clock's minute
+   hand too, padded and underlined, a white line and a stub at a large zoom, the owner, 2026-12-10) */
 body.console{font:12px Consolas,monospace;background:var(--surface)}
 .top{position:sticky;top:0;background:var(--raised);padding:8px 12px;border-bottom:1px solid var(--border);font:12px sans-serif}
 .top a{color:var(--accent)}
-.m{padding:3px 12px;border-bottom:1px solid var(--border);white-space:pre-wrap;word-break:break-all}
-.m.e{background:#fdecea;background:color-mix(in srgb,#d93025 12%,var(--surface))}
-.m.w{background:#fff8e1;background:color-mix(in srgb,#f9ab00 14%,var(--surface))}
-.m.r{color:var(--accent)}
+.console .m{padding:3px 12px;border-bottom:1px solid var(--border);white-space:pre-wrap;word-break:break-all}
+.console .m.e{background:#fdecea;background:color-mix(in srgb,#d93025 12%,var(--surface))}
+.console .m.w{background:#fff8e1;background:color-mix(in srgb,#f9ab00 14%,var(--surface))}
+.console .m.r{color:var(--accent)}
 .console form{display:flex;padding:6px 12px;border-top:1px solid var(--border)}
 .console input{flex:1;font:12px Consolas,monospace;border:1px solid var(--border);border-radius:4px;padding:4px;background:var(--surface);color:var(--text)}

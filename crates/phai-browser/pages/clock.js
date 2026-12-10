@@ -34,9 +34,9 @@
       var c = clocks[i];
       if (!c.isConnected) continue;
       alive++;
-      turn(c.querySelector('.h'), (h + m / 60 + s / 3600) * 30);
-      turn(c.querySelector('.m'), (m + s / 60) * 6);
-      turn(c.querySelector('.s'), (s - 1 + ease(ms)) * 6);
+      turn(c.querySelector('.hour'), (h + m / 60 + s / 3600) * 30);
+      turn(c.querySelector('.minute'), (m + s / 60) * 6);
+      turn(c.querySelector('.second'), (s - 1 + ease(ms)) * 6);
     }
     if (!alive) return;
     timer = setTimeout(frame, !still && ms < 240 ? 16 : 1000 - ms + 2);
