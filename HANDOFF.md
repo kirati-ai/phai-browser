@@ -1754,3 +1754,7 @@ bookmarks have of them (every word, at most 50, one pass, found without asking a
 machine until a button is pressed. Seen: the page with GitHub's page found here; DuckDuckGo kept (settings.txt
 search=duckduckgo) and its results opened. Test words_with_no_engine_get_a_page_of_their_own (Thai, & and
 markup carried as words; 20,000 history rows). 40 + 11 tests pass.
+- The owner, 2026-12-10: "ลูกโลกหน้า url เป็นไปตาม favicon". The address box's globe (browser.phf `site`, a
+  picture) now shows the shown tab's own icon through Studio's `live.images` (the same 16 x 16 the tab draws);
+  none yet or not 16 x 16: the globe. The warning (insecure) and the key (kept permissions) still take its
+  place first. Seen with a local page with its own icon: the tab and the address box the same.

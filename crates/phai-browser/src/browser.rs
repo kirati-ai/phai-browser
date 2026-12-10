@@ -307,6 +307,18 @@ impl Browser {
         // each tab's group, kept in step with the tabs (a tab a page opened has none)
         let n = p.urls().len();
         self.group_of.resize(n, None);
+        // the address box's globe: the shown site's own icon, as its tab shows it (the owner,
+        // 2026-12-10: "ลูกโลกหน้า url เป็นไปตาม favicon"); none yet or a broken one: the globe
+        match pictures.get(shown).filter(|rgba| rgba.len() == 16 * 16 * 4) {
+            Some(rgba) => {
+                if self.live.images.get("site").is_none_or(|pic| *pic.rgba != rgba[..]) {
+                    self.live.images.insert("site".into(), phai_surface::Picture::new(16, 16, rgba.clone()));
+                }
+            }
+            None => {
+                self.live.images.remove("site");
+            }
+        }
         let tabs = Tabs { names, shown, pictures, group: self.group_of.clone(), groups: self.groups.clone(), ..Default::default() };
         self.live.tabs.insert("tabs".into(), tabs);
         // a page that has finished loading goes into the history, once
