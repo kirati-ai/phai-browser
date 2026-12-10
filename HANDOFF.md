@@ -1685,6 +1685,6 @@ The owner: "ไปตรวจงานของ phai-browser ให้หน่
   The own pages take the theme's colours when written; changing the theme (menu or settings) or the
   language now writes each own page open in any tab again (`Browser::own_pages_anew`, `own_page_now`:
   new tab, settings, profiles, history, bookmarks, downloads, About) and reloads those tabs
-  (`Page::reload_where`). The console, warning and crash pages keep what they show. Not tried by hand
-  here (the screenshot mode cannot press the menu); the dark new tab drawn from the setting is right.
+  (`Page::reload_where`). The console, warning and crash pages keep what they show. Tried by the
+  owner from the menu (to the emerald theme: the new tab followed at once, 20:04): "มันว๊าวมากๆ".
 - The owner: "ถ้ามีขีดสีขาว กลางใบไผ่จะ perfect": the hands keep the leaf's white midrib (not the side veins).
