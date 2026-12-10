@@ -235,6 +235,6 @@ items = [
   { id = "devtools", label = "เครื่องมือนักพัฒนา", label_en = "Developer tools", key = "F12", glyph = "edit" },
   { id = "settings", label = "การตั้งค่า", label_en = "Settings", glyph = "settings" },
   { id = "profiles", label = "โปรไฟล์", label_en = "Profiles", glyph = "user" },
-  { id = "about", label = "เกี่ยวกับ Phai Browser", label_en = "About Phai Browser", glyph = "help" },
+  { id = "about", label = "เกี่ยวกับเบราว์เซอร์ไผ่", label_en = "About Phai Browser", glyph = "help" },
   { id = "quit", label = "ออก", label_en = "Exit", glyph = "power" },
 ]

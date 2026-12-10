@@ -154,7 +154,7 @@ pub fn menu_main_in(table: Option<phai_surface::words::Table>) -> Vec<phai_surfa
         MenuItem::new("devtools", word(table, "menu.main.devtools", "เครื่องมือนักพัฒนา")).icon("edit").keys("F12"),
         MenuItem::new("settings", word(table, "menu.main.settings", "การตั้งค่า")).icon("settings").keys(""),
         MenuItem::new("profiles", word(table, "menu.main.profiles", "โปรไฟล์")).icon("user").keys(""),
-        MenuItem::new("about", word(table, "menu.main.about", "เกี่ยวกับ Phai Browser")).icon("help").keys(""),
+        MenuItem::new("about", word(table, "menu.main.about", "เกี่ยวกับเบราว์เซอร์ไผ่")).icon("help").keys(""),
         MenuItem::new("quit", word(table, "menu.main.quit", "ออก")).icon("power").keys(""),
     ]
 }

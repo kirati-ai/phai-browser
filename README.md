@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/phai-browser-logo.svg" width="128" height="128" alt="Phai Browser">
+  <img src="assets/phai-browser-logo.svg" width="128" height="128" alt="เบราว์เซอร์ไผ่ · Phai Browser">
 </p>
 
-<h1 align="center">Phai Browser · เบราว์เซอร์ของไผ่</h1>
+<h1 align="center">เบราว์เซอร์ไผ่ · Phai Browser</h1>
 
 <p align="center">
   เว็บเบราว์เซอร์ภาษาไทยก่อน เขียนด้วย Rust บนเครื่องยนต์ Servo<br>

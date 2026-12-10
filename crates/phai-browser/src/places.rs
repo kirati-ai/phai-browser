@@ -124,7 +124,7 @@ pub fn settings_page(en: bool, get: &dyn Fn(&str) -> String, version: &str) -> S
         ("safety", w("เว็บไซต์อันตราย", "Dangerous sites"), safety_rows(en)),
         ("privacy", w("ความเป็นส่วนตัว", "Privacy"), vec![act(w("ประวัติ, cookie และข้อมูลเว็บ", "History, cookies and site data"), "page-settings.html?do=clear", w("ล้างข้อมูลการท่องเว็บ…", "Delete browsing data…"))]),
         ("developers", w("สำหรับนักพัฒนา", "For developers"), vec![row(w("เซิร์ฟเวอร์ devtools (127.0.0.1:7000; มีผลเมื่อเปิดโปรแกรมใหม่)", "Devtools server (127.0.0.1:7000; from the next start)"), choice("devtools", &get("devtools"), &[("1", "เปิด", "On"), ("0", "ปิด", "Off")]))]),
-        ("about", w("เกี่ยวกับ Phai Browser", "About Phai Browser"), vec![act(format!("Phai Browser {version}"), "page-settings.html?do=update", w("ตรวจหารุ่นใหม่", "Check for updates"))]),
+        ("about", w("เกี่ยวกับเบราว์เซอร์ไผ่", "About Phai Browser"), vec![act(if en { format!("Phai Browser {version}") } else { format!("เบราว์เซอร์ไผ่ · Phai Browser {version}") }, "page-settings.html?do=update", w("ตรวจหารุ่นใหม่", "Check for updates"))]),
     ];
     let nav = sections.iter().map(|(id, name, _)| nav_item(&format!("#{id}"), name, section_icon(id), false)).collect();
     let cards = sections.into_iter().map(|(id, name, rows)| Values::new().text("id", id).text("heading", name).list("rows", rows)).collect();
@@ -219,7 +219,7 @@ pub fn profiles_page(en: bool) -> String {
         })
         .collect();
     let picker_on = global_setting("picker").as_deref() != Some("0");
-    let v = page_values(en, &w("ใครกำลังใช้ Phai Browser", "Who's using Phai Browser?"))
+    let v = page_values(en, &w("ใครกำลังใช้เบราว์เซอร์ไผ่", "Who's using Phai Browser?"))
         .list("profiles", cards)
         .text("sub", w("แต่ละโปรไฟล์มีบุ๊กมาร์ก ประวัติ การล็อกอิน และการตั้งค่าแยกกัน แยกงานกับเรื่องส่วนตัว หรือแบ่งให้คนในบ้าน", "Each profile keeps its own bookmarks, history, sign-ins and settings: for work and home, or for each person."))
         .text("add_hint", w("ชื่อโปรไฟล์ใหม่", "New profile's name"))
@@ -456,6 +456,16 @@ pub fn page_values(en: bool, title: &str) -> Values {
     Values::new().text("lang", if en { "en" } else { "th" }).text("title", title).html("theme", Html::trusted(theme.page_css())).html("style", Html::trusted(PAGE_STYLE))
 }
 
+/// The program's name for a page's big heading, Thai first (the owner: "ให้ขึ้นชื่อไทยก่อน"):
+/// เบราว์เซอร์**ไผ่** over "Phai Browser"; in English, Phai **Browser** alone.
+fn hero_name(v: Values, en: bool) -> Values {
+    if en {
+        v.text("name_main", "Phai ").text("name_accent", "Browser").text("name_sub", "")
+    } else {
+        v.text("name_main", "เบราว์เซอร์").text("name_accent", "ไผ่").text("name_sub", "Phai Browser")
+    }
+}
+
 /// An entry of the column on the left.
 fn nav_item(href: &str, name: &str, icon: Icon, on: bool) -> Values {
     let t = chosen_theme();
@@ -669,7 +679,7 @@ pub fn newtab_page(en: bool) -> String {
         shield("gold", ICON_KEY, w("อัปเดตที่มีลายเซ็น", "Signed updates"), w("รับเฉพาะรุ่นใหม่ที่ผู้สร้างลงลายเซ็นไว้ ของปลอมติดตั้งไม่ได้", "Only new versions signed by their maker install: a fake cannot")),
         shield("blue", ICON_DISK, w("ข้อมูลอยู่ในเครื่องคุณ", "Your data stays here"), w("ประวัติ ที่คั่นหน้า และรหัสผ่าน เก็บในเครื่องนี้ ไม่ส่งไปที่ใด", "History, bookmarks and passwords are kept on this computer, sent nowhere")),
     ];
-    let v = page_values(en, &w("แท็บใหม่", "New tab"))
+    let v = hero_name(page_values(en, &w("แท็บใหม่", "New tab")), en)
         .text("tagline", w("เบราว์เซอร์ของไผ่ · ปลอดภัย เป็นส่วนตัว ภาษาไทยมาก่อน", "Phai's browser · safe, private, Thai first"))
         .html("search_icon", glyph(ICON_SEARCH, chosen_theme().dim))
         .text("hint", w("ค้นหาหรือพิมพ์ที่อยู่เว็บ", "Search or type a web address"))
@@ -681,7 +691,7 @@ pub fn newtab_page(en: bool) -> String {
         .text("add_title", w("เพิ่มทางลัด", "Add shortcut"))
         .text("edit_title", w("แก้ไขทางลัด", "Edit shortcut"))
         .list("shields", shields)
-        .text("foot", if en { format!("Phai Browser {} · the Servo engine, written in Rust · free to use, learn from and build on", env!("CARGO_PKG_VERSION")) } else { format!("Phai Browser {} · เครื่องยนต์ Servo เขียนด้วย Rust · วิทยาทาน ใช้ เรียน และต่อยอดได้ฟรี", env!("CARGO_PKG_VERSION")) })
+        .text("foot", if en { format!("Phai Browser {} · the Servo engine, written in Rust · free to use, learn from and build on", env!("CARGO_PKG_VERSION")) } else { format!("เบราว์เซอร์ไผ่ · Phai Browser {} · เครื่องยนต์ Servo เขียนด้วย Rust · วิทยาทาน ใช้ เรียน และต่อยอดได้ฟรี", env!("CARGO_PKG_VERSION")) })
         .text("name_word", w("ชื่อ", "Name"))
         .text("remove", w("นำออก", "Remove"))
         .text("cancel", w("ยกเลิก", "Cancel"))
@@ -772,14 +782,17 @@ pub fn about(en: bool, version: &str, newer: Option<&str>) -> String {
     ];
     let family: Vec<Values> = FAMILY
         .iter()
-        .map(|(file, name, th, e, url)| Values::new().text("logo", family_logo(file)).text("letter", name.chars().next().map(String::from).unwrap_or_default()).text("name", *name).text("words", w(th, e)).text("url", *url))
+        .map(|(file, th_name, en_name, th, e, url)| {
+            let name = if en { *en_name } else { *th_name };
+            Values::new().text("logo", family_logo(file)).text("letter", name.chars().next().map(String::from).unwrap_or_default()).text("name", name).text("name_en", if en { "" } else { *en_name }).text("words", w(th, e)).text("url", *url)
+        })
         .collect();
     let legal = vec![
-        Values::new().text("line", w("Phai Browser: สัญญาอนุญาต MIT © 2026 Monrak Net (กีรติ กิตติคุณ)", "Phai Browser: MIT License © 2026 Monrak Net (Kirati Kittikhun)")),
+        Values::new().text("line", w("เบราว์เซอร์ไผ่ (Phai Browser): สัญญาอนุญาต MIT © 2026 Monrak Net (กีรติ กิตติคุณ)", "Phai Browser: MIT License © 2026 Monrak Net (Kirati Kittikhun)")),
         Values::new().text("line", w("เครื่องยนต์ Servo, Stylo และ WebRender: Mozilla Public License 2.0 โดยผู้ร่วมพัฒนา Servo", "The Servo, Stylo and WebRender engine: Mozilla Public License 2.0, by the Servo contributors")),
         Values::new().text("line", w("ไอคอนจาก Phai OS · หน้าต่างและหน้าของเบราว์เซอร์จาก Phai Studio", "Icons from Phai OS · the window and its own pages from Phai Studio")),
     ];
-    let v = page_values(en, &w("เกี่ยวกับ Phai Browser", "About Phai Browser"))
+    let v = hero_name(page_values(en, &w("เกี่ยวกับเบราว์เซอร์ไผ่", "About Phai Browser")), en)
         .text("tagline", w("เบราว์เซอร์ของไผ่ · ปลอดภัย เป็นส่วนตัว ภาษาไทยมาก่อน", "Phai's browser · safe, private, Thai first"))
         .text("version_words", if en { format!("Version {version} · Windows x64") } else { format!("รุ่น {version} · Windows x64") })
         .text("newer", newer.map(|n| if en { format!("Version {n} is out: in the ⋮ menu") } else { format!("มีรุ่น {n} แล้ว: อยู่ในเมนู ⋮") }).unwrap_or_default())
@@ -797,26 +810,27 @@ pub fn about(en: bool, version: &str, newer: Option<&str>) -> String {
         .text("keys_title", w("ปุ่มลัดที่ควรรู้", "Keys to know"))
         .list("keys", keys)
         .text("family_title", w("ตระกูลไผ่", "Phai's family"))
-        .text("family_words", w("โปรแกรมพี่น้องของ Phai Browser ทำงานในเครื่อง ไม่ผูกกับบริการของใคร", "Phai Browser's brothers and sisters: they run on your computer, tied to no one's service"))
+        .text("family_words", w("โปรแกรมพี่น้องของเบราว์เซอร์ไผ่ ทำงานในเครื่อง ไม่ผูกกับบริการของใคร", "Phai Browser's brothers and sisters: they run on your computer, tied to no one's service"))
         .list("family", family)
         .list("legal", legal)
         .text("foot", w("วิทยาทาน ใช้ เรียน และต่อยอดได้ฟรี · monrak.net", "Given freely: to use, learn from and build on · monrak.net"));
     page::fill(PAGE_ABOUT, &v).into_string()
 }
 
-/// Phai's family on the About page: the logo's file in `assets/family`, the name, what it is in Thai
-/// and English, and where to read of it.
-const FAMILY: &[(&str, &str, &str, &str, &str)] = &[
-    ("phai-studio.svg", "Phai Studio", "ออกแบบโปรแกรมด้วย Rust", "Design programs in Rust", "https://phai-studio.monrak.net/"),
-    ("phai-os.svg", "Phai OS", "ระบบปฏิบัติการของไผ่", "Phai's operating system", "https://www.monrak.net/"),
-    ("phai-sql.svg", "Phai SQL", "ฐานข้อมูลของไผ่", "Phai's database engine", "https://www.monrak.net/"),
-    ("phai-desk.svg", "Phai Desk", "ช่วยเหลือระยะไกล และทรัพย์สินไอที", "Remote support and IT assets", "https://www.monrak.net/"),
-    ("phai-dbstudio.png", "Phai DB Studio", "ออกแบบและดูฐานข้อมูล", "Design and look into databases", "https://www.monrak.net/"),
-    ("ko-phai.svg", "กอไผ่", "เอกสาร ตาราง และงานนำเสนอ", "Documents, sheets and slides", "https://www.monrak.net/"),
-    ("saphan.svg", "สะพานไผ่", "เปิดโปรแกรม Windows บน Phai OS", "Windows programs on Phai OS", "https://www.monrak.net/"),
-    ("phai-erp.svg", "Phai ERP", "บัญชีและภาษีไทย บนเว็บ", "Thai accounting and tax, on the web", "https://phai-erp.monrak.net/"),
-    ("phai-suite.svg", "Phai Suite", "เซิร์ฟเวอร์และโปรแกรมไผ่ ติดตั้งทีเดียว", "A server and Phai's programs in one go", "https://www.monrak.net/"),
-    ("phai-ai.svg", "Phai AI", "AI ในเครื่องของคุณเอง", "AI on your own computer", "https://www.monrak.net/"),
+/// Phai's family on the About page: the logo's file in `assets/family`, the Thai and English names
+/// (Thai first, D:\Project.Rust's list of 2026-12-10), what it is in Thai and English, and where to
+/// read of it.
+const FAMILY: &[(&str, &str, &str, &str, &str, &str)] = &[
+    ("phai-studio.svg", "สตูดิโอไผ่", "Phai Studio", "ออกแบบโปรแกรมด้วย Rust", "Design programs in Rust", "https://phai-studio.monrak.net/"),
+    ("phai-os.svg", "ระบบปฏิบัติการไผ่", "Phai OS", "ระบบปฏิบัติการ ภาษาไทย มาก่อน", "Phai's operating system", "https://www.monrak.net/#products"),
+    ("phai-sql.svg", "ฐานข้อมูลไผ่", "Phai SQL", "เก็บข้อมูล ไฟล์ SQLite เข้ารหัส ได้", "Phai's database engine", "https://phai-sql.monrak.net/"),
+    ("phai-desk.svg", "รีโมทไผ่", "Phai Desk", "รีโมท และดูแลคอมทุกเครื่อง", "Remote support and IT assets", "https://phai-desk.monrak.net/"),
+    ("phai-dbstudio.png", "สตูดิโอฐานข้อมูลไผ่", "Phai DB Studio", "ออกแบบและดูฐานข้อมูล", "Design and look into databases", "https://phai-dbstudio.monrak.net/"),
+    ("ko-phai.svg", "สำนักงานไผ่", "Phai Office", "เอกสาร ตาราง แสดง PDF จดหมาย", "Documents, sheets, slides, PDF, mail", "https://www.monrak.net/#products"),
+    ("saphan.svg", "สะพานไผ่", "Saphan Phai", "เปิดโปรแกรม Windows บนไผ่", "Windows programs on Phai OS", "https://www.monrak.net/#products"),
+    ("phai-erp.svg", "บัญชีไผ่", "Phai ERP", "บัญชีและภาษีไทย บนเว็บ", "Thai accounting and tax, on the web", "https://phai-erp.monrak.net/"),
+    ("phai-suite.svg", "ชุดรวมไผ่", "Phai Suite", "เซิร์ฟเวอร์และโปรแกรมไผ่ ติดตั้งทีเดียว", "A server and Phai's programs in one go", "https://phai-suite.monrak.net/"),
+    ("phai-ai.svg", "ผู้ช่วยไผ่", "Phai AI", "AI ในเครื่องของคุณเอง", "AI on your own computer", "https://www.monrak.net/#products"),
 ];
 
 /// A logo of Phai's family drawn once into the icons folder (an SVG as a 112 px picture, a PNG as it
@@ -889,7 +903,7 @@ pub fn crashed_page(en: bool) -> String {
 pub fn blocked_page(en: bool) -> String {
     let w = |th: &str, e: &str| if en { e.to_string() } else { th.to_string() };
     let v = page_values(en, &w("เว็บไซต์นี้อันตราย", "Dangerous site"))
-        .text("sub", w("เว็บไซต์นี้อยู่ในรายชื่อเว็บที่หลอกลวง แพร่ไวรัส หรือขโมยข้อมูล Phai Browser จึงไม่เปิดให้", "This site is on a list of sites that deceive, spread malware or steal information, so Phai Browser did not open it."))
+        .text("sub", w("เว็บไซต์นี้อยู่ในรายชื่อเว็บที่หลอกลวง แพร่ไวรัส หรือขโมยข้อมูล เบราว์เซอร์ไผ่จึงไม่เปิดให้", "This site is on a list of sites that deceive, spread malware or steal information, so Phai Browser did not open it."))
         .text("back", w("กลับไปที่ปลอดภัย", "Back to safety"))
         .text("more", w("รายละเอียด", "Details"))
         .text("why", w("รายชื่อนี้เก็บไว้ในเครื่องนี้ (ดูได้ในการตั้งค่า) ไม่มีการส่งเว็บที่คุณเปิดไปถามที่ใด", "The list is kept on this computer (see Settings); the sites you visit are not sent anywhere to be checked."))
@@ -1035,7 +1049,7 @@ mod tests {
             assert!(html.contains("--accent:"), "{name} wears the theme");
         }
         let nt = &filled[4].1;
-        assert!(nt.contains("Phai <b>Browser</b>") && nt.contains("แต่ละเว็บแยกกล่อง") && nt.contains("icons/phai-big.png"));
+        assert!(nt.contains("เบราว์เซอร์<b>ไผ่</b>") && nt.contains("Phai Browser") && nt.contains("แต่ละเว็บแยกกล่อง") && nt.contains("icons/phai-big.png"));
         // each icon drawn once as a picture in its colour, and there
         assert!(nt.contains("ui-window-") && nt.contains("-ffffff.png"));
         let shown: Vec<&str> = nt.split("src=\"icons/ui-").skip(1).filter_map(|r| r.split('"').next()).collect();
@@ -1079,6 +1093,8 @@ mod tests {
 /// Windows' key for Phai Browser as a browser (the setup writes it; the settings add to it).
 #[cfg(windows)]
 const CLIENT: &str = r"HKCU\Software\Clients\StartMenuInternet\Phai Browser";
+/// The name Windows shows (Default apps, Open with), Thai first; the keys keep "Phai Browser".
+const SHOWN: &str = "เบราว์เซอร์ไผ่ · Phai Browser";
 #[cfg(windows)]
 const PROG_ID: &str = "PhaiBrowserHTML";
 
@@ -1120,12 +1136,12 @@ pub fn offer_kind(ext: &str, on: bool) -> bool {
             let open = format!("\"{exe}\" \"%1\"");
             let kind = format!(r"HKCU\Software\Classes\{PROG_ID}");
             for (key, name, value) in [
-                (CLIENT.to_string(), "", "Phai Browser"),
-                (caps.clone(), "ApplicationName", "Phai Browser"),
-                (caps.clone(), "ApplicationDescription", "Phai Browser"),
+                (CLIENT.to_string(), "", SHOWN),
+                (caps.clone(), "ApplicationName", SHOWN),
+                (caps.clone(), "ApplicationDescription", SHOWN),
                 (caps.clone(), "ApplicationIcon", icon.as_str()),
                 (r"HKCU\Software\RegisteredApplications".to_string(), "Phai Browser", caps.as_str()),
-                (kind.clone(), "", "Phai Browser HTML Document"),
+                (kind.clone(), "", "เอกสาร HTML · เบราว์เซอร์ไผ่"),
                 (format!(r"{kind}\DefaultIcon"), "", icon.as_str()),
                 (format!(r"{kind}\shell\open\command"), "", open.as_str()),
             ] {

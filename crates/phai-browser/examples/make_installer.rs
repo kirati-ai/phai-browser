@@ -171,6 +171,8 @@ fn main() {
         }
     } else { phai_pack::Manifest {
         name: "Phai Browser".into(),
+        // the name people see, Thai first (the install folder and Windows' key stay "Phai Browser")
+        title: "เบราว์เซอร์ไผ่ · Phai Browser".into(),
         version: version.into(),
         publisher: "Monrak Net".into(),
         exe: "phai-browser.exe".into(),

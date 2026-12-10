@@ -24,7 +24,7 @@ fn main() {
     let rc = format!(
         "1 ICON \"{ico}\"\n\
 1 VERSIONINFO\nFILEVERSION {a},{b},{c},0\nPRODUCTVERSION {a},{b},{c},0\nBEGIN\n BLOCK \"StringFileInfo\"\n BEGIN\n  BLOCK \"040904B0\"\n  BEGIN\n\
-   VALUE \"ProductName\", \"Phai Browser\"\n   VALUE \"FileDescription\", \"Phai Browser\"\n   VALUE \"CompanyName\", \"Monrak Net\"\n\
+   VALUE \"ProductName\", \"Phai Browser\"\n   VALUE \"FileDescription\", \"เบราว์เซอร์ไผ่ · Phai Browser\"\n   VALUE \"CompanyName\", \"Monrak Net\"\n\
    VALUE \"LegalCopyright\", \"Copyright (c) 2026 Monrak Net (Kirati Kittikhun) - MIT License; Servo: MPL 2.0\"\n\
    VALUE \"OriginalFilename\", \"phai-browser.exe\"\n   VALUE \"ProductVersion\", \"{version}\"\n   VALUE \"FileVersion\", \"{version}\"\n  END\n END\n\
  BLOCK \"VarFileInfo\"\n BEGIN\n  VALUE \"Translation\", 0x409, 1200\n END\nEND\n",
@@ -32,10 +32,11 @@ fn main() {
         b = n(1),
         c = n(2)
     );
+    // the script is UTF-8 (the description is Thai first): llvm-rc reads it so with /C 65001
     let script = out.join("phai-browser.rc");
     let res = out.join("phai-browser.res");
     std::fs::write(&script, rc).unwrap();
-    match std::process::Command::new("llvm-rc").arg("/fo").arg(&res).arg(&script).status() {
+    match std::process::Command::new("llvm-rc").args(["/C", "65001"]).arg("/fo").arg(&res).arg(&script).status() {
         Ok(s) if s.success() => println!("cargo:rustc-link-arg-bins={}", res.display()),
         other => println!("cargo:warning=no icon in phai-browser.exe (llvm-rc: {other:?}); LLVM's bin on PATH gives one"),
     }

@@ -1462,7 +1462,7 @@ impl BrowserEvents for Browser {
         let mut items = menu_main_for(self.live.english());
         // a newer Phai Browser: its row first, as Chrome's "Update" row
         if let Some(r) = self.newer.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-            let words = format!("{} {}", self.w("อัปเดต Phai Browser เป็นรุ่น", "Update Phai Browser to"), r.version);
+            let words = format!("{} {}", self.w("อัปเดตเบราว์เซอร์ไผ่เป็นรุ่น", "Update Phai Browser to"), r.version);
             items.insert(0, MenuItem::new("update", &words).icon("update"));
             items.insert(1, MenuItem::line());
         }
@@ -1725,7 +1725,7 @@ impl Program for Browser {
     fn title(&self) -> Option<String> {
         // the page's title, and whose window it is
         let t = self.page.as_ref().map(Page::title).unwrap_or_default();
-        let who = if self.private { self.w("Phai Browser (ส่วนตัว)", "Phai Browser (private)") } else { "Phai Browser" };
+        let who = if self.private { self.w("เบราว์เซอร์ไผ่ · Phai Browser (ส่วนตัว)", "Phai Browser (private)") } else { self.w("เบราว์เซอร์ไผ่ · Phai Browser", "Phai Browser") };
         Some(if t.is_empty() { who.to_string() } else { format!("{t} - {who}") })
     }
 

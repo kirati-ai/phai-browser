@@ -54,6 +54,7 @@ a.item:hover{background:var(--hover)}
 @keyframes shade{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(.82);opacity:.6}}
 .nt h1{position:relative;font-size:38px;font-weight:600;margin:18px 0 4px;letter-spacing:.3px}
 .nt h1 b{color:var(--accent);font-weight:600}
+.en-name{position:relative;margin:-2px 0 6px;color:var(--muted);font-size:16px;letter-spacing:.6px}
 .tag{position:relative;color:var(--muted);font-size:15px;margin:0 0 26px;text-align:center}
 .nt .search{position:relative;width:620px;max-width:92vw;flex:none;height:52px;border-radius:26px;background:var(--surface);box-shadow:var(--elevation-2);color:var(--muted)}
 .tiles{display:flex;flex-wrap:wrap;justify-content:center;width:640px;max-width:94vw;margin-top:22px}
@@ -125,6 +126,7 @@ kbd{display:inline-block;min-width:26px;padding:3px 7px;border-radius:6px;backgr
 .kin img{width:56px;height:56px}
 .kin .letter{width:56px;height:56px;border-radius:28px;font-size:24px}
 .kin b{font-size:14px;font-weight:600}
+.kin em{font-style:normal;color:var(--muted);font-size:11px;margin-top:-4px}
 .kin span{color:var(--muted);font-size:12px;line-height:1.5}
 .legal{width:760px;max-width:94vw;margin-top:36px;padding:14px 22px;border-radius:14px;background:var(--surface);box-shadow:var(--elevation-1)}
 .legal p{margin:4px 0;color:var(--muted);font-size:12px;line-height:1.6}
