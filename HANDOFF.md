@@ -1650,3 +1650,7 @@ The owner: "ไปตรวจงานของ phai-browser ให้หน่
   list of apps said "Phai Browser"; now เบราว์เซอร์ไผ่ · Phai Browser. Installed on this computer:
   the exe the same as the build (SHA-256 F12225B5...). Not signed, not released, not pushed.
 - 34 + 11 tests pass.
+- The first window opens the new tab with its clock (browser.rs start_urls/newtab_url), not
+  about:blank: the owner opened the installed 0.1.3 and saw a blank page (the clock showed only
+  on a tab opened with +). Restore and a chosen home page still win; nothing left or chosen is the
+  new tab. Installed again here (SHA-256 646E59F1...).

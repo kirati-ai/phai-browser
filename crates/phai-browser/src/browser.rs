@@ -1349,17 +1349,25 @@ fn set_global(name: &str, value: &str) -> std::io::Result<()> {
     std::fs::write(file, lines.join("\n") + "\n")
 }
 
-/// What a new window opens: the tabs left open, the page chosen, or a blank one (the settings'
-/// "On start-up").
+/// What a new window opens: the tabs left open, the page chosen, or the new tab page with its
+/// clock (the settings' "On start-up"; the owner, 2026-12-10: the first page Phai Browser opens is
+/// the new tab, not a blank one). Where nothing is left or chosen, the new tab too.
 pub fn start_urls() -> Vec<String> {
     match places::setting("start").as_deref() {
         Some("restore") => {
             let v: Vec<String> = places::setting("session").unwrap_or_default().split_whitespace().map(str::to_string).collect();
-            if v.is_empty() { vec![crate::HOME.to_string()] } else { v }
+            if v.is_empty() { vec![newtab_url()] } else { v }
         }
-        Some("home") => vec![places::setting("home").filter(|h| !h.trim().is_empty()).unwrap_or_else(|| crate::HOME.to_string())],
-        _ => vec![crate::HOME.to_string()],
+        Some("home") => vec![places::setting("home").filter(|h| !h.trim().is_empty()).unwrap_or_else(newtab_url)],
+        _ => vec![newtab_url()],
     }
+}
+
+/// The new tab page written as it is now (in the language chosen), its address; a blank page if
+/// it cannot be written (a folder that cannot be written to).
+fn newtab_url() -> String {
+    let en = places::setting("lang").is_some_and(|l| l == "en" || l.starts_with("en-"));
+    places::write_page("newtab", &places::newtab_page(en)).map(|u| u.to_string()).unwrap_or_else(|_| crate::HOME.to_string())
 }
 
 /// The menu's zoom row shows the page's size.
