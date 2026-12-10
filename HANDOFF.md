@@ -1849,8 +1849,10 @@ markup carried as words; 20,000 history rows). 40 + 11 tests pass.
 - The window's test mode takes `--key delete`, `up`, `down`.
 - phai-app is gone from the browser (the owner: "เขาจะเลิกใช้ phai-app แล้ว ให้ใช้ phai-ui แทน"): Cargo.toml takes
   phai-ui with `drawn`, the code names `phai_ui::drawn::` (phai-studio docs/phai-ui-merge.md ม5).
-- **Thai drawn wrong, found here (not fixed yet):** "เลิกทำ" shows as "เลิกท่" (ำ without its า) in a block, a button,
-  a flex item, at 13 and 28 px; "ทำ x", "ทำงาน", "น้ำ", "กำลัง" are right. To see it: a page with
-  `<p style="font:28px 'Noto Sans Thai'">เลิกทำ</p>`. Next: find whether Phai's Thai word breaks (patches/servo)
-  or the glyph store splits ำ (one character, two glyphs: ํ and า), fix it in servo/ with a patch and a test.
+- **Thai drawn wrong, found here, fixed (2026-12-11, patches/servo/0036):** "เลิกทำ" showed "เลิกท่" when ำ was the last
+  letter of a line (a block, a button, a wrapped line). Not the font and not the shaping: ำ is shaped as two glyphs,
+  ํ (counted as the character) and า (counted as none), and Servo's slicer (fonts/glyph.rs) counted า as the line's
+  trailing white space, which the line's end trims. A glyph of no character now goes with the one before it. Tried
+  in the window at 11-30 px, in every alignment, pre-wrap, after tone marks; the manager's undo note reads เลิกทำ.
+  Its test is in glyph.rs for Servo's own tree (this workspace cannot run Servo's crate tests).
 - Not done: dragging chips on the bar itself (needs Studio: chips that can be dragged, and phai-ui passing the drag).

@@ -1,0 +1,92 @@
+diff --git a/components/fonts/glyph.rs b/components/fonts/glyph.rs
+index fdf47fd..a32c05b 100644
+--- a/components/fonts/glyph.rs
++++ b/components/fonts/glyph.rs
+@@ -816,6 +816,17 @@ impl ShapedTextSlicer {
+             )
+         };
+ 
++        // Which white space the glyph of the character before was (a glyph of no characters of its
++        // own goes with it): Thai's sara am (U+0E33) is shaped as nikhahit, which takes the
++        // character, and sara aa, which takes none and comes after; by its own place sara aa would
++        // be the slice's trailing white space, and the end of a line would trim it away.
++        #[derive(Clone, Copy, PartialEq)]
++        enum Part {
++            Content,
++            Hangable,
++            Removable,
++        }
++        let mut previous_part = None;
+         for glyph in iterator {
+             // When glyphs span two character slices, prioritize the first slice and also
+             // ensure that glyphs that span zero characters are also included there.
+@@ -825,10 +836,17 @@ impl ShapedTextSlicer {
+                 break;
+             }
+ 
+-            if self.current_character_offset >= starting_removable_offset {
++            let part = match previous_part {
++                Some(part) if glyph.character_count().0 == 0 => part,
++                _ if self.current_character_offset >= starting_removable_offset => Part::Removable,
++                _ if self.current_character_offset >= starting_hangable_offset => Part::Hangable,
++                _ => Part::Content,
++            };
++            previous_part = Some(part);
++            if part == Part::Removable {
+                 removable_advance += glyph.advance();
+                 removable_glyph_count += 1;
+-            } else if self.current_character_offset >= starting_hangable_offset {
++            } else if part == Part::Hangable {
+                 hangable_advance += glyph.advance();
+                 hangable_glyph_count += 1;
+             }
+@@ -875,3 +893,49 @@ impl ShapedTextSlicer {
+         }))
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use std::sync::Arc;
++
++    use app_units::Au;
++
++    use super::{ShapedText, ShapedTextSlicer, TrailingWhiteSpace};
++    use crate::ShapedGlyph;
++    use servo_base::text::Utf32CodeUnits;
++
++    fn glyph(id: u32, advance: i32) -> ShapedGlyph {
++        ShapedGlyph { glyph_id: id, string_byte_offset: 0, advance: Au::from_px(advance), offset: None }
++    }
++
++    /// Thai's sara am (U+0E33) is shaped as two glyphs, nikhahit (taking the character) and
++    /// sara aa (taking none): at the end of a line sara aa stays ("เลิกทำ" was drawn "เลิกท่").
++    #[test]
++    fn a_glyph_of_no_character_at_the_end_is_not_trailing_white_space() {
++        // "กำ": ko kai, then sara am as nikhahit (no advance) and sara aa
++        let mut text = ShapedText::new(3, false);
++        text.add_glyph('ก', &glyph(1, 15));
++        text.add_glyph('\u{0E33}', &glyph(2, 0));
++        text.add_detailed_glyph(&glyph(3, 12), None, Utf32CodeUnits(0));
++        let mut slicer = ShapedTextSlicer::new(Arc::new(text));
++        let none = TrailingWhiteSpace { hangable: Utf32CodeUnits(0), removable: Utf32CodeUnits(0) };
++        let slice = slicer.slice_until_character_offset(Utf32CodeUnits(2), none, false).unwrap();
++        assert_eq!(slice.glyph_count(), 3);
++        assert_eq!(slice.removable_advance(), Au::zero(), "sara aa is no white space");
++        let trimmed = slice.without_removable_white_space();
++        assert_eq!(trimmed.glyph_count(), 3, "the line's end keeps sara aa");
++        assert_eq!(trimmed.total_advance(), Au::from_px(27));
++
++        // a space after it is still trailing white space, and only it goes
++        let mut text = ShapedText::new(4, false);
++        text.add_glyph('ก', &glyph(1, 15));
++        text.add_glyph('\u{0E33}', &glyph(2, 0));
++        text.add_detailed_glyph(&glyph(3, 12), None, Utf32CodeUnits(0));
++        text.add_glyph(' ', &glyph(4, 6));
++        let mut slicer = ShapedTextSlicer::new(Arc::new(text));
++        let space = TrailingWhiteSpace { hangable: Utf32CodeUnits(0), removable: Utf32CodeUnits(1) };
++        let slice = slicer.slice_until_character_offset(Utf32CodeUnits(3), space, false).unwrap();
++        assert_eq!(slice.removable_advance(), Au::from_px(6));
++        assert_eq!(slice.without_removable_white_space().glyph_count(), 3);
++    }
++}
