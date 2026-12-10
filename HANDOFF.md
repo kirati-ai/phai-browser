@@ -1599,3 +1599,8 @@ The owner: "ไปตรวจงานของ phai-browser ให้หน่
 - **Left, smaller** (not screens laid out in code, but noted): menus' widths (240, 260) and dialogs' `top` (+6) set in
   browser.rs; find-in-page's mark colours (#ff9632, #ffff00, as Chrome's) in its script; the words of menus and
   pages chosen in code (`w(th, en)`), where Studio's string tables (`browser.en.phs`) could hold them.
+- **Published** (the owner: "push release เป้น 0.1.2 ได้เลย"): main pushed (0681854), release
+  https://github.com/kirati-ai/phai-browser/releases/tag/v0.1.2 with the setup, its `.sig` and the notices. Checked:
+  `releases/latest` gives v0.1.2, not a draft; the setup's GitHub digest is the local SHA-256 (19afdb3c...); the `.sig`
+  downloaded is byte for byte ours. phai-studio's dafa202 and c5b8fa2 (which this build needs) are committed there,
+  not pushed: that is the owner's word.
