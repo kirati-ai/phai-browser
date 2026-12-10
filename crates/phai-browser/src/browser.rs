@@ -118,6 +118,8 @@ pub struct Browser {
     /// Ctrl with the wheel turned and not yet a whole zoom step (a touchpad's pinch comes in
     /// many small turns): see [`zoom_steps`].
     zoom_turned: f32,
+    /// The page's size said top right after a zoom step (the form's `zoom_note`), until then.
+    zoom_said: Option<(String, std::time::Instant)>,
     /// Markdown files from the web being fetched, to be made into pages to read.
     markdown: Vec<(url::Url, crate::download::Download)>,
     /// A short word for the person (a bookmark kept), shown in the corner until then.
@@ -179,12 +181,14 @@ impl Browser {
 
     /// The window, opening `url`; `private`: a private window (no history kept).
     pub fn open_as(url: &str, private: bool) -> Browser {
-        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), start: None, later: Vec::new(), glide: Glide::default(), zoom_turned: 0.0, markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, asking: None, form_asking: None, kept_for: (String::new(), u64::MAX), groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default(), scroll_lit: None, scroll_drag: None, scroll_hold: None };
+        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), start: None, later: Vec::new(), glide: Glide::default(), zoom_turned: 0.0, zoom_said: None, markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, asking: None, form_asking: None, kept_for: (String::new(), u64::MAX), groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default(), scroll_lit: None, scroll_drag: None, scroll_hold: None };
         b.bar_refresh();
         // decisions on what sites may use: a private window keeps them in memory only
         crate::permissions::set_private(private);
         b.live.hidden.insert("site_kept".into());
         b.live.hidden.insert("site_insecure".into());
+        // the page's size shows only just after a zoom step
+        b.live.hidden.insert("zoom_note".into());
         // the find bar hidden until Ctrl+F
         for id in FIND_BAR {
             b.live.hidden.insert(id.into());
@@ -332,6 +336,18 @@ impl Browser {
         }
         let status = note.or_else(|| p.status()).map(|s| page::readable(&s)).or_else(|| p.loading().then(|| self.w("กำลังเปิด…", "Loading…").to_string())).or(going).unwrap_or_default();
         self.live.set_text("status", status);
+        // the page's size top right, just after a zoom step, never over the find bar
+        let zoom = self.zoom_said.as_ref().filter(|(_, until)| std::time::Instant::now() < *until).map(|(w, _)| w.clone());
+        match zoom.filter(|_| self.live.hidden.contains("find_box")) {
+            Some(w) => {
+                self.live.set_text("zoom_note", w);
+                self.live.hidden.remove("zoom_note");
+            }
+            None => {
+                self.live.set_text("zoom_note", String::new());
+                self.live.hidden.insert("zoom_note".into());
+            }
+        }
         if self.live.focus.as_deref() != Some("address") {
             let typed = self.live.edits.get("address").map(|e| e.text.clone());
             if typed.as_deref() != Some(url.as_str()) {
@@ -1027,6 +1043,9 @@ Do not send passwords or card numbers.")
         for id in FIND_BAR {
             self.live.hidden.remove(id);
         }
+        // the find bar takes the corner where the page's size was said
+        self.zoom_said = None;
+        self.live.hidden.insert("zoom_note".into());
         self.live.focus = Some("find".into());
         self.live.edits.entry("find".into()).or_default().select_all();
     }
@@ -1213,7 +1232,14 @@ Do not send passwords or card numbers.")
             set_zoom_words(m, z);
         } else {
             let words = format!("{} {}%", self.w("ขนาดหน้า", "Zoom"), (z * 100.0).round() as i32);
-            self.say(&words);
+            // top right, where people look for it (the owner: "% เอาไว้มุมขวาบน"); the find bar
+            // is there while it is open, so then the corner below says it
+            if self.live.hidden.contains("find_box") {
+                self.zoom_said = Some((words, std::time::Instant::now() + std::time::Duration::from_millis(2500)));
+                self.show();
+            } else {
+                self.say(&words);
+            }
         }
     }
 
@@ -2043,6 +2069,12 @@ impl Program for Browser {
         // a word in the corner goes when its time is up
         if self.note.as_ref().is_some_and(|(_, until)| std::time::Instant::now() >= *until) {
             self.note = None;
+            news = true;
+        }
+        if self.zoom_said.as_ref().is_some_and(|(_, until)| std::time::Instant::now() >= *until) {
+            self.zoom_said = None;
+            self.live.set_text("zoom_note", String::new());
+            self.live.hidden.insert("zoom_note".into());
             news = true;
         }
         // a download's progress shows as it goes (and its end once)

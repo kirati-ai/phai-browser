@@ -1698,3 +1698,7 @@ The owner: "ไปตรวจงานของ phai-browser ให้หน่
   size in the corner note for 2.5 s ("ขนาดหน้า 110%" / "Zoom 110%"), as Chrome's zoom bubble; with the menu
   open its zoom row shows it instead. And "ทำไมทำได้ ไปเขียนบอก phai studio": the four lessons of these
   pages are in Studio's docs/web.md (Studio f5a3d37; its web pages already keep all four).
+- The owner: "% เอาไว้มุมขวาบน คนจะค้นชินกัน". The size is said in a chip of its own top right under the
+  toolbar (browser.phf `zoom_note`, anchored right top, written by Studio's --gen), 2.5 s after each step;
+  while the find bar is open (it is in that corner) the corner below says it instead. Seen with
+  `--key ctrl+= --key ctrl+=`: "Zoom 125%" top right.

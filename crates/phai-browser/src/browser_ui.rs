@@ -35,6 +35,7 @@ pub static FORM: Form = Form {
         Control { kind: Kind::Button, id: "find_prev", text: "", bounds: [990, 89, 30, 30], anchor: 6, class: "float flat", image: "back", font_size: 0, bold: false, on_click: "find_prev" },
         Control { kind: Kind::Button, id: "find_next", text: "", bounds: [1022, 89, 30, 30], anchor: 6, class: "float flat", image: "forward", font_size: 0, bold: false, on_click: "find_next" },
         Control { kind: Kind::Button, id: "find_close", text: "", bounds: [1056, 89, 30, 30], anchor: 6, class: "float flat", image: "close", font_size: 0, bold: false, on_click: "find_close" },
+        Control { kind: Kind::Label, id: "zoom_note", text: "", bounds: [972, 86, 120, 26], anchor: 6, class: "float", image: "", font_size: 0, bold: false, on_click: "" },
         Control { kind: Kind::Label, id: "status", text: "", bounds: [4, 694, 640, 24], anchor: 9, class: "dim float", image: "", font_size: 0, bold: false, on_click: "" },
     ],
 };
