@@ -1719,3 +1719,6 @@ yet. Batch 1 is done; batches 2 (files dropped in, Snap layouts, following Windo
 - Checked: 38 + 11 tests and phai-app's 30; in the window Ctrl+Tab, Ctrl+W then Ctrl+Shift+T (example.com and the
   new tab came back); installed, the window IsZoomed true, WM_APPCOMMAND back answered 1. Once, the first run
   after a build, a reopened new tab showed no pictures; three runs later it did not happen again.
+- phai-app's part went into phai-os in its session's commit 9f120e4 ("Names checked whole...", 20:37), which took
+  crates/phai-app/src/lib.rs and win.rs while they were uncommitted here; nothing of it is left to commit.
+  Studio's docs: phai-studio 4e332f3.
