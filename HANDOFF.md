@@ -1604,3 +1604,22 @@ The owner: "ไปตรวจงานของ phai-browser ให้หน่
   `releases/latest` gives v0.1.2, not a draft; the setup's GitHub digest is the local SHA-256 (19afdb3c...); the `.sig`
   downloaded is byte for byte ours. phai-studio's dafa202 and c5b8fa2 (which this build needs) are committed there,
   not pushed: that is the owner's word.
+
+## 2026-12-10 (afternoon): README pictures, menus at 12 px, the About page
+
+- README's five pictures taken again from the 0.1.2 window (7d95f14, pushed): new tab, ⋮ menu, settings, dark, emerald.
+  phai-erp.png and monrak-net.png are still the older ones.
+- **Menus at 12 px** (1bbebcd; the owner: "ใช้ 12px เลย ในเมนู"): Phai Browser's first theme sheet,
+  `crates/phai-browser/src/browser.css` (`menu { font-size: 12px; }`), named by browser.phf's `theme`; Studio wrote
+  browser_ui.rs (`--gen`); browser.rs sets `live.css = browser_ui::sheet()`. Colours stay the chosen theme's. The
+  owner asked why the menu is not Phai OS's: the same Studio menu, its look from each project's CSS (phai-os's
+  desktop.css: square, frosted, 12 px). README's menu.png still shows the old 13 px.
+- **About page made anew** (cb22d73; "ให้มีอะไรเยอะๆ"): `pages/about.html` filled by `places::about(en, version,
+  newer)`: hero, version and a newer one if found, buttons (check `page-nav.html?do=update`, release notes, source),
+  four live numbers (safelist sites; Phai's engine patches counted by build.rs into PHAI_PATCHES_*; history;
+  bookmarks), eight spheres of what is inside, twelve keys (each checked in browser.rs), Phai's family with logos
+  (`assets/family`, copied from monrak-site; phai-sql.svg's `<title>` dropped, phai-icon refuses text; a logo that
+  cannot be drawn shows its first letter), licences. The shell's old about card removed.
+- phai-os 6066f47 (phai-office's session) added `Key::CtrlF`; browser.rs passes it by as the F keys.
+- Not pushed: 1bbebcd, cb22d73 (the owner's word).
+- Names in Thai and English for every program: a draft at D:\Project.Rust\phai-names.md, the owner deciding.
