@@ -12,3 +12,6 @@ shots/*.ppm
 build-browser.log
 dist/
 servo-deps/
+
+# CLAUDE.md is kept on this computer only; AGENTS.md is the shared guide
+CLAUDE.md
