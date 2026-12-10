@@ -43,15 +43,26 @@ a.item:hover{background:var(--hover)}
 .seg input{font:inherit;font-size:13px;padding:7px 14px;border:1px solid var(--border);border-radius:18px;width:320px;background:var(--surface);color:var(--text)}
 .seg button{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
 
-/* the new tab: the logo in 3D floating over a soft glow, the name, what it is, the search box, the
+/* the new tab: the logo in 3D, still, over a soft glow (the owner, 2026-12-10: the globe stays still, only the clock's leaves move), the name, what it is, the search box, the
    shortcuts, and what keeps the person safe, each in a glossy sphere */
 .nt{position:relative;min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:6vh 16px 40px;overflow:hidden}
 .glow{position:absolute;left:50%;top:-180px;width:900px;height:620px;margin-left:-450px;border-radius:50%;background:radial-gradient(closest-side,var(--accent-tint),transparent);opacity:.9;pointer-events:none}
-.mark{position:relative;width:96px;height:96px;animation:float 6s ease-in-out infinite}
-.mark img{width:96px;height:96px}
-.mark .shadow{position:absolute;left:18px;right:18px;bottom:-14px;height:12px;border-radius:50%;background:radial-gradient(closest-side,rgba(0,0,0,.22),transparent);animation:shade 6s ease-in-out infinite}
-@keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-8px)}}
-@keyframes shade{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(.82);opacity:.6}}
+.mark{position:relative;width:112px;height:112px}
+.mark>img{width:112px;height:112px}
+/* the logo as a clock (clock.js turns the leaves to this computer's time): the globe, three leaves
+   each a picture turned about its stalk at the globe's middle, sized as the logo's (along x across,
+   of 256: hour 0.44 x 0.96, minute 0.64 x 0.86, second 0.68 x 0.36 of a leaf 152 x 34, the minute
+   broad enough to stand out over the equator at 3 and 9, the owner: "เข็มนาที ไม่ชัด"), at 10:10
+   until the script runs, and the pin over them; in hundredths, so it is right at any size */
+.clock{position:relative;width:100%;height:100%}
+.clock img{position:absolute}
+.clock .globe{left:0;top:0;width:100%;height:100%}
+.clock .hand{left:50%;transform-origin:0 50%;filter:drop-shadow(0 1px 1.2px rgba(40,0,0,.45))}
+.clock .h{top:46.750%;width:26.125%;height:12.750%;transform:rotate(-148deg)}
+.clock .m{top:47.414%;width:38%;height:11.422%;transform:rotate(-32deg)}
+.clock .s{top:50.734%;width:40.375%;height:4.781%;transform:rotate(118deg)}
+.clock .pin{position:absolute;left:47.266%;top:50.391%;width:5.469%;height:5.469%;border-radius:50%;background:var(--accent)}
+.mark .shadow{position:absolute;left:18px;right:18px;bottom:-14px;height:12px;border-radius:50%;background:radial-gradient(closest-side,rgba(0,0,0,.22),transparent)}
 .nt h1{position:relative;font-size:38px;font-weight:600;margin:18px 0 4px;letter-spacing:.3px}
 .nt h1 b{color:var(--accent);font-weight:600}
 .en-name{position:relative;margin:-2px 0 6px;color:var(--muted);font-size:16px;letter-spacing:.6px}
@@ -81,6 +92,13 @@ a.item:hover{background:var(--hover)}
 .shield .orb.blue{background:radial-gradient(circle at 32% 28%,rgba(255,255,255,.75),rgba(255,255,255,0) 38%),radial-gradient(circle at 50% 60%,#4c8df6,#1d4fb8)}
 .shield b{display:block;font-size:14px;font-weight:600;margin-bottom:3px}
 .shield .words{display:block;color:var(--muted);font-size:12px;line-height:1.55}
+/* the new tab in both languages (the owner, 2026-12-10: "หน้า start ให้มีภาษาไทยและอังกฤษ"): Thai
+   first, the English under it smaller and lighter, so the two read as one */
+.nt .en{display:block;font-size:.86em;opacity:.78;letter-spacing:.2px}
+.tag .en{margin-top:3px}
+.shield i.en{font-style:normal;font-size:11px;color:var(--muted);margin:-2px 0 6px;text-transform:uppercase;letter-spacing:.7px}
+.shield .words.en{margin-top:5px;font-size:11px;line-height:1.5}
+.foot .en{margin-top:4px}
 .foot{margin-top:30px;color:var(--muted);font-size:12px;text-align:center}
 .foot a{color:var(--accent)}
 .dlg{display:none;position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.32);align-items:center;justify-content:center}

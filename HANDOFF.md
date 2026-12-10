@@ -1623,3 +1623,30 @@ The owner: "ไปตรวจงานของ phai-browser ให้หน่
 - phai-os 6066f47 (phai-office's session) added `Key::CtrlF`; browser.rs passes it by as the F keys.
 - Not pushed: 1bbebcd, cb22d73 (the owner's word).
 - Names in Thai and English for every program: a draft at D:\Project.Rust\phai-names.md, the owner deciding.
+
+## 2026-12-10: the new logo, a clock with the computer's time (0.1.3, installed here, not released)
+- The owner saw the three red leaves as a clock's hands: so the logo is a clock. Leaves sized as
+  hands (hour short and broad, minute long and broad enough to stand out over the equator at 3 and
+  9, second longest and slender), set at 10:10 (the leaves' weight on the globe's middle); the ring
+  thicker (16) and the inner lines thinner (3.5); ring and lines lit from the upper left, shaded on
+  the lower right, soft shadows under them. The old logo is gone (assets/phai-browser-logo.svg,
+  .ico and 256 png made again by examples/make_icon.rs).
+- The soft shadows needed phai-icon to blur: added in Studio (be58d80, `filter` of one feGaussianBlur).
+- New tab and About: the logo is a live clock (pages/clock.js): the globe (the logo without
+  `<g id="hands">`) and one leaf picture three times, turned by CSS to this computer's time each
+  second, the second leaf springing a little; every angle read from Date each time; stands at
+  10:10 without the script; a quarter second at 60 a second while the leaf moves, else once a
+  second, nothing while hidden; prefers-reduced-motion: no spring. The globe no longer floats.
+- Servo gap found: an inline SVG changed by script (setAttribute on a <use>) is not drawn again,
+  and SMIL animation does not play; so the leaves are separate <img>s turned by CSS. Worth fixing
+  in Servo (patches/servo) later.
+- The globe takes the theme's greens (icons/phai-globe-<theme>.svg; lighter on dark and emerald);
+  the pin is var(--accent); the red leaves stay.
+- The new tab in both languages (the owner: "หน้า start ให้มีภาษาไทยและอังกฤษ"): Thai first, the
+  English smaller under it (tagline, search hint, the four spheres, the foot); the heading,
+  window title, menu's About row and foot show เบราว์เซอร์ไผ่ · Phai Browser in English too.
+- Version 0.1.3 (0.1.2 is published and its setup was left alone). The setup made again with
+  Studio's phai-setup rebuilt: the one used before predated phai-pack's title (37d04a3), so the
+  list of apps said "Phai Browser"; now เบราว์เซอร์ไผ่ · Phai Browser. Installed on this computer:
+  the exe the same as the build (SHA-256 F12225B5...). Not signed, not released, not pushed.
+- 34 + 11 tests pass.

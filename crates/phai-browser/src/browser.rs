@@ -1725,7 +1725,7 @@ impl Program for Browser {
     fn title(&self) -> Option<String> {
         // the page's title, and whose window it is
         let t = self.page.as_ref().map(Page::title).unwrap_or_default();
-        let who = if self.private { self.w("เบราว์เซอร์ไผ่ · Phai Browser (ส่วนตัว)", "Phai Browser (private)") } else { self.w("เบราว์เซอร์ไผ่ · Phai Browser", "Phai Browser") };
+        let who = if self.private { self.w("เบราว์เซอร์ไผ่ · Phai Browser (ส่วนตัว)", "เบราว์เซอร์ไผ่ · Phai Browser (private)") } else { "เบราว์เซอร์ไผ่ · Phai Browser" };
         Some(if t.is_empty() { who.to_string() } else { format!("{t} - {who}") })
     }
 

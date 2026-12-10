@@ -124,7 +124,7 @@ pub fn settings_page(en: bool, get: &dyn Fn(&str) -> String, version: &str) -> S
         ("safety", w("เว็บไซต์อันตราย", "Dangerous sites"), safety_rows(en)),
         ("privacy", w("ความเป็นส่วนตัว", "Privacy"), vec![act(w("ประวัติ, cookie และข้อมูลเว็บ", "History, cookies and site data"), "page-settings.html?do=clear", w("ล้างข้อมูลการท่องเว็บ…", "Delete browsing data…"))]),
         ("developers", w("สำหรับนักพัฒนา", "For developers"), vec![row(w("เซิร์ฟเวอร์ devtools (127.0.0.1:7000; มีผลเมื่อเปิดโปรแกรมใหม่)", "Devtools server (127.0.0.1:7000; from the next start)"), choice("devtools", &get("devtools"), &[("1", "เปิด", "On"), ("0", "ปิด", "Off")]))]),
-        ("about", w("เกี่ยวกับเบราว์เซอร์ไผ่", "About Phai Browser"), vec![act(if en { format!("Phai Browser {version}") } else { format!("เบราว์เซอร์ไผ่ · Phai Browser {version}") }, "page-settings.html?do=update", w("ตรวจหารุ่นใหม่", "Check for updates"))]),
+        ("about", w("เกี่ยวกับเบราว์เซอร์ไผ่", "About Phai Browser"), vec![act(format!("เบราว์เซอร์ไผ่ · Phai Browser {version}"), "page-settings.html?do=update", w("ตรวจหารุ่นใหม่", "Check for updates"))]),
     ];
     let nav = sections.iter().map(|(id, name, _)| nav_item(&format!("#{id}"), name, section_icon(id), false)).collect();
     let cards = sections.into_iter().map(|(id, name, rows)| Values::new().text("id", id).text("heading", name).list("rows", rows)).collect();
@@ -457,13 +457,10 @@ pub fn page_values(en: bool, title: &str) -> Values {
 }
 
 /// The program's name for a page's big heading, Thai first (the owner: "ให้ขึ้นชื่อไทยก่อน"):
-/// เบราว์เซอร์**ไผ่** over "Phai Browser"; in English, Phai **Browser** alone.
-fn hero_name(v: Values, en: bool) -> Values {
-    if en {
-        v.text("name_main", "Phai ").text("name_accent", "Browser").text("name_sub", "")
-    } else {
-        v.text("name_main", "เบราว์เซอร์").text("name_accent", "ไผ่").text("name_sub", "Phai Browser")
-    }
+/// เบราว์เซอร์**ไผ่** over "Phai Browser", in English too (the owner, 2026-12-10, seeing the
+/// English new tab: "แสดงชื่อภาษาไทย"): the name is the name, whatever the words around it.
+fn hero_name(v: Values, _en: bool) -> Values {
+    v.text("name_main", "เบราว์เซอร์").text("name_accent", "ไผ่").text("name_sub", "Phai Browser")
 }
 
 /// An entry of the column on the left.
@@ -579,21 +576,71 @@ pub fn icon_of(url: &str) -> Vec<u8> {
 }
 
 /// Phai Browser's own icon for its own pages, drawn once from the logo by Phai Studio's phai-icon:
-/// `icons/phai.png` (32 pixels) and the new tab's `icons/phai-big.png` (224, shown at 112, sharp at
-/// 200 %); drawn again when the logo changes (its length kept beside them, `phai.logo`).
+/// `icons/phai.png` (32 pixels, the lists' bar and the tab); and the logo as a clock for the new
+/// tab and About (clock.js turns its leaves to this computer's time): the globe without its hands
+/// (`icons/phai-globe.svg`), one leaf filling its own box (`icons/phai-leaf.svg`, stretched to
+/// each hand's size by pages.css) and the script. All of them come from the one logo file, so the
+/// clock is never other than the logo. Written again when the logo or the script changes (their
+/// lengths kept beside them, `phai.logo`).
 fn ensure_logo() {
+    const CLOCK_JS: &str = include_str!("../pages/clock.js");
     let svg = include_str!("../../../assets/phai-browser-logo.svg");
     let mark = icon_dir().join("phai.logo");
-    let stamp = svg.len().to_string();
-    if std::fs::read_to_string(&mark).ok().as_deref() == Some(stamp.as_str()) && icon_dir().join("phai-big.png").is_file() {
+    let stamp = format!("{} {}", svg.len(), CLOCK_JS.len());
+    let all_there = ["phai.png", "phai-leaf.svg", "phai-clock.js"].iter().all(|f| icon_dir().join(f).is_file()) && phai_surface::Theme::ALL.iter().all(|t| icon_dir().join(globe_file(t)).is_file());
+    if std::fs::read_to_string(&mark).ok().as_deref() == Some(stamp.as_str()) && all_there {
         return;
     }
+    let _ = std::fs::create_dir_all(icon_dir());
     if let Ok(logo) = phai_icon::read(svg, phai_icon::Kind::Logo) {
-        let _ = std::fs::create_dir_all(icon_dir());
         let _ = std::fs::write(icon_dir().join("phai.png"), phai_icon::png::encode(&phai_icon::draw::draw(&logo, 32, 32, (0, 0, 0))));
-        let _ = std::fs::write(icon_dir().join("phai-big.png"), phai_icon::png::encode(&phai_icon::draw::draw(&logo, 224, 224, (0, 0, 0))));
-        let _ = std::fs::write(mark, stamp);
     }
+    let (globe, leaf) = clock_parts(svg);
+    for t in phai_surface::Theme::ALL {
+        let _ = std::fs::write(icon_dir().join(globe_file(&t)), themed_globe(&globe, &t));
+    }
+    let _ = std::fs::remove_file(icon_dir().join("phai-globe.svg"));
+    let _ = std::fs::write(icon_dir().join("phai-leaf.svg"), leaf);
+    let _ = std::fs::write(icon_dir().join("phai-clock.js"), CLOCK_JS);
+    // the old logo's big picture, which versions before the clock wrote
+    let _ = std::fs::remove_file(icon_dir().join("phai-big.png"));
+    let _ = std::fs::write(mark, stamp);
+}
+
+/// The globe's file for a theme (`phai-globe-light.svg`...).
+fn globe_file(t: &phai_surface::Theme) -> String {
+    format!("phai-globe-{}.svg", t.name)
+}
+
+/// The globe in a theme's colours (the owner, 2026-12-10: "เปลี่ยนตาม theme"): its lines and ring
+/// go from light to dark in the theme's own green; on a dark window (dark, emerald) lighter, so
+/// the globe stands out of it rather than sinking in. The red leaves stay as they are: they are
+/// the mark.
+fn themed_globe(globe: &str, t: &phai_surface::Theme) -> String {
+    let (a, w) = (t.accent, t.window);
+    let dark = (w.0 as u32 * 299 + w.1 as u32 * 587 + w.2 as u32 * 114) / 1000 < 128;
+    let mix = |c: (u8, u8, u8), to: u8, k: f32| {
+        let m = |v: u8| (v as f32 + (to as f32 - v as f32) * k).round() as u8;
+        format!("#{:02X}{:02X}{:02X}", m(c.0), m(c.1), m(c.2))
+    };
+    let (light, mid, deep) = if dark { (mix(a, 255, 0.55), mix(a, 255, 0.15), mix(a, 0, 0.2)) } else { (mix(a, 255, 0.25), mix(a, 0, 0.0), mix(a, 0, 0.45)) };
+    globe.replace("#3DD68C", &light).replace("#139A5E", &mid).replace("#086B3F", &deep)
+}
+
+/// The logo taken apart for the clock: the globe (the logo without `<g id="hands">`) and one leaf
+/// (the logo's `defs` and `#bamboo-leaf`, its box 152 along and 34 across, stretched as it is
+/// shown). A logo without hands is the globe as it is.
+fn clock_parts(svg: &str) -> (String, String) {
+    let globe = match (svg.find("<g id=\"hands\">"), svg.find("<g id=\"hands\">").and_then(|a| svg[a..].find("</g>").map(|e| a + e + 4))) {
+        (Some(a), Some(e)) => format!("{}{}", &svg[..a], &svg[e..]),
+        _ => svg.to_string(),
+    };
+    let defs = match (svg.find("<defs>"), svg.find("</defs>")) {
+        (Some(a), Some(e)) if a < e => &svg[a..e + 7],
+        _ => "",
+    };
+    let leaf = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 -17 152 34\" preserveAspectRatio=\"none\">{defs}<use href=\"#bamboo-leaf\"/></svg>\n");
+    (globe, leaf)
 }
 
 /// The shortcuts of the new tab page (`shortcuts.txt`); until the person changes them, the sites
@@ -674,15 +721,18 @@ pub fn newtab_page(en: bool) -> String {
     let (sites, _) = crate::safelist::counts();
     let sites = thousands(sites);
     let shields = vec![
-        shield("", ICON_WINDOW, w("แต่ละเว็บแยกกล่อง", "Each site in its own box"), w("ทุกเว็บไซต์ทำงานในโปรเซสของตัวเอง แยกกันอย่างเข้มงวด เว็บหนึ่งล้มไม่ลามไปเว็บอื่น", "Every site runs in a process of its own, strictly apart: one falling never takes another")),
-        shield("red", ICON_WARNING, w("กันเว็บอันตราย", "Dangerous sites stopped"), if en { format!("{sites} sites on the lists, checked on this computer, updated daily") } else { format!("{sites} เว็บในรายชื่อ ตรวจในเครื่องนี้ อัปเดตทุกวัน") }),
-        shield("gold", ICON_KEY, w("อัปเดตที่มีลายเซ็น", "Signed updates"), w("รับเฉพาะรุ่นใหม่ที่ผู้สร้างลงลายเซ็นไว้ ของปลอมติดตั้งไม่ได้", "Only new versions signed by their maker install: a fake cannot")),
-        shield("blue", ICON_DISK, w("ข้อมูลอยู่ในเครื่องคุณ", "Your data stays here"), w("ประวัติ ที่คั่นหน้า และรหัสผ่าน เก็บในเครื่องนี้ ไม่ส่งไปที่ใด", "History, bookmarks and passwords are kept on this computer, sent nowhere")),
+        // both languages, Thai first (the owner, 2026-12-10: "หน้า start ให้มีภาษาไทยและอังกฤษ")
+        shield("", ICON_WINDOW, "แต่ละเว็บแยกกล่อง", "Each site in its own box", "ทุกเว็บไซต์ทำงานในโปรเซสของตัวเอง แยกกันอย่างเข้มงวด เว็บหนึ่งล้มไม่ลามไปเว็บอื่น".into(), "Every site runs in a process of its own: one falling never takes another".into()),
+        shield("red", ICON_WARNING, "กันเว็บอันตราย", "Dangerous sites stopped", format!("{sites} เว็บในรายชื่อ ตรวจในเครื่องนี้ อัปเดตทุกวัน"), format!("{sites} sites on the lists, checked here, updated daily")),
+        shield("gold", ICON_KEY, "อัปเดตที่มีลายเซ็น", "Signed updates", "รับเฉพาะรุ่นใหม่ที่ผู้สร้างลงลายเซ็นไว้ ของปลอมติดตั้งไม่ได้".into(), "Only versions signed by their maker install".into()),
+        shield("blue", ICON_DISK, "ข้อมูลอยู่ในเครื่องคุณ", "Your data stays here", "ประวัติ ที่คั่นหน้า และรหัสผ่าน เก็บในเครื่องนี้ ไม่ส่งไปที่ใด".into(), "History, bookmarks and passwords never leave this computer".into()),
     ];
     let v = hero_name(page_values(en, &w("แท็บใหม่", "New tab")), en)
-        .text("tagline", w("เบราว์เซอร์ของไผ่ · ปลอดภัย เป็นส่วนตัว ภาษาไทยมาก่อน", "Phai's browser · safe, private, Thai first"))
+        .text("tagline", "เบราว์เซอร์ของไผ่ · ปลอดภัย เป็นส่วนตัว ภาษาไทยมาก่อน")
+        .text("tagline_en", "Phai's browser · safe, private, Thai first")
+        .text("globe", globe_file(&chosen_theme()))
         .html("search_icon", glyph(ICON_SEARCH, chosen_theme().dim))
-        .text("hint", w("ค้นหาหรือพิมพ์ที่อยู่เว็บ", "Search or type a web address"))
+        .text("hint", "ค้นหาหรือพิมพ์ที่อยู่เว็บ · Search or type a web address")
         .list("tiles", tiles)
         .flag("can_add", list.len() < 10)
         .html("more_icon", glyph(ICON_MORE, chosen_theme().dim))
@@ -691,7 +741,8 @@ pub fn newtab_page(en: bool) -> String {
         .text("add_title", w("เพิ่มทางลัด", "Add shortcut"))
         .text("edit_title", w("แก้ไขทางลัด", "Edit shortcut"))
         .list("shields", shields)
-        .text("foot", if en { format!("Phai Browser {} · the Servo engine, written in Rust · free to use, learn from and build on", env!("CARGO_PKG_VERSION")) } else { format!("เบราว์เซอร์ไผ่ · Phai Browser {} · เครื่องยนต์ Servo เขียนด้วย Rust · วิทยาทาน ใช้ เรียน และต่อยอดได้ฟรี", env!("CARGO_PKG_VERSION")) })
+        .text("foot", format!("เบราว์เซอร์ไผ่ · Phai Browser {} · เครื่องยนต์ Servo เขียนด้วย Rust · วิทยาทาน ใช้ เรียน และต่อยอดได้ฟรี", env!("CARGO_PKG_VERSION")))
+        .text("foot_en", "The Servo engine, written in Rust · free to use, learn from and build on")
         .text("name_word", w("ชื่อ", "Name"))
         .text("remove", w("นำออก", "Remove"))
         .text("cancel", w("ยกเลิก", "Cancel"))
@@ -700,8 +751,8 @@ pub fn newtab_page(en: bool) -> String {
 }
 
 /// One of the new tab's guards: its sphere's colour ("" the theme's accent), icon, name and words.
-fn shield(colour: &str, icon: Icon, name: String, words: String) -> Values {
-    Values::new().text("colour", colour).html("glyph", glyph(icon, WHITE)).text("name", name).text("words", words)
+fn shield(colour: &str, icon: Icon, name: &str, name_en: &str, words: String, words_en: String) -> Values {
+    Values::new().text("colour", colour).html("glyph", glyph(icon, WHITE)).text("name", name).text("name_en", name_en).text("words", words).text("words_en", words_en)
 }
 
 /// 387654 as 387,654.
@@ -756,14 +807,14 @@ pub fn about(en: bool, version: &str, newer: Option<&str>) -> String {
         stat(bookmarks, w("ที่คั่นหน้าของคุณ", "your bookmarks")),
     ];
     let inside = vec![
-        shield("teal", ICON_WEB, w("เครื่องยนต์ Servo", "The Servo engine"), w("HTML, CSS, layout และ WebRender เขียนด้วย Rust ปลอดภัย เรื่องหน่วยความจำ", "HTML, CSS, layout and WebRender in Rust, memory-safe")),
-        shield("", ICON_GRID, w("ออกแบบใน Phai Studio", "Designed in Phai Studio"), w("หน้าต่าง เมนู และหน้าของเบราว์เซอร์ มาจากฟอร์มและธีมของ Studio", "The window, menus and own pages come from Studio's forms and themes")),
-        shield("purple", ICON_LANG_TH, w("ภาษาไทยมาก่อน", "Thai first"), w("ตัดคำไทยถูกต้อง ตัวเลขไทย และ @counter-style เมนูภาษาไทยทั้งหมด", "Thai line breaks, Thai digits and @counter-style; every menu in Thai")),
-        shield("", ICON_WINDOW, w("แต่ละเว็บแยกกล่อง", "Each site in its own box"), w("ทุกเว็บไซต์ทำงานในโปรเซสของตัวเอง เว็บหนึ่งล้มไม่ลามไปเว็บอื่น", "Every site runs in a process of its own: one falling never takes another")),
-        shield("red", ICON_WARNING, w("กันเว็บอันตราย", "Dangerous sites stopped"), w("รายชื่อเว็บหลอกลวงและมัลแวร์ ตรวจในเครื่อง ไม่ส่งที่อยู่เว็บออกไป อัปเดตทุกวัน", "Lists of scams and malware, checked here without sending the address out, updated daily")),
-        shield("gold", ICON_KEY, w("อัปเดตที่มีลายเซ็น", "Signed updates"), w("รับเฉพาะรุ่นใหม่ที่ผู้สร้างลงลายเซ็นไว้ ของปลอมติดตั้งไม่ได้", "Only new versions signed by their maker install: a fake cannot")),
-        shield("blue", ICON_DISK, w("ข้อมูลอยู่ในเครื่องคุณ", "Your data stays here"), w("ประวัติ ที่คั่นหน้า และรหัสผ่าน เก็บในเครื่องนี้ แยกตามโปรไฟล์", "History, bookmarks and passwords stay on this computer, apart for each profile")),
-        shield("slate", ICON_VIEW, w("เครื่องมือนักพัฒนา", "Developer tools"), w("กด F12 ดู Console ของหน้า และรัน JavaScript ได้", "F12: the page's console, and JavaScript to run")),
+        shield("teal", ICON_WEB, &w("เครื่องยนต์ Servo", "The Servo engine"), "", w("HTML, CSS, layout และ WebRender เขียนด้วย Rust ปลอดภัย เรื่องหน่วยความจำ", "HTML, CSS, layout and WebRender in Rust, memory-safe"), String::new()),
+        shield("", ICON_GRID, &w("ออกแบบใน Phai Studio", "Designed in Phai Studio"), "", w("หน้าต่าง เมนู และหน้าของเบราว์เซอร์ มาจากฟอร์มและธีมของ Studio", "The window, menus and own pages come from Studio's forms and themes"), String::new()),
+        shield("purple", ICON_LANG_TH, &w("ภาษาไทยมาก่อน", "Thai first"), "", w("ตัดคำไทยถูกต้อง ตัวเลขไทย และ @counter-style เมนูภาษาไทยทั้งหมด", "Thai line breaks, Thai digits and @counter-style; every menu in Thai"), String::new()),
+        shield("", ICON_WINDOW, &w("แต่ละเว็บแยกกล่อง", "Each site in its own box"), "", w("ทุกเว็บไซต์ทำงานในโปรเซสของตัวเอง เว็บหนึ่งล้มไม่ลามไปเว็บอื่น", "Every site runs in a process of its own: one falling never takes another"), String::new()),
+        shield("red", ICON_WARNING, &w("กันเว็บอันตราย", "Dangerous sites stopped"), "", w("รายชื่อเว็บหลอกลวงและมัลแวร์ ตรวจในเครื่อง ไม่ส่งที่อยู่เว็บออกไป อัปเดตทุกวัน", "Lists of scams and malware, checked here without sending the address out, updated daily"), String::new()),
+        shield("gold", ICON_KEY, &w("อัปเดตที่มีลายเซ็น", "Signed updates"), "", w("รับเฉพาะรุ่นใหม่ที่ผู้สร้างลงลายเซ็นไว้ ของปลอมติดตั้งไม่ได้", "Only new versions signed by their maker install: a fake cannot"), String::new()),
+        shield("blue", ICON_DISK, &w("ข้อมูลอยู่ในเครื่องคุณ", "Your data stays here"), "", w("ประวัติ ที่คั่นหน้า และรหัสผ่าน เก็บในเครื่องนี้ แยกตามโปรไฟล์", "History, bookmarks and passwords stay on this computer, apart for each profile"), String::new()),
+        shield("slate", ICON_VIEW, &w("เครื่องมือนักพัฒนา", "Developer tools"), "", w("กด F12 ดู Console ของหน้า และรัน JavaScript ได้", "F12: the page's console, and JavaScript to run"), String::new()),
     ];
     let key = |caps: &[&str], words: String| Values::new().list("caps", caps.iter().map(|c| Values::new().text("cap", *c)).collect()).text("words", words);
     let keys = vec![
@@ -793,6 +844,7 @@ pub fn about(en: bool, version: &str, newer: Option<&str>) -> String {
         Values::new().text("line", w("ไอคอนจาก Phai OS · หน้าต่างและหน้าของเบราว์เซอร์จาก Phai Studio", "Icons from Phai OS · the window and its own pages from Phai Studio")),
     ];
     let v = hero_name(page_values(en, &w("เกี่ยวกับเบราว์เซอร์ไผ่", "About Phai Browser")), en)
+        .text("globe", globe_file(&chosen_theme()))
         .text("tagline", w("เบราว์เซอร์ของไผ่ · ปลอดภัย เป็นส่วนตัว ภาษาไทยมาก่อน", "Phai's browser · safe, private, Thai first"))
         .text("version_words", if en { format!("Version {version} · Windows x64") } else { format!("รุ่น {version} · Windows x64") })
         .text("newer", newer.map(|n| if en { format!("Version {n} is out: in the ⋮ menu") } else { format!("มีรุ่น {n} แล้ว: อยู่ในเมนู ⋮") }).unwrap_or_default())
@@ -960,6 +1012,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_logo_comes_apart_into_a_clock() {
+        let svg = include_str!("../../../assets/phai-browser-logo.svg");
+        let (globe, leaf) = clock_parts(svg);
+        // the globe: no hands, the rest whole, still a logo phai-icon reads
+        assert!(!globe.contains("id=\"hands\"") && !globe.contains("rotate(118)") && globe.contains("<circle cx=\"128\" cy=\"136\" r=\"100\""));
+        let whole = phai_icon::read(svg, phai_icon::Kind::Logo).expect("the logo");
+        let bare = phai_icon::read(&globe, phai_icon::Kind::Logo).expect("the globe");
+        assert_eq!(whole.shapes.len() - bare.shapes.len(), 3 * 3 + 1, "three leaves of three shapes, and the pin");
+        // the leaf: its box, stretched as shown, with the logo's own drawing of it
+        assert!(leaf.contains("viewBox=\"0 -17 152 34\" preserveAspectRatio=\"none\"") && leaf.contains("<g id=\"bamboo-leaf\">") && leaf.contains("<use href=\"#bamboo-leaf\"/>"));
+        // a logo without hands is the globe as it is
+        assert_eq!(clock_parts("<svg></svg>").0, "<svg></svg>");
+        // the globe in each theme's greens: lighter on a dark window, never the light theme's deep green there
+        let light = themed_globe(&globe, &phai_surface::Theme::LIGHT);
+        let dark = themed_globe(&globe, &phai_surface::Theme::DARK);
+        let phai = themed_globe(&globe, &phai_surface::Theme::PHAI);
+        assert!(light != dark && light != phai && !dark.contains("#086B3F") && !phai.contains("#086B3F"));
+        assert!(phai_icon::read(&dark, phai_icon::Kind::Logo).is_ok(), "still a logo");
+        assert_eq!(globe_file(&phai_surface::Theme::DARK), "phai-globe-dark.svg");
+    }
+
+    #[test]
     fn the_crash_page_is_thai_and_takes_its_words_as_text() {
         let th = crashed_page(false);
         assert!(th.contains("หน้านี้หยุดทำงาน") && th.contains("โหลดใหม่") && th.contains("lang=\"th\""));
@@ -1049,7 +1123,7 @@ mod tests {
             assert!(html.contains("--accent:"), "{name} wears the theme");
         }
         let nt = &filled[4].1;
-        assert!(nt.contains("เบราว์เซอร์<b>ไผ่</b>") && nt.contains("Phai Browser") && nt.contains("แต่ละเว็บแยกกล่อง") && nt.contains("icons/phai-big.png"));
+        assert!(nt.contains("เบราว์เซอร์<b>ไผ่</b>") && nt.contains("Phai Browser") && nt.contains("แต่ละเว็บแยกกล่อง") && nt.contains("icons/phai-globe-") && nt.contains("icons/phai-clock.js"));
         // each icon drawn once as a picture in its colour, and there
         assert!(nt.contains("ui-window-") && nt.contains("-ffffff.png"));
         let shown: Vec<&str> = nt.split("src=\"icons/ui-").skip(1).filter_map(|r| r.split('"').next()).collect();

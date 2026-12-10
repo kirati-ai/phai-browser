@@ -1,22 +1,22 @@
 <!doctype html>
-<!-- Phai Browser's new tab: the logo in 3D, the name and what it is, the search box, the shortcuts (each
+<!-- Phai Browser's new tab: the logo in 3D, a clock with the computer's time (clock.js), the name and what it is, the search box, the shortcuts (each
      with ⋮ to edit or remove it, one to add), and what keeps the person safe, in glossy spheres with the
      live numbers. Filled by places.rs (phai_surface::page). -->
 <html lang="{lang}"><head><meta charset="utf-8"><title>{title}</title><link rel="icon" href="icons/phai.png"><style>{theme}{style}</style></head>
 <body><div class="nt"><div class="glow"></div>
-<div class="mark"><img src="icons/phai-big.png" alt=""><div class="shadow"></div></div>
+<div class="mark"><div class="clock"><img class="globe" src="icons/{globe}" alt=""><img class="hand h" src="icons/phai-leaf.svg" alt=""><img class="hand m" src="icons/phai-leaf.svg" alt=""><img class="hand s" src="icons/phai-leaf.svg" alt=""><span class="pin"></span></div><div class="shadow"></div></div>
 <h1>{name_main}<b>{name_accent}</b></h1>
 <template data-if="name_sub"><p class="en-name">{name_sub}</p></template>
-<p class="tag">{tagline}</p>
+<p class="tag">{tagline}<span class="en">{tagline_en}</span></p>
 <form class="search" onsubmit="location.href='page-nav.html?go='+encodeURIComponent(this.q.value);return false">{search_icon}<input name="q" placeholder="{hint}" autofocus></form>
 <div class="tiles"><template data-each="tiles"><div class="tile"><a class="go" href="{url}"><span class="ic"><template data-if="favicon"><img src="{favicon}" alt=""></template><template data-unless="favicon"><span class="letter">{letter}</span></template></span><span class="nm">{name}</span></a><button class="more" title="{more}" data-u="{url}" data-n="{name}" onclick="edit(this.dataset.u,this.dataset.n)">{more_icon}</button></div></template>
 <template data-if="can_add"><div class="tile"><a class="go" href="#" onclick="edit('','');return false"><span class="ic add">{add_icon}</span><span class="nm">{add_title}</span></a></div></template></div>
-<div class="safe"><template data-each="shields"><a class="shield" href="page-nav.html?open=settings"><span class="orb {colour}">{glyph}</span><span><b>{name}</b><span class="words">{words}</span></span></a></template></div>
-<p class="foot">{foot}</p></div>
+<div class="safe"><template data-each="shields"><a class="shield" href="page-nav.html?open=settings"><span class="orb {colour}">{glyph}</span><span><b>{name}</b><i class="en">{name_en}</i><span class="words">{words}</span><span class="words en">{words_en}</span></span></a></template></div>
+<p class="foot">{foot}<span class="en">{foot_en}</span></p></div>
 <div class="dlg" id="dlg"><form onsubmit="save();return false"><h2 id="dt" data-add="{add_title}" data-edit="{edit_title}">{add_title}</h2><label>{name_word}<input id="dn"></label><label>URL<input id="du"></label>
 <div class="acts"><button type="button" class="ghost" id="drm" onclick="rm()">{remove}</button><span></span><button type="button" class="ghost" onclick="closeDlg()">{cancel}</button><button>{done}</button></div></form></div>
 <script>var from='';function edit(u,n){from=u;var t=document.getElementById('dt');t.textContent=u?t.dataset.edit:t.dataset.add;document.getElementById('dn').value=n;document.getElementById('du').value=u;
 document.getElementById('drm').style.visibility=u?'visible':'hidden';document.getElementById('dlg').className='dlg open';document.getElementById('dn').focus()}
 function closeDlg(){document.getElementById('dlg').className='dlg'}function q(s){return encodeURIComponent(s)}
 function save(){var n=document.getElementById('dn').value,u=document.getElementById('du').value;location.href=from?'page-nav.html?edit='+q(from)+'&name='+q(n)+'&url='+q(u):'page-nav.html?add='+q(u)+'&name='+q(n)}
-function rm(){location.href='page-nav.html?remove='+q(from)}</script></body></html>
+function rm(){location.href='page-nav.html?remove='+q(from)}</script><script src="icons/phai-clock.js"></script></body></html>
