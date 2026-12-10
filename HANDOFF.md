@@ -1801,3 +1801,13 @@ markup carried as words; 20,000 history rows). 40 + 11 tests pass.
   an IME (Chinese, Japanese, Korean) opens at the text box (not tried: no IME installed here).
 - Pushed: phai-browser. phai-studio and phai-os have other sessions' commits waiting too; the push of those was
   stopped by the permission check, for the owner to push.
+
+## 2026-12-10: the bookmarks bar only while the address box is in use
+
+- The owner: "ฉันอยากจะซ่อนเมื่อไม่คลิก addressbar ถ้าคลิก ค่อยแสดง". Settings, row แถบที่คั่นหน้า: a third choice
+  "เมื่อคลิกช่อง url / When the address box is clicked" (setting `bookmarks_bar=focus`). The bar comes when the
+  address box has the keyboard and goes when it leaves; it stays while the pointer is on it, so a bookmark can be
+  clicked. Seen in the window: hidden at first, shown after a click on the address box, gone after a click on the
+  page, and a click on a bookmark opened it. Ctrl+Shift+B still turns it plainly on or off.
+- Still unlike Chrome (told the owner): the bar on the new tab page while hidden, a right-click menu on the bar,
+  a tick on the ☰ menu's row.

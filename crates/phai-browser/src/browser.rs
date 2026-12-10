@@ -125,6 +125,10 @@ pub struct Browser {
     /// The words of the last search with no engine chosen (the search page, written again on a
     /// theme or language change).
     last_search: String,
+    /// The bookmarks bar shown only while the address box is in use (setting "focus").
+    bar_on_focus: bool,
+    /// Where the pointer was last (the bar stays while it is on it).
+    bar_pointer: std::cell::Cell<Option<(i32, i32)>>,
     /// The site whose notification Windows showed last (its tab comes forward when it is clicked).
     noted_from: Option<String>,
     /// Markdown files from the web being fetched, to be made into pages to read.
@@ -188,7 +192,7 @@ impl Browser {
 
     /// The window, opening `url`; `private`: a private window (no history kept).
     pub fn open_as(url: &str, private: bool) -> Browser {
-        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), start: None, later: Vec::new(), glide: Glide::default(), zoom_turned: 0.0, zoom_said: None, closed: Vec::new(), last_search: String::new(), noted_from: None, markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, asking: None, form_asking: None, kept_for: (String::new(), u64::MAX), groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default(), scroll_lit: None, scroll_drag: None, scroll_hold: None };
+        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), start: None, later: Vec::new(), glide: Glide::default(), zoom_turned: 0.0, zoom_said: None, closed: Vec::new(), last_search: String::new(), bar_on_focus: false, bar_pointer: Default::default(), noted_from: None, markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, asking: None, form_asking: None, kept_for: (String::new(), u64::MAX), groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default(), scroll_lit: None, scroll_drag: None, scroll_hold: None };
         b.bar_refresh();
         // decisions on what sites may use: a private window keeps them in memory only
         crate::permissions::set_private(private);
@@ -265,6 +269,30 @@ impl Browser {
         }
     }
 
+    /// "When the address box is clicked": the bar wanted now (the address box has the keyboard,
+    /// or the pointer is still on the bar to click a bookmark).
+    fn bar_wanted(&self) -> bool {
+        let on_bar = self.bar_pointer.get().is_some_and(|(x, y)| FORM.rect(self.area, "bookmarks_bar").is_some_and(|r| r.contains(x, y)));
+        self.live.focus.as_deref() == Some("address") || (on_bar && self.bar_shown())
+    }
+
+    /// "When the address box is clicked": the bar shown or hidden as it is wanted now; true when it
+    /// changed (the page moves by the bar's height).
+    fn bar_follow(&mut self) -> bool {
+        if !self.bar_on_focus || self.bar_wanted() == self.bar_shown() {
+            return false;
+        }
+        let show = self.bar_wanted();
+        for id in ["bookmarks_bar", "bar_line"] {
+            if show {
+                self.live.hidden.remove(id);
+            } else {
+                self.live.hidden.insert(id.into());
+            }
+        }
+        true
+    }
+
     /// Whether the bookmarks bar shows.
     fn bar_shown(&self) -> bool {
         !self.live.hidden.contains("bookmarks_bar")
@@ -274,8 +302,12 @@ impl Browser {
     /// (unset: shown when there are bookmarks).
     fn bar_refresh(&mut self) {
         let marks = places::read(&places::folder().join("bookmarks.txt"));
-        let show = match places::setting("bookmarks_bar").as_deref() {
+        let mode = places::setting("bookmarks_bar");
+        self.bar_on_focus = mode.as_deref() == Some("focus");
+        let show = match mode.as_deref() {
             Some("0") => false,
+            // only while the address box has the keyboard, or the pointer is on the bar (to click one)
+            Some("focus") => self.bar_wanted(),
             Some(_) => true,
             None => !marks.is_empty(),
         };
@@ -944,7 +976,11 @@ Do not send passwords or card numbers.")
                 self.own_pages_anew();
             }
             "bookmarks_bar" => {
-                let _ = places::set_setting("bookmarks_bar", if v == "0" { "0" } else { "1" });
+                let _ = places::set_setting("bookmarks_bar", match v {
+                    "0" => "0",
+                    "focus" => "focus",
+                    _ => "1",
+                });
                 self.bar_refresh();
             }
             // a site's decision turned or taken back on the settings page ("origin feature act";
@@ -1870,6 +1906,9 @@ impl Program for Browser {
     }
 
     fn pointer(&mut self, ev: Pointer) -> bool {
+        if let Pointer::Move(x, y) = ev {
+            self.bar_pointer.set((x >= 0).then_some((x, y)));
+        }
         if self.scrollbar_pointer(&ev) {
             return true;
         }
@@ -2167,7 +2206,8 @@ impl Program for Browser {
 
     fn tick(&mut self) -> bool {
         self.taskbar();
-        let tested = self.autoscroll() | self.scrollbar_held();
+        let bar_moved = self.bar_follow();
+        let tested = bar_moved | self.autoscroll() | self.scrollbar_held();
         let printing = self.printing.is_some();
         let en = self.live.english();
         let Some(p) = &mut self.page else { return false };

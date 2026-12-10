@@ -113,7 +113,7 @@ pub fn settings_page(en: bool, get: &dyn Fn(&str) -> String, version: &str) -> S
             field(w("เก็บไฟล์ที่ดาวน์โหลดไว้ที่", "Save downloads in"), "download_dir", &crate::download::folder().to_string_lossy()),
         ]),
         ("you", w("คุณและโปรไฟล์", "You and profiles"), vec![
-            row(w("แถบที่คั่นหน้า", "Bookmarks bar"), choice("bookmarks_bar", &get("bookmarks_bar"), &[("1", "แสดง", "Show"), ("0", "ไม่แสดง", "Don't show")])),
+            row(w("แถบที่คั่นหน้า", "Bookmarks bar"), choice("bookmarks_bar", &get("bookmarks_bar"), &[("1", "แสดง", "Show"), ("focus", "เมื่อคลิกช่อง url", "When the address box is clicked"), ("0", "ไม่แสดง", "Don't show")])),
             act(w("ที่คั่นหน้าจาก Chrome", "Bookmarks from Chrome"), "page-settings.html?do=import_chrome", w("นำเข้า", "Import")),
             act(format!("{} ({})", w("รหัสผ่านที่บันทึกไว้", "Saved passwords"), crate::passwords::load(&folder()).len()), "page-settings.html?do=forget_passwords", w("ลบทั้งหมด", "Delete all")),
             act(w("โปรไฟล์นี้", "This profile"), "page-settings.html?do=profiles", w("โปรไฟล์ทั้งหมด", "All profiles")).text("plain", profile_name(&profile())),
