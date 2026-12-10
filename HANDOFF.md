@@ -1534,3 +1534,31 @@ browser's own tests were not run. `phai-studio --words en crates/phai-browser/sr
 - `patches/servo/0031`'s header fixed (`a/new31/` was left in a path).
 - Left against Chrome: 342 runs, all inside SpiderMonkey (docs/conformance.md "2026-12-10").
   Next, on the owner's word to download: SpiderMonkey from source or a newer mozjs.
+
+## 2026-12-10: 0.1.1 ready to publish (the owner: "ทำ 0.1.1 ต่อเลย")
+
+- **Version 0.1.1** (crates/phai-browser/Cargo.toml). `dist/PhaiBrowser-0.1.1-setup.exe` (106 MB, 93 files
+  packed, 292 MB installed), signed: `dist/PhaiBrowser-0.1.1-setup.exe.sig` (Studio's `sign` example with
+  the key outside git; the public key matches `UPDATE_KEYS`). Phai Web Runtime stays 0.1.0.
+- **Third-party notices**, made by make_installer from what is packed (`examples/installer/notices.rs`),
+  installed as `THIRD-PARTY-NOTICES.txt` and kept as `dist/PhaiBrowser-0.1.1-THIRD-PARTY-NOTICES.txt`
+  (931 KB): Servo, Stylo, WebRender and SpiderMonkey (MPL-2.0; Servo's commit; Phai's changes in this
+  public repository's `patches/` and `crates/phai-css-style`), SpiderMonkey's own third-party parts,
+  ANGLE (mozangle, found through `servo/Cargo.lock`), Visual C++'s runtime, GStreamer 1.22.8 and the 22
+  libraries under it (their licence folders; LGPL, unchanged, source at gstreamer.freedesktop.org; no
+  GPL-only part is carried), and the 634 Rust crates built into the program (`cargo metadata`, normal
+  dependencies on Windows), each licence text once. A shipped part without its licence stops the build.
+- **A hang found and fixed** (Servo `patches/servo/0033`): the installed copy, closed on Thai Wikipedia,
+  never ended (3 of 3; the 2026-12-05 build, one process, did). lldb (LLVM's, with Python 3.14's DLL on
+  PATH; an AppContainer process cannot be attached, `PHAI_NO_BOX=1` can) showed the site's layout blocked
+  in `WriteFile` to a pipe the main process no longer read, and the main process waiting for that site.
+  Servo's own TODO in `handle_exit` asked for a timer: now a content process not ended 3 s into the
+  shutdown is ended and its pages taken as exited. 8 of 8 runs end; the forced end was seen (a print,
+  taken out) on Wikipedia every time and never on example.com. Why layout still writes at shutdown is
+  not found yet.
+- **Tried**: installed quietly into a scratch folder, run with only Windows' PATH: Thai Wikipedia drawn
+  right and closed in 21 s with a 15 s wait, example.com 19 s, no process left; the uninstaller took
+  both trial folders away. Tests: 32 + 3 (the installer's, 2 new) + 11 site isolation.
+- **Release notes**: `docs/releases/0.1.1.md` (Thai first, English), with the command to publish. The
+  owner publishes: `gh release create v0.1.1` with the setup, its `.sig` and the notices (the update
+  check needs the names as they are).

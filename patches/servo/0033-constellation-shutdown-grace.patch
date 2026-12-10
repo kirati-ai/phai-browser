@@ -1,0 +1,159 @@
+diff --git a/components/constellation/constellation.rs b/components/constellation/constellation.rs
+index 147a5ee..749297a 100644
+--- a/components/constellation/constellation.rs
++++ b/components/constellation/constellation.rs
+@@ -297,6 +297,10 @@ struct ServiceWorkerPendingUpdate {
+     origin: ImmutableOrigin,
+ }
+ 
++/// How long a shutdown waits for content processes to end by themselves, after which they are
++/// ended ([`Constellation::force_shutdown`]).
++const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
++
+ /// The `Constellation` itself. In the servo browser, there is one
+ /// constellation, which maintains all of the browser global data.
+ /// In embedded applications, there may be more than one constellation,
+@@ -488,6 +492,10 @@ pub struct Constellation<STF, SWF> {
+     /// Are we shutting down?
+     shutting_down: bool,
+ 
++    /// When the shutdown stops waiting for a content process that has not ended (it is ended
++    /// then: [`Self::force_shutdown`]).
++    shutdown_deadline: Option<std::time::Instant>,
++
+     /// Have we seen any warnings? Hopefully always empty!
+     /// The buffer contains `(thread_name, reason)` entries.
+     handled_warnings: VecDeque<(Option<String>, String)>,
+@@ -763,6 +771,7 @@ where
+                     #[cfg(feature = "webgpu")]
+                     webrender_wgpu,
+                     shutting_down: false,
++                    shutdown_deadline: None,
+                     handled_warnings: VecDeque::new(),
+                     random_pipeline_closure: random_pipeline_closure_probability.map(|probability| {
+                         let rng = random_pipeline_closure_seed
+@@ -1246,6 +1255,13 @@ where
+     /// Handles loading pages, navigation, and granting access to `Paint`.
+     #[servo_tracing::instrument(skip_all)]
+     fn handle_request(&mut self) {
++        if self
++            .shutdown_deadline
++            .is_some_and(|deadline| std::time::Instant::now() >= deadline)
++        {
++            self.force_shutdown();
++            return;
++        }
+         #[expect(clippy::large_enum_variant)]
+         #[derive(Debug)]
+         enum Request {
+@@ -1283,7 +1299,14 @@ where
+         let request = {
+             let oper = {
+                 let _span = profile_traits::trace_span!("handle_request::select").entered();
+-                sel.select()
++                match self.shutdown_deadline {
++                    // the deadline passed with nothing to read: ended at the top, next time round
++                    Some(deadline) => match sel.select_deadline(deadline) {
++                        Ok(oper) => oper,
++                        Err(_) => return,
++                    },
++                    None => sel.select(),
++                }
+             };
+             let index = oper.index();
+ 
+@@ -3096,11 +3119,13 @@ where
+     fn handle_exit(&mut self) {
+         debug!("Handling exit.");
+ 
+-        // TODO: add a timer, which forces shutdown if threads aren't responsive.
++        // A content process that does not end within the grace is ended (`force_shutdown`):
++        // the timer this TODO asked for ("forces shutdown if threads aren't responsive").
+         if self.shutting_down {
+             return;
+         }
+         self.shutting_down = true;
++        self.shutdown_deadline = Some(std::time::Instant::now() + SHUTDOWN_GRACE);
+ 
+         for (_, manager) in self.shared_worker_managers.values() {
+             if let Err(error) = manager.send(SharedWorkerManagerMessage::Exit) {
+@@ -3169,6 +3194,52 @@ where
+         }
+     }
+ 
++    /// The shutdown's grace has passed and something has not ended. A content process can be
++    /// stuck where no message reaches it: its layout blocked writing to a pipe this process no
++    /// longer reads as it shuts down (a big page still being laid out when the window closed),
++    /// a script in a loop, a process that stopped. Every content process is ended, and the pages
++    /// they ran are taken as exited (as a crashed process's are), so the shutdown goes on. Pages
++    /// of event loops in this process are left as they were: their threads are told to exit by
++    /// the hang monitors, and a thread cannot be ended from outside.
++    fn force_shutdown(&mut self) {
++        self.shutdown_deadline = None;
++        #[cfg(feature = "multiprocess")]
++        {
++            let ended: HashSet<ScriptEventLoopId> =
++                self.process_manager.kill_all().into_iter().collect();
++            let gone: Vec<PipelineId> = self
++                .pipelines
++                .iter()
++                .filter(|(_, pipeline)| ended.contains(&pipeline.event_loop.id()))
++                .map(|(id, _)| *id)
++                .collect();
++            if !gone.is_empty() {
++                warn!(
++                    "Shutdown: {} page(s) of ended content processes taken as exited",
++                    gone.len()
++                );
++            }
++            for pipeline_id in gone {
++                self.handle_pipeline_exited(pipeline_id, PipelineExitSource::all());
++            }
++            // the shared workers' managers in a process of their own: ended, not waited for
++            let processes: Vec<ScriptEventLoopId> = self
++                .shared_worker_manager_hosts
++                .iter()
++                .filter(|(_, host)| matches!(host, SharedWorkerManagerHost::Process(_)))
++                .map(|(id, _)| *id)
++                .collect();
++            for id in processes {
++                if let Some(SharedWorkerManagerHost::Process(mut process)) =
++                    self.shared_worker_manager_hosts.remove(&id)
++                {
++                    process.kill_only();
++                    self.shared_worker_managers.retain(|_, (manager, _)| *manager != id);
++                }
++            }
++        }
++    }
++
+     #[servo_tracing::instrument(skip_all)]
+     fn handle_shutdown(&mut self) {
+         debug!("Handling shutdown.");
+diff --git a/components/constellation/process_manager.rs b/components/constellation/process_manager.rs
+index ef1e7e3..76180b3 100644
+--- a/components/constellation/process_manager.rs
++++ b/components/constellation/process_manager.rs
+@@ -154,6 +154,22 @@ impl ProcessManager {
+         true
+     }
+ 
++    /// Ends every process (the shutdown's grace has passed: `Constellation::force_shutdown`),
++    /// without waiting: each lifeline then breaks and each is removed and reaped as one that
++    /// ended. Gives the event loops they ran, whose pages are gone with them.
++    pub fn kill_all(&mut self) -> Vec<ScriptEventLoopId> {
++        let mut event_loops = Vec::new();
++        for (process, _, event_loop) in self.processes.iter_mut() {
++            if process.ended() {
++                continue;
++            }
++            warn!("Ending the content process pid={}: it did not end with the shutdown", process.pid());
++            process.kill_only();
++            event_loops.extend(*event_loop);
++        }
++        event_loops
++    }
++
+     /// The process at `index` ended: gives the event loop it ran, whose pages are gone with it.
+     pub fn remove(&mut self, index: usize) -> Option<ScriptEventLoopId> {
+         let (process, _, event_loop) = self.processes.swap_remove(index);

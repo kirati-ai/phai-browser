@@ -5,6 +5,7 @@
 //! - Visual C++'s runtime (msvcp140, vcruntime140, vcruntime140_1: Microsoft's, made to be carried
 //!   beside a program);
 //! - ANGLE's libEGL.dll and libGLESv2.dll, which Servo's drawing loads on Windows;
+//! - THIRD-PARTY-NOTICES.txt: every part's licence and where its source is (installer/notices.rs);
 //! - GStreamer for sound and video, exactly the files Servo's own packaging carries: the libraries
 //!   in servo/python/servo/gstreamer.py and the plugins in
 //!   servo/components/servo/gstreamer_plugin_lists (common and windows), read from them here.
@@ -23,6 +24,10 @@
 use std::path::{Path, PathBuf};
 
 include!("../src/kinds.rs");
+
+// THIRD-PARTY-NOTICES.txt, made from what is packed (examples/installer/notices.rs)
+#[path = "installer/notices.rs"]
+mod notices;
 
 /// The quoted names in the list that starts at `start` in `text` (up to its `]`).
 fn quoted_list(text: &str, start: &str) -> Vec<String> {
@@ -148,6 +153,9 @@ fn main() {
     for p in &plugins {
         add(&format!("{p}.dll"), gst.join("lib/gstreamer-1.0").join(format!("{p}.dll")));
     }
+    // every part's licence, installed beside the program and kept in dist/ with the setup
+    let notice = notices::make(&root, if runtime { "phai-web-runtime" } else { "phai-browser" }, version, &gst);
+    files.push(("THIRD-PARTY-NOTICES.txt".to_string(), notice.clone().into_bytes()));
     let size: usize = files.iter().map(|f| f.1.len()).sum();
     println!("{} files, {} MB: the program, Visual C++'s runtime, ANGLE, {} GStreamer libraries and {} plugins", files.len(), size >> 20, libs.len(), plugins.len());
 
@@ -187,6 +195,9 @@ fn main() {
     let setup = phai_pack::pack(&stub, &m, &files);
     let out = dist.join(if runtime { format!("PhaiWebRuntime-{version}-setup.exe") } else { format!("PhaiBrowser-{version}-setup.exe") });
     std::fs::write(&out, &setup).expect("the setup program");
+    let notice_out = dist.join(if runtime { format!("PhaiWebRuntime-{version}-THIRD-PARTY-NOTICES.txt") } else { format!("PhaiBrowser-{version}-THIRD-PARTY-NOTICES.txt") });
+    std::fs::write(&notice_out, &notice).expect("the notices");
+    println!("{}: {} KB", notice_out.display().to_string().trim_start_matches(r"\\?\"), notice.len() >> 10);
     println!("{}: {} MB", out.display().to_string().trim_start_matches(r"\\?\"), setup.len() >> 20);
 }
 
