@@ -1207,9 +1207,13 @@ Do not send passwords or card numbers.")
             Some(false) => ZOOMS.iter().rev().copied().find(|z| *z < now - 0.001).unwrap_or(now),
         };
         p.set_zoom(z);
-        // an open menu shows the new size
+        // an open menu shows the new size; else a note says it, as Chrome's zoom bubble does (the
+        // owner, 2026-12-10: Ctrl with the wheel "ให้แสดงเลข % ด้วย"), at the end of the steps too
         if let Some(m) = &mut self.live.menu {
             set_zoom_words(m, z);
+        } else {
+            let words = format!("{} {}%", self.w("ขนาดหน้า", "Zoom"), (z * 100.0).round() as i32);
+            self.say(&words);
         }
     }
 

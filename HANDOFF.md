@@ -1694,3 +1694,7 @@ The owner: "ไปตรวจงานของ phai-browser ให้หน่
   after every picture of the page (no clock script: 144 ms). The script is now inside the pages (`{clock}`
   from `page_values`, a test that nothing in it ends the `<script>` early): **62-166 ms** to the last
   script, 364-532 ms with every picture.
+- The owner: Ctrl with the wheel "ให้แสดงเลข % ด้วย": each zoom step (the wheel, Ctrl and +, -, 0) says the
+  size in the corner note for 2.5 s ("ขนาดหน้า 110%" / "Zoom 110%"), as Chrome's zoom bubble; with the menu
+  open its zoom row shows it instead. And "ทำไมทำได้ ไปเขียนบอก phai studio": the four lessons of these
+  pages are in Studio's docs/web.md (Studio f5a3d37; its web pages already keep all four).
