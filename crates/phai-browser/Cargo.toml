@@ -13,7 +13,7 @@ phai-fuzz = { path = "../../../phai-os/crates/phai-fuzz", default-features = fal
 stylo = { git = "https://github.com/servo/stylo", rev = "9ff55800b10ca9ba9174b81b175a53bf7cf50369" }
 # own pages' icons and kept site icons as PNG, Phai Studio's
 phai-icon = { path = "../../../phai-studio/crates/phai-icon" }
-servo = { path = "../../servo/components/servo" }
+servo = { path = "../../servo/components/servo", features = ["media-gstreamer"] }
 # updates as Chrome's: looked for quietly, offered in the ⋮ menu, downloaded and checked (SHA-256)
 phai-update = { path = "../../../phai-studio/crates/phai-update", default-features = false }
 url = "2"

@@ -222,6 +222,32 @@ fn main() {
                             phai_app::Program::pointer(&mut b, phai_app::Pointer::Wheel(x as i32, y as i32, 0.0, 48.0 * n));
                         }
                     }
+                    // `--drop X,Y,PATH`: a file dropped there from File Explorer
+                    "--drop" => {
+                        let mut it = w[1].splitn(3, ',');
+                        if let (Some(x), Some(y), Some(f)) = (it.next().and_then(|v| v.parse().ok()), it.next().and_then(|v| v.parse().ok()), it.next()) {
+                            phai_app::Program::files_dropped(&mut b, x, y, vec![std::path::PathBuf::from(f)]);
+                        }
+                    }
+                    // `--command back|forward|playpause|...`: a command of the system's (the mouse's
+                    // side buttons, a keyboard's media keys)
+                    "--command" => {
+                        use phai_app::AppCommand as C;
+                        let c = match w[1].as_str() {
+                            "back" => Some(C::Back),
+                            "forward" => Some(C::Forward),
+                            "playpause" => Some(C::PlayPause),
+                            "pause" => Some(C::Pause),
+                            "play" => Some(C::Play),
+                            _ => None,
+                        };
+                        if let Some(c) = c {
+                            phai_app::Program::app_command(&mut b, c);
+                        }
+                    }
+                    "--dark" => {
+                        phai_app::Program::system_dark(&mut b, w[1] == "1");
+                    }
                     // `--move X,Y`: the pointer moved there, no button down (a hover)
                     "--move" => {
                         if let Some((x, y)) = w[1].split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))) {

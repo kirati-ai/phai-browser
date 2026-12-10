@@ -74,6 +74,7 @@ pub static WORDS_EN: phai_surface::words::Table = &[
     ("menu.main.theme_dark", "Dark"),
     ("menu.main.theme_light", "Light"),
     ("menu.main.theme_phai", "Phai"),
+    ("menu.main.theme_system", "System"),
 ];
 
 /// The form's words in `lang` (`en`); none when it has none in that language: its own then.
@@ -152,7 +153,7 @@ pub fn menu_main_in(table: Option<phai_surface::words::Table>) -> Vec<phai_surfa
         MenuItem::new("find_open", word(table, "menu.main.find_open", "ค้นหาในหน้า")).icon("search").keys("Ctrl+F"),
         MenuItem::new("save_page", word(table, "menu.main.save_page", "บันทึกหน้านี้")).icon("backup").keys("Ctrl+S"),
         MenuItem::new("save_image", word(table, "menu.main.save_image", "บันทึกหน้าเป็นรูปภาพ")).icon("disk").keys("Ctrl+Shift+S"),
-        MenuItem::new("", word(table, "menu.main.16", "ธีม")).icon("").parts(&[("theme_light", word(table, "menu.main.theme_light", "สว่าง")), ("theme_dark", word(table, "menu.main.theme_dark", "มืด")), ("theme_phai", word(table, "menu.main.theme_phai", "มรกต"))]),
+        MenuItem::new("", word(table, "menu.main.16", "ธีม")).icon("").parts(&[("theme_light", word(table, "menu.main.theme_light", "สว่าง")), ("theme_dark", word(table, "menu.main.theme_dark", "มืด")), ("theme_phai", word(table, "menu.main.theme_phai", "มรกต")), ("theme_system", word(table, "menu.main.theme_system", "ตามระบบ"))]),
         MenuItem::new("", word(table, "menu.main.17", "ภาษา")).icon("lang-th").parts(&[("lang_th", word(table, "menu.main.lang_th", "ไทย")), ("lang_en", word(table, "menu.main.lang_en", "English"))]),
         MenuItem::line(),
         MenuItem::new("devtools", word(table, "menu.main.devtools", "เครื่องมือนักพัฒนา")).icon("edit").keys("F12"),

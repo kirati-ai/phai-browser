@@ -88,6 +88,11 @@ impl Drop for HeldForms {
 /// Hears from the web view: a new frame is ready, the address, the title, loading.
 #[derive(Default)]
 struct Heard {
+    /// Whether the tab's media plays (Some(true)), is paused (Some(false)), or it has none: the
+    /// keyboard's play/pause key goes to the tab playing, else the one paused last.
+    playing: Cell<Option<bool>>,
+    /// When `playing` last changed, for "the one paused last".
+    played_at: Cell<Option<Instant>>,
     ready: Cell<bool>,
     changed: Cell<bool>,
     url: RefCell<String>,
@@ -147,6 +152,17 @@ struct Heard {
 }
 
 impl WebViewDelegate for Heard {
+    fn notify_media_session_event(&self, _: WebView, event: servo::MediaSessionEvent) {
+        if let servo::MediaSessionEvent::PlaybackStateChange(state) = event {
+            self.playing.set(match state {
+                servo::MediaSessionPlaybackState::Playing => Some(true),
+                servo::MediaSessionPlaybackState::Paused => Some(false),
+                servo::MediaSessionPlaybackState::None_ => None,
+            });
+            self.played_at.set(Some(Instant::now()));
+        }
+    }
+
     fn notify_new_frame_ready(&self, _: WebView) {
         self.heard_at.set(Some(Instant::now()));
         self.ready.set(true);
@@ -1065,6 +1081,23 @@ impl Page {
     pub fn url(&self) -> String {
         self.tab().heard.url.borrow().clone()
     }
+
+    /// A keyboard's media key: to the tab whose media plays, else to the one paused last (any tab,
+    /// as music goes on behind); true when there was one.
+    pub fn media(&self, key: Media) -> bool {
+        use servo::MediaSessionActionType as A;
+        let playing = self.tabs.iter().find(|t| t.heard.playing.get() == Some(true));
+        let paused = self.tabs.iter().filter(|t| t.heard.playing.get() == Some(false)).max_by_key(|t| t.heard.played_at.get());
+        let Some((t, plays)) = playing.map(|t| (t, true)).or(paused.map(|t| (t, false))) else { return false };
+        let action = match (key, plays) {
+            (Media::PlayPause, true) | (Media::Pause | Media::Stop, _) => A::Pause,
+            (Media::PlayPause, false) | (Media::Play, _) => A::Play,
+            (Media::Next, _) => A::NextTrack,
+            (Media::Previous, _) => A::PreviousTrack,
+        };
+        t.webview.notify_media_session_action_event(action);
+        true
+    }
     pub fn title(&self) -> String {
         self.tab().heard.title.borrow().clone()
     }
@@ -1404,4 +1437,15 @@ mod tests {
         assert_eq!(readable("https://x/%E0%B8"), "https://x/%E0%B8", "not UTF-8: as it was");
         assert_eq!(readable("https://x/%"), "https://x/%");
     }
+}
+
+/// A keyboard's media keys, as the page is told them ([`Page::media`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Media {
+    PlayPause,
+    Play,
+    Pause,
+    Stop,
+    Next,
+    Previous,
 }

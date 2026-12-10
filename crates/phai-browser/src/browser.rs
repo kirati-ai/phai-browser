@@ -210,7 +210,7 @@ impl Browser {
         // the theme chosen last, light when none was (the owner: "default theme เป็นสีสว่าง")
         // the window's look from its theme sheet (browser.css, named by browser.phf): the menus' words
         b.live.css = crate::browser_ui::sheet();
-        b.live.theme = places::setting("theme").and_then(|t| Theme::named(&t)).unwrap_or(Theme::LIGHT);
+        b.live.theme = places::theme_named(&places::setting("theme").unwrap_or_default(), places::system_dark());
         // Thai unless English was chosen (the owner: "มีเปลี่ยนภาษาไหม?")
         if places::setting("lang").as_deref() == Some("en") {
             set_language(&mut b.live, "en");
@@ -757,7 +757,7 @@ Do not send passwords or card numbers.")
     /// The settings page (Chrome's chrome://settings), in the tab shown.
     fn settings_page(&mut self) {
         let get = |k: &str| match k {
-            "theme" => self.live.theme.name.to_string(),
+            "theme" => places::setting("theme").filter(|t| t == "system").unwrap_or_else(|| self.live.theme.name.to_string()),
             "lang" => if self.live.english() { "en".into() } else { "th".into() },
             "start" => places::setting("start").unwrap_or_else(|| "blank".into()),
             "search" => places::setting("search").unwrap_or_else(|| "none".into()),
@@ -778,7 +778,7 @@ Do not send passwords or card numbers.")
             "newtab" => places::newtab_page(en),
             "settings" => {
                 let get = |k: &str| match k {
-                    "theme" => self.live.theme.name.to_string(),
+                    "theme" => places::setting("theme").filter(|t| t == "system").unwrap_or_else(|| self.live.theme.name.to_string()),
                     "lang" => if en { "en".into() } else { "th".into() },
                     "start" => places::setting("start").unwrap_or_else(|| "blank".into()),
                     "search" => places::setting("search").unwrap_or_else(|| "none".into()),
@@ -900,13 +900,7 @@ Do not send passwords or card numbers.")
     fn settle(&mut self, key: &str, value: &str) {
         let v = value.trim();
         match key {
-            "theme" => {
-                if let Some(th) = Theme::named(v) {
-                    self.live.theme = th;
-                    let _ = places::set_setting("theme", th.name);
-                    self.own_pages_anew();
-                }
-            }
+            "theme" => self.set_theme(v),
             "lang" => {
                 set_language(&mut self.live, if v == "en" { "en" } else { "" });
                 let _ = places::set_setting("lang", if v == "en" { "en" } else { "th" });
@@ -1038,6 +1032,16 @@ Do not send passwords or card numbers.")
         } else if self.page.as_ref().is_some_and(|p| p.url().ends_with("/page-profiles.html")) {
             self.profiles_page();
         }
+    }
+
+    /// The theme named (`system`: Windows' light or dark, followed as it changes) put on and kept.
+    fn set_theme(&mut self, name: &str) {
+        if name != "system" && Theme::named(name).is_none() {
+            return;
+        }
+        self.live.theme = places::theme_named(name, places::system_dark());
+        let _ = places::set_setting("theme", name);
+        self.own_pages_anew();
     }
 
     /// Back (true) or forward in the shown tab's history.
@@ -1434,13 +1438,7 @@ Do not send passwords or card numbers.")
                 // the language asked of web sites (Accept-Language) is set as Servo starts
                 self.say(self.w("เปลี่ยนภาษาแล้ว: หน้าเว็บจะขอภาษานี้เมื่อเปิดโปรแกรมครั้งหน้า", "Language changed: web sites are asked for it from the next start"));
             }
-            t if t.starts_with("theme_") => {
-                if let Some(th) = Theme::named(&t["theme_".len()..]) {
-                    self.live.theme = th;
-                    let _ = places::set_setting("theme", th.name);
-                    self.own_pages_anew();
-                }
-            }
+            t if t.starts_with("theme_") => self.set_theme(&t["theme_".len()..]),
             _ => {}
         }
         self.show();
@@ -1604,6 +1602,41 @@ impl Program for Browser {
         }
     }
 
+    fn takes_files(&self) -> bool {
+        true
+    }
+
+    /// Files dragged from File Explorer, as Chrome takes them: on the page the first opens in
+    /// the tab shown, the rest in tabs of their own; on the tab bar or the toolbar, each in a
+    /// new tab. A folder opens as the page that lists it.
+    fn files_dropped(&mut self, x: i32, y: i32, files: Vec<std::path::PathBuf>) -> bool {
+        let urls: Vec<url::Url> = files.iter().take(DROPPED_KEPT).filter_map(|f| url::Url::from_file_path(f).ok()).collect();
+        let on_page = self.on_page(x, y).is_some();
+        let Some(p) = &mut self.page else { return false };
+        for (i, u) in urls.into_iter().enumerate() {
+            if i == 0 && on_page {
+                p.load(u);
+            } else {
+                p.new_tab(u);
+            }
+        }
+        self.live.focus = None;
+        self.show();
+        true
+    }
+
+    /// Windows turned light or dark: followed when the theme is "ตามระบบ".
+    fn system_dark(&mut self, dark: bool) -> bool {
+        places::tell_system_dark(dark);
+        if places::setting("theme").as_deref() != Some("system") {
+            return false;
+        }
+        self.live.theme = places::theme_named("system", dark);
+        self.own_pages_anew();
+        self.show();
+        true
+    }
+
     /// The mouse's side buttons and a keyboard's browser keys.
     fn app_command(&mut self, c: phai_app::AppCommand) -> bool {
         use phai_app::AppCommand as C;
@@ -1625,6 +1658,20 @@ impl Program for Browser {
             }
             // Servo has no way to stop a page loading yet
             C::Stop => return false,
+            // the keyboard's media keys: to the tab playing (else the one paused last); none
+            // playing, Windows has them
+            C::PlayPause | C::Play | C::Pause | C::MediaStop | C::NextTrack | C::PreviousTrack => {
+                use page::Media as M;
+                let key = match c {
+                    C::PlayPause => M::PlayPause,
+                    C::Play => M::Play,
+                    C::Pause => M::Pause,
+                    C::MediaStop => M::Stop,
+                    C::NextTrack => M::Next,
+                    _ => M::Previous,
+                };
+                return self.page.as_ref().is_some_and(|p| p.media(key));
+            }
         }
         self.show();
         true
@@ -2658,6 +2705,9 @@ fn wheel_lines() -> (f32, f32) {
         (3.0, 3.0)
     }
 }
+
+/// How many dropped files open at once (a thousand chosen in File Explorer is not a thousand tabs).
+const DROPPED_KEPT: usize = 20;
 
 /// How many closed tabs Ctrl+Shift+T can bring back (Chrome keeps 25).
 const CLOSED_KEPT: usize = 25;

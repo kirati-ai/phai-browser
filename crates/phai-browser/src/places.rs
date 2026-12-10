@@ -88,7 +88,7 @@ pub fn settings_page(en: bool, get: &dyn Fn(&str) -> String, version: &str) -> S
     let row = |label: String, choices: Vec<Values>| Values::new().text("label", label).list("choices", choices);
     let field = |label: String, key: &str, now: &str| Values::new().text("label", label).text("field", key).text("value", now).list("choices", vec![]);
     let act = |label: String, href: &str, words: String| row(label, vec![link(href, &words, false)]);
-    let theme = choice("theme", &get("theme"), &[("light", "สว่าง", "Light"), ("dark", "มืด", "Dark"), ("phai", "มรกต", "Phai")]);
+    let theme = choice("theme", &get("theme"), &[("light", "สว่าง", "Light"), ("dark", "มืด", "Dark"), ("phai", "มรกต", "Phai"), ("system", "ตามระบบ", "System")]);
     let lang = choice("lang", &get("lang"), &[("th", "ไทย", "ไทย"), ("en", "English", "English")]);
     let start = choice("start", &get("start"), &[("blank", "หน้าว่าง", "A blank page"), ("restore", "หน้าที่เปิดค้างไว้", "Where I left off"), ("home", "หน้าที่ตั้งไว้", "A page I choose")]);
     let search = choice("search", &get("search"), &[("none", "ไม่ใช้", "None"), ("duckduckgo", "DuckDuckGo", "DuckDuckGo"), ("google", "Google", "Google"), ("bing", "Bing", "Bing")]);
@@ -493,7 +493,34 @@ type Icon = (&'static str, &'static str);
 
 /// The theme chosen (light when none).
 fn chosen_theme() -> phai_surface::Theme {
-    setting("theme").and_then(|t| phai_surface::Theme::named(&t)).unwrap_or(phai_surface::Theme::LIGHT)
+    theme_named(&setting("theme").unwrap_or_default(), system_dark())
+}
+
+/// Windows' light or dark as the window was last told it (0: not told yet, 1 light, 2 dark): the
+/// pages written take the same as the window, never a newer reading of their own.
+static SYSTEM_DARK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The system's dark as last told ([`tell_system_dark`]), else as Windows says now.
+pub fn system_dark() -> bool {
+    match SYSTEM_DARK.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => phai_app::system_dark(),
+        v => v == 2,
+    }
+}
+
+/// The window was told the system turned light or dark.
+pub fn tell_system_dark(dark: bool) {
+    SYSTEM_DARK.store(if dark { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The theme a setting names: `system` is the system's light or dark (`dark`, Windows' setting for
+/// apps, as Chrome's "Device"), an unknown name light.
+pub fn theme_named(name: &str, dark: bool) -> phai_surface::Theme {
+    use phai_surface::Theme;
+    match name {
+        "system" => if dark { Theme::DARK } else { Theme::LIGHT },
+        n => Theme::named(n).unwrap_or(Theme::LIGHT),
+    }
 }
 
 /// Phai's icon drawn in `colour` at 48 pixels (sharp at 200 %), kept in `icons/` under a name of its
@@ -1059,6 +1086,16 @@ pub fn write_page(name: &str, html: &str) -> std::io::Result<url::Url> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_system_theme_follows_windows() {
+        use phai_surface::Theme;
+        assert_eq!(super::theme_named("system", true).name, Theme::DARK.name);
+        assert_eq!(super::theme_named("system", false).name, Theme::LIGHT.name);
+        assert_eq!(super::theme_named("phai", true).name, Theme::PHAI.name, "a theme chosen stays, whatever Windows is");
+        assert_eq!(super::theme_named("", true).name, Theme::LIGHT.name, "none chosen: light, as before");
+        assert_eq!(super::theme_named("nonsense", true).name, Theme::LIGHT.name);
+    }
+
     use super::*;
 
     #[test]

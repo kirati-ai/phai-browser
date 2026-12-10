@@ -1722,3 +1722,24 @@ yet. Batch 1 is done; batches 2 (files dropped in, Snap layouts, following Windo
 - phai-app's part went into phai-os in its session's commit 9f120e4 ("Names checked whole...", 20:37), which took
   crates/phai-app/src/lib.rs and win.rs while they were uncommitted here; nothing of it is left to commit.
   Studio's docs: phai-studio 4e332f3.
+
+## 2026-12-10: Windows' functions, batch 2, and sound and video at last
+
+- **Found: Phai Browser played no sound and no video.** Servo was built without its `media-gstreamer`
+  feature, so its media was the dummy backend (a `<audio>` showed 00:00 / 00:00), while the installer
+  already carried GStreamer's 50 libraries and 36 plugins. `crates/phai-browser/Cargo.toml` now asks
+  for the feature; nothing downloaded (the crates were in Cargo's cache, built --offline). Seen: a WAV of
+  60 s plays (01:00, position moving) in the build and in the installed copy. YouTube not tried yet.
+- Files dragged from File Explorer: on the page the first opens in the tab shown, the rest in tabs of
+  their own; on the tab bar each in a new tab; at most 20 at once. Seen with `--drop X,Y,PATH`.
+- Snap layouts: the maximise button answers WM_NCHITTEST with HTMAXBUTTON (9); scanned on the installed
+  window: close 1, maximise 9, minimise 1, tab bar 2. The flyout itself is the owner's to see by hovering.
+- Theme "ตามระบบ / System" (settings page and ⋮ > Theme): Windows' light or dark, followed when it changes;
+  the default stays light. The pages take what the window was told (places::tell_system_dark), never a
+  reading of their own. Seen with `--dark 1`: the window and the new tab dark together.
+- Media keys go to the tab playing, else the one paused last (Servo's media session: Play, Pause,
+  Next, Previous). Seen with `--command playpause`: playing to paused at 00:02.
+- phai-app (phai-os): Program::takes_files / files_dropped, system_dark and phai_app::system_dark(),
+  AppCommand's media keys, HTMAXBUTTON. Written in Studio's docs/phaiform.md.
+- The screenshot mode has `--drop X,Y,PATH`, `--command back|forward|playpause|play|pause`, `--dark 0|1`.
+- Tests: browser 39 + 11, phai-app 30.
