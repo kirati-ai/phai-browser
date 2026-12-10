@@ -1,0 +1,22 @@
+diff --git a/components/constellation/site_lock.rs b/components/constellation/site_lock.rs
+--- a/components/constellation/site_lock.rs
++++ b/components/constellation/site_lock.rs
+@@ -145,9 +145,16 @@
+             let allowed = match origin {
+                 // net cannot work out a "client" origin (it panicked on one)
+                 None => false,
+-                // files of this machine only for `file:` pages (ส6), and only they speak as one
++                // files of this machine only for `file:` pages (ส6), and only they speak as one;
++                // but a page of this site's own that a `file:` page navigated to (a link or the
++                // address typed on Phai Browser's new tab page) is fetched here, in the new
++                // site's process, with the file page as its initiator: that navigation passes,
++                // as one started by any other origin does (no file is read: the URL is checked
++                // above and is this site's document)
+                 Some(_) if !lock.allows_reading(&request.url) => false,
+-                Some(origin) if origin.is_file() && *lock != SiteLock::Files => false,
++                Some(origin) if origin.is_file() && *lock != SiteLock::Files => {
++                    request.mode == RequestMode::Navigate && lock.allows_document(&request.url)
++                },
+                 Some(origin) if lock.allows_origin(&origin) => match &request.mode {
+                     RequestMode::Navigate => lock.allows_document(&request.url),
+                     _ => true,

@@ -2,8 +2,7 @@
   <!-- Phai Browser's logo. 2026-12-05 (the owner): the globe in green lines, no background, three
        red bamboo leaves from its middle, 3D. 2026-12-10 (the owner): the leaves read as a clock's
        hands, so it is a clock: sized as hands (the hour leaf short and broad, the minute leaf long,
-       the second leaf longest and slender; the minute leaf broad enough to stand out over the
-       equator at 3 and 9) and set at 10:10, its weight on the middle; the ring
+       the second leaf longest and slender; the minute leaf slimmer than the hour, as a clock's) and set at 10:10, its weight on the middle; the ring
        thicker and the inner lines thinner; ring and lines lit from the upper left, shaded on the
        lower right, a soft shadow under them. On Phai Browser's own pages the leaves show the
        computer's time (places.rs takes `hands` out of the globe and draws each leaf apart).
@@ -103,8 +102,8 @@
   <!-- the hands at 10:10: hour, minute, second (scale: along, across), then the pin -->
   <g id="hands">
   <use href="#bamboo-leaf" transform="translate(128 136) rotate(-148) scale(0.44 0.96)"/>
-  <use href="#bamboo-leaf" transform="translate(128 136) rotate(-32) scale(0.64 0.86)"/>
-  <use href="#bamboo-leaf" transform="translate(128 136) rotate(118) scale(0.68 0.36)"/>
+  <use href="#bamboo-leaf" transform="translate(128 136) rotate(-32) scale(0.64 0.62)"/>
+  <use href="#bamboo-leaf" transform="translate(128 136) rotate(118) scale(0.68 0.42)"/>
   <circle cx="128" cy="136" r="7" fill="#139A5E"/>
   </g>
 </svg>

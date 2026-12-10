@@ -587,7 +587,7 @@ fn ensure_logo() {
     let svg = include_str!("../../../assets/phai-browser-logo.svg");
     let mark = icon_dir().join("phai.logo");
     let stamp = format!("{} {}", svg.len(), CLOCK_JS.len());
-    let all_there = ["phai.png", "phai-leaf.svg", "phai-clock.js"].iter().all(|f| icon_dir().join(f).is_file()) && phai_surface::Theme::ALL.iter().all(|t| icon_dir().join(globe_file(t)).is_file());
+    let all_there = ["phai.png", "phai-leaf.svg", "phai-leaf-plain.svg", "phai-clock.js"].iter().all(|f| icon_dir().join(f).is_file()) && phai_surface::Theme::ALL.iter().all(|t| icon_dir().join(globe_file(t)).is_file());
     if std::fs::read_to_string(&mark).ok().as_deref() == Some(stamp.as_str()) && all_there {
         return;
     }
@@ -600,6 +600,10 @@ fn ensure_logo() {
         let _ = std::fs::write(icon_dir().join(globe_file(&t)), themed_globe(&globe, &t));
     }
     let _ = std::fs::remove_file(icon_dir().join("phai-globe.svg"));
+    // the second hand's leaf: no pale veins, which at its slenderness read as a white line
+    // (the owner, 2026-12-10: "มีเส้นอะไรขาวๆ")
+    let plain: String = leaf.lines().filter(|l| !l.contains("stroke=\"#FFE1DA\"")).collect::<Vec<_>>().join("\n");
+    let _ = std::fs::write(icon_dir().join("phai-leaf-plain.svg"), plain);
     let _ = std::fs::write(icon_dir().join("phai-leaf.svg"), leaf);
     let _ = std::fs::write(icon_dir().join("phai-clock.js"), CLOCK_JS);
     // the old logo's big picture, which versions before the clock wrote
@@ -728,6 +732,8 @@ pub fn newtab_page(en: bool) -> String {
         shield("blue", ICON_DISK, "ข้อมูลอยู่ในเครื่องคุณ", "Your data stays here", "ประวัติ ที่คั่นหน้า และรหัสผ่าน เก็บในเครื่องนี้ ไม่ส่งไปที่ใด".into(), "History, bookmarks and passwords never leave this computer".into()),
     ];
     let v = hero_name(page_values(en, &w("แท็บใหม่", "New tab")), en)
+        // the English name with the version (the owner, 2026-12-10: "ภาษาอังกฤษ มีเวอร์ชั่นด้วย")
+        .text("name_sub", format!("Phai Browser {}", env!("CARGO_PKG_VERSION")))
         .text("tagline", "เบราว์เซอร์ของไผ่ · ปลอดภัย เป็นส่วนตัว ภาษาไทยมาก่อน")
         .text("tagline_en", "Phai's browser · safe, private, Thai first")
         .text("globe", globe_file(&chosen_theme()))

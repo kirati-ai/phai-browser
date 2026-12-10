@@ -1654,3 +1654,18 @@ The owner: "ไปตรวจงานของ phai-browser ให้หน่
   about:blank: the owner opened the installed 0.1.3 and saw a blank page (the clock showed only
   on a tab opened with +). Restore and a chosen home page still win; nothing left or chosen is the
   new tab. Installed again here (SHA-256 646E59F1...).
+
+## 2026-12-10 (evening): the clock's hands, the version, the site lock from the new tab, the error page
+
+- The owner: "ภาษาอังกฤษ มีเวอร์ชั่นด้วย และเข็มนาทีไม่สมส่วน และมีเส้นอะไรขาวๆ". The new tab shows "Phai
+  Browser 0.1.3" under เบราว์เซอร์ไผ่; the minute leaf is 0.62 across (the logo too), the second leaf 0.42
+  and plain red (`icons/phai-leaf-plain.svg`, the leaf without its pale midrib, which showed as a white line
+  when slender). Icon remade.
+- **Going from the new tab to any site was "refused by the site lock"** (github.com, phai-sql.monrak.net):
+  the navigation from a `file:` page is fetched in the new site's process with the file page as its client,
+  and the guard refused a process speaking as a file page. `patches/servo/0034`: a navigation to the
+  process's own site's document passes; still never a file, never another site's (tests/site_isolation.rs).
+- The owner: "ถ้า lock ก็ให้แสดงเหมือนๆ กับหน้าแรก", "เปิดแล้วไม่เจอ หรือ error ต่างๆ แสดง logo ทันที":
+  `patches/servo/0035`, Servo's error page as Phai Browser's: the logo (inside the page), Thai first and
+  English, the reason in words with the network's words under them, try again, go back; light and dark.
+  The logo there is the still one (a site's process may not read the clock's files).

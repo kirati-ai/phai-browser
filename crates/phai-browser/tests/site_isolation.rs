@@ -217,6 +217,13 @@ mod what_a_page_may_reach {
         assert!(!fetch(&data, "data:text/html,x", "file:///C:/x", RequestMode::NoCors), "a data: page is not a file page");
         // a process of a web site speaking as a file page
         assert!(!fetch(&web, "file:///C:/page.html", "https://a.test/x", RequestMode::NoCors));
+        // but a file page (the new tab page) going to this site: the navigation is fetched in
+        // the site's own process with the file page as its initiator, and passes (the owner,
+        // 2026-12-10: "refused by the site lock" going from the new tab to github.com)
+        assert!(fetch(&web, "file:///C:/page.html", "https://a.test/", RequestMode::Navigate), "a link or address from the new tab");
+        assert!(!fetch(&web, "file:///C:/page.html", "https://b.test/", RequestMode::Navigate), "never another site's document");
+        assert!(!fetch(&web, "file:///C:/page.html", "file:///C:/Users/", RequestMode::Navigate), "never a file");
+        assert!(!fetch(&web, "file:///C:/page.html", "https://a.test/x", RequestMode::CorsMode), "nor anything else as a file page");
         // going to a file: only from a file page's process
         assert!(refuses_file_load(Some(&web), &url("file:///C:/x")));
         assert!(refuses_file_load(None, &url("file:///C:/x")));
