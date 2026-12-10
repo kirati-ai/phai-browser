@@ -114,6 +114,16 @@ impl Download {
         }
     }
 
+    /// How far it has come while it comes: Some(Some(part)) with its size known, Some(None)
+    /// without; None when it has ended.
+    pub fn part(&self) -> Option<Option<(u64, u64)>> {
+        match &*self.state.lock().unwrap_or_else(|e| e.into_inner()) {
+            State::Going { got, of: Some(of) } if *of > 0 => Some(Some((*got, *of))),
+            State::Going { .. } => Some(None),
+            _ => None,
+        }
+    }
+
     pub fn going(&self) -> bool {
         matches!(*self.state.lock().unwrap_or_else(|e| e.into_inner()), State::Going { .. })
     }

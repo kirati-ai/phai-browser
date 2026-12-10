@@ -125,6 +125,8 @@ pub struct Browser {
     /// The words of the last search with no engine chosen (the search page, written again on a
     /// theme or language change).
     last_search: String,
+    /// The site whose notification Windows showed last (its tab comes forward when it is clicked).
+    noted_from: Option<String>,
     /// Markdown files from the web being fetched, to be made into pages to read.
     markdown: Vec<(url::Url, crate::download::Download)>,
     /// A short word for the person (a bookmark kept), shown in the corner until then.
@@ -186,7 +188,7 @@ impl Browser {
 
     /// The window, opening `url`; `private`: a private window (no history kept).
     pub fn open_as(url: &str, private: bool) -> Browser {
-        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), start: None, later: Vec::new(), glide: Glide::default(), zoom_turned: 0.0, zoom_said: None, closed: Vec::new(), last_search: String::new(), markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, asking: None, form_asking: None, kept_for: (String::new(), u64::MAX), groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default(), scroll_lit: None, scroll_drag: None, scroll_hold: None };
+        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), start: None, later: Vec::new(), glide: Glide::default(), zoom_turned: 0.0, zoom_said: None, closed: Vec::new(), last_search: String::new(), noted_from: None, markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, asking: None, form_asking: None, kept_for: (String::new(), u64::MAX), groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default(), scroll_lit: None, scroll_drag: None, scroll_hold: None };
         b.bar_refresh();
         // decisions on what sites may use: a private window keeps them in memory only
         crate::permissions::set_private(private);
@@ -1077,6 +1079,35 @@ Do not send passwords or card numbers.")
         self.live.theme = places::theme_named(name, places::system_dark());
         let _ = places::set_setting("theme", name);
         self.own_pages_anew();
+    }
+
+    /// The taskbar button: the downloads' progress on it (all of them together; a moving bar while
+    /// a size is not known), and the jump list written once as the first window opens.
+    fn taskbar(&mut self) {
+        let parts: Vec<Option<(u64, u64)>> = self.downloads.iter().filter_map(|d| d.part()).collect();
+        let p = match (parts.is_empty(), parts.iter().all(Option::is_some)) {
+            (true, _) => phai_app::Progress::None,
+            (false, true) => {
+                let (got, of) = parts.iter().flatten().fold((0u64, 0u64), |(g, o), (a, b)| (g + a, o + b));
+                phai_app::Progress::Part(got as f32 / of.max(1) as f32)
+            }
+            (false, false) => phai_app::Progress::Unknown,
+        };
+        phai_app::set_progress(p);
+        static JUMP: std::sync::Once = std::sync::Once::new();
+        if !self.private {
+            let en = self.live.english();
+            JUMP.call_once(|| {
+                // its own thread: Windows' shell may take a moment, the window does not wait
+                std::thread::spawn(move || {
+                    let w = |th: &str, e: &str| if en { e.to_string() } else { th.to_string() };
+                    phai_app::taskbar::set_jump_list(&[
+                        phai_app::taskbar::Task { words: w("หน้าต่างใหม่", "New window"), args: String::new(), icon: None },
+                        phai_app::taskbar::Task { words: w("หน้าต่างส่วนตัวใหม่", "New private window"), args: "--private".into(), icon: None },
+                    ]);
+                });
+            });
+        }
     }
 
     /// Back (true) or forward in the shown tab's history.
@@ -2017,8 +2048,40 @@ impl Program for Browser {
         }
     }
 
+    /// Windows' notification of a site was clicked: its tab shown (the window is in front).
+    fn notification_clicked(&mut self) -> bool {
+        let Some(origin) = self.noted_from.clone() else { return false };
+        let at = self.page.as_ref().and_then(|p| p.urls().iter().position(|u| url::Url::parse(u).is_ok_and(|u| u.origin().ascii_serialization() == origin)));
+        if let Some(i) = at {
+            self.tab("tabs", TabHit::Show(i));
+        }
+        true
+    }
+
+    /// The address box's right-click menu: Windows' rows (phai-app's), then Chrome's "Paste and go".
+    fn text_menu(&mut self, id: &str, items: &mut Vec<MenuItem>) {
+        if id != "address" {
+            return;
+        }
+        let words = phai_app::win::clipboard_text().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        // its words say what it will do: an address goes there, other words are searched
+        let label = match words.as_deref().map(page::address) {
+            Some(Some(_)) if words.as_deref().is_some_and(|w| !w.contains(' ')) => self.w("วางแล้วไป", "Paste and go"),
+            _ => self.w("วางแล้วค้นหา", "Paste and search"),
+        };
+        let at = items.iter().position(|i| i.id.ends_with("paste")).map_or(items.len(), |i| i + 1);
+        items.insert(at, MenuItem::new("paste_go", label).off(words.is_none()));
+    }
+
     fn menu(&mut self, id: &str) {
         use servo::EmbedderControl as C;
+        if id == "paste_go" {
+            if let Some(words) = phai_app::win::clipboard_text().map(|t| t.replace(['\r', '\n'], " ").trim().to_string()).filter(|t| !t.is_empty()) {
+                self.live.edits.insert("address".into(), Edit::new(&words));
+                self.go();
+            }
+            return;
+        }
         if let Some(n) = id.strip_prefix("sel:").and_then(|n| n.parse::<usize>().ok()) {
             if let Some(C::SelectElement(mut s)) = self.control.take() {
                 s.select(vec![n]);
@@ -2103,6 +2166,7 @@ impl Program for Browser {
     }
 
     fn tick(&mut self) -> bool {
+        self.taskbar();
         let tested = self.autoscroll() | self.scrollbar_held();
         let printing = self.printing.is_some();
         let en = self.live.english();
@@ -2178,7 +2242,14 @@ impl Program for Browser {
         let notes = self.page.as_ref().map(Page::take_notes).unwrap_or_default();
         for (origin, title, body) in notes {
             if crate::permissions::decided(&origin, servo::PermissionFeature::Notifications) == Some(true) {
-                let words = format!("{}: {title} {body}", crate::permissions::host(&origin));
+                // the window not in front: Windows' own notification, as Chrome's; a click on it
+                // brings the window and that site's tab forward
+                let site = crate::permissions::host(&origin);
+                if !phai_app::in_front() && phai_app::notify(self.w("เบราว์เซอร์ไผ่", "Phai Browser"), &format!("{title} · {site}"), &body) {
+                    self.noted_from = Some(origin.clone());
+                    continue;
+                }
+                let words = format!("{site}: {title} {body}");
                 // longer than the browser's own notes, as a site's message is read, not glanced at
                 self.note = Some((words.trim().to_string(), std::time::Instant::now() + std::time::Duration::from_secs(8)));
                 self.show();

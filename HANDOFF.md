@@ -1758,3 +1758,20 @@ markup carried as words; 20,000 history rows). 40 + 11 tests pass.
   picture) now shows the shown tab's own icon through Studio's `live.images` (the same 16 x 16 the tab draws);
   none yet or not 16 x 16: the globe. The warning (insecure) and the key (kept permissions) still take its
   place first. Seen with a local page with its own icon: the tab and the address box the same.
+
+## 2026-12-10: right-click in the address box, the taskbar (batch 3, part 1)
+
+- The owner: "คลิกขวาก็ไม่ได้ ใน ช่อง url", "มันต้องได้ ทุกอย่าง ทุก ฟังก์ชั่นใน windows". No Studio text box had a
+  right-click menu. phai-app now gives every `edit`/`textarea` Windows' own (cut, copy, paste, delete, select all,
+  with their keys; off when they can do nothing; a password never cut or copied), done as those keys through the
+  window's key path. The browser adds Chrome's "วางแล้วไป / Paste and go" (or "วางแล้วค้นหา" for words) after
+  Paste. Seen in the window. Not yet: Undo (Studio's Edit keeps no history yet); copying the whole address gives
+  the address as shown (example.com/), not Chrome's full https://example.com/.
+- The taskbar (phai-app taskbar.rs, raw COM): downloads' progress on the button (together; a moving bar while
+  a size is unknown); a site's notification (allowed) is Windows' own when the window is not in front, a click
+  brings the window and that site's tab forward; the jump list "หน้าต่างใหม่ / หน้าต่างส่วนตัวใหม่" written once
+  as the first window opens. Seen: Windows' CustomDestinations file written at the install's first start with
+  "New window", "New private window" and --private (the owner's browser is in English). The progress and a
+  real notification are the owner's to see (a download; a site allowed to notify, the window behind another).
+- Tests are run with exactly build.ps1's environment (a different spelling of the GStreamer path made Servo's
+  build scripts build much of Servo again).
