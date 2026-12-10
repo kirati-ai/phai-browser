@@ -420,6 +420,66 @@ pub fn list_page(en: bool, which: List, places: &[Place], most: usize) -> String
     shell(en, &title, Some(&search), nav, cards)
 }
 
+/// The search engines a person may choose (the settings page's list, less "none").
+pub const ENGINES: [(&str, &str); 3] = [("duckduckgo", "DuckDuckGo"), ("google", "Google"), ("bing", "Bing")];
+
+/// Words typed with no search engine chosen (the owner: none at first, nothing asked of anyone):
+/// what to ask them of, one click each (once, or kept from now on), and what of this computer's
+/// history and bookmarks has them, found here without asking anyone (at most `most`).
+pub fn search_page(en: bool, words: &str, history: &[Place], bookmarks: &[Place], most: usize) -> String {
+    let w = |th: &str, e: &str| if en { e.to_string() } else { th.to_string() };
+    let q: String = url::form_urlencoded::byte_serialize(words.as_bytes()).collect();
+    let once = ENGINES.iter().map(|(id, name)| link(&format!("page-nav.html?search_with={id}&q={q}"), name, false)).collect();
+    let keep = ENGINES.iter().map(|(id, name)| link(&format!("page-nav.html?search_with={id}&keep=1&q={q}"), name, false)).collect();
+    let rows = vec![
+        words_row(w("ยังไม่ได้เลือกเครื่องมือค้นหา: คำที่พิมพ์ยังไม่ได้ส่งไปที่ใด", "No search engine is chosen: the words have not been sent anywhere")),
+        Values::new().text("label", w("ค้นหาครั้งนี้ด้วย", "Search this once with")).list("choices", once),
+        Values::new().text("label", w("ค้นหาและใช้ทุกครั้งต่อไป", "Search and use it from now on")).list("choices", keep),
+    ];
+    let mut cards = vec![Values::new().text("id", "engines").text("heading", format!("{} \u{201c}{words}\u{201d}", w("ค้นหา", "Search for"))).list("rows", rows)];
+    let found = found_here(words, history, bookmarks, most);
+    let here = if found.is_empty() {
+        Values::new().text("id", "here").text("heading", w("ในเครื่องนี้", "On this computer")).text("none", w("ไม่พบในประวัติและที่คั่นหน้า", "Not in the history or bookmarks"))
+    } else {
+        let rows = found.iter().map(|p| {
+            let name = if p.title.trim().is_empty() { crate::page::readable(&p.url) } else { p.title.clone() };
+            icon_values(&p.url).text("url", p.url.clone()).text("name", name).text("address", short_address(&p.url)).text("when", String::new())
+        });
+        Values::new().text("id", "here").text("heading", w("ในเครื่องนี้", "On this computer")).list("places", rows.collect())
+    };
+    cards.push(here);
+    let nav = [
+        ("history", w("ประวัติ", "History"), ICON_CLOCK),
+        ("bookmarks", w("ที่คั่นหน้า", "Bookmarks"), ICON_BOOKMARK),
+        ("settings", w("การตั้งค่า", "Settings"), ICON_SETTINGS),
+    ]
+    .into_iter()
+    .map(|(id, name, icon)| nav_item(&format!("page-nav.html?open={id}"), &name, icon, false))
+    .collect();
+    shell(en, &w("ค้นหา", "Search"), None, nav, cards)
+}
+
+/// The bookmarks then the history (newest first) whose name or address has every word typed (case
+/// ignored), each address once, at most `most`: one pass over each list, however long.
+fn found_here(words: &str, history: &[Place], bookmarks: &[Place], most: usize) -> Vec<Place> {
+    let parts: Vec<String> = words.split_whitespace().map(str::to_lowercase).collect();
+    if parts.is_empty() {
+        return Vec::new();
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for p in bookmarks.iter().rev().chain(history.iter().rev()) {
+        if out.len() >= most {
+            break;
+        }
+        let hay = format!("{} {}", p.title, p.url).to_lowercase();
+        if parts.iter().all(|w| hay.contains(w.as_str())) && seen.insert(p.url.clone()) {
+            out.push(p.clone());
+        }
+    }
+    out
+}
+
 /// A date as Thai people write it: day, month, Buddhist year.
 fn thai_date(local_secs: u64) -> String {
     let t = thai_time(local_secs);
@@ -1086,6 +1146,30 @@ pub fn write_page(name: &str, html: &str) -> std::io::Result<url::Url> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn words_with_no_engine_get_a_page_of_their_own() {
+        let pl = |url: &str, title: &str| super::Place { when: 1, url: url.into(), title: title.into() };
+        let history = vec![pl("https://github.com/kirati-ai/phai-browser", "Phai Browser on GitHub"), pl("https://example.com/", "Example")];
+        let bookmarks = vec![pl("https://phai-erp.monrak.net/", "Phai ERP")];
+        let html = super::search_page(false, "phai browser", &history, &bookmarks, 50);
+        // each engine once and kept, the words carried whole
+        for id in ["duckduckgo", "google", "bing"] {
+            assert!(html.contains(&format!("search_with={id}&amp;q=phai+browser")) || html.contains(&format!("search_with={id}&q=phai+browser")), "{id}");
+        }
+        assert!(html.contains("keep=1"));
+        // found here: every word, in the name or the address; not the page without them
+        assert!(html.contains("github.com/kirati-ai/phai-browser"));
+        assert!(!html.contains("https://example.com/"));
+        // odd words: Thai, & and markup are carried as words, never as markup
+        let odd = super::search_page(false, "ไผ่ & <script>alert(1)</script>", &history, &bookmarks, 50);
+        assert!(!odd.contains("<script>alert"), "markup stays words");
+        assert!(odd.contains("q=%E0%B9%84%E0%B8%9C%E0%B9%88+%26+%3Cscript%3E"), "the link carries them encoded");
+        // thousands in the history: at most `most` shown, one pass
+        let many: Vec<super::Place> = (0..20000).map(|i| pl(&format!("https://a.test/phai/{i}"), "phai")).collect();
+        assert_eq!(super::found_here("phai", &many, &[], 50).len(), 50);
+        assert!(super::found_here("   ", &many, &[], 50).is_empty());
+    }
+
     #[test]
     fn the_system_theme_follows_windows() {
         use phai_surface::Theme;

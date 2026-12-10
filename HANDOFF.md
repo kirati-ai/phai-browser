@@ -1743,3 +1743,14 @@ yet. Batch 1 is done; batches 2 (files dropped in, Snap layouts, following Windo
   AppCommand's media keys, HTMAXBUTTON. Written in Studio's docs/phaiform.md.
 - The screenshot mode has `--drop X,Y,PATH`, `--command back|forward|playpause|play|pause`, `--dark 0|1`.
 - Tests: browser 39 + 11, phai-app 30.
+
+## 2026-12-10: searching with no engine chosen
+
+The owner typed "phai-browser" in the new tab's box and nothing happened ("อ้าว ค้นหาไม่ได้หรือ?"): no engine
+is chosen at first (the owner's decision: nothing asked of anyone), and all that showed was a 2.5 s note in
+the corner. Now the words open a page of Phai's own (`phai://search`, places::search_page): the engines to ask,
+one click each (this once, or kept as the setting from now on), and what this computer's history and
+bookmarks have of them (every word, at most 50, one pass, found without asking anyone). Nothing leaves the
+machine until a button is pressed. Seen: the page with GitHub's page found here; DuckDuckGo kept (settings.txt
+search=duckduckgo) and its results opened. Test words_with_no_engine_get_a_page_of_their_own (Thai, & and
+markup carried as words; 20,000 history rows). 40 + 11 tests pass.

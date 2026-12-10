@@ -122,6 +122,9 @@ pub struct Browser {
     zoom_said: Option<(String, std::time::Instant)>,
     /// The addresses of the tabs closed, the last at the end, for Ctrl+Shift+T (at most CLOSED_KEPT).
     closed: Vec<String>,
+    /// The words of the last search with no engine chosen (the search page, written again on a
+    /// theme or language change).
+    last_search: String,
     /// Markdown files from the web being fetched, to be made into pages to read.
     markdown: Vec<(url::Url, crate::download::Download)>,
     /// A short word for the person (a bookmark kept), shown in the corner until then.
@@ -183,7 +186,7 @@ impl Browser {
 
     /// The window, opening `url`; `private`: a private window (no history kept).
     pub fn open_as(url: &str, private: bool) -> Browser {
-        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), start: None, later: Vec::new(), glide: Glide::default(), zoom_turned: 0.0, zoom_said: None, closed: Vec::new(), markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, asking: None, form_asking: None, kept_for: (String::new(), u64::MAX), groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default(), scroll_lit: None, scroll_drag: None, scroll_hold: None };
+        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), start: None, later: Vec::new(), glide: Glide::default(), zoom_turned: 0.0, zoom_said: None, closed: Vec::new(), last_search: String::new(), markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, asking: None, form_asking: None, kept_for: (String::new(), u64::MAX), groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default(), scroll_lit: None, scroll_drag: None, scroll_hold: None };
         b.bar_refresh();
         // decisions on what sites may use: a private window keeps them in memory only
         crate::permissions::set_private(private);
@@ -366,9 +369,14 @@ impl Browser {
                 p.load(u);
                 self.live.focus = None;
             }
-            // words, and no search engine chosen: said so, nothing asked of anyone
+            // words, and no search engine chosen: a page of Phai's own offers the engines (one
+            // click each) and what this computer has of them; nothing asked of anyone yet
             (Some(_), None) if !typed.trim().is_empty() => {
-                self.say(self.w("ยังไม่ได้เลือกเครื่องมือค้นหา: เลือกได้ใน ⋮ > การตั้งค่า หรือพิมพ์ที่อยู่เว็บ", "No search engine chosen: choose one in ⋮ > Settings, or type a web address"));
+                self.last_search = typed.trim().to_string();
+                if let Some(html) = self.own_page_now("search") {
+                    self.own_page("search", &html);
+                }
+                self.live.focus = None;
             }
             _ => {}
         }
@@ -791,6 +799,9 @@ Do not send passwords or card numbers.")
             "history" => places::list_page(en, places::List::History, &places::read(&dir.join("history.txt")), 1000),
             "bookmarks" => places::list_page(en, places::List::Bookmarks, &places::read(&dir.join("bookmarks.txt")), 1000),
             "downloads" => places::list_page(en, places::List::Downloads, &places::files(&crate::download::folder()), 1000),
+            "search" if !self.last_search.is_empty() => {
+                places::search_page(en, &self.last_search, &places::read(&dir.join("history.txt")), &places::read(&dir.join("bookmarks.txt")), 50)
+            }
             "about" => {
                 let newer = self.newer.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|r| r.version.clone());
                 places::about(en, env!("CARGO_PKG_VERSION"), newer.as_deref())
@@ -867,6 +878,18 @@ Do not send passwords or card numbers.")
                     if let Some(p) = &self.page {
                         p.load(url);
                     }
+                }
+            }
+            return true;
+        }
+        // an engine chosen on the search page: asked this once, or kept as the setting too
+        if let (Some(id), Some(q)) = (get("search_with"), get("q")) {
+            if places::ENGINES.iter().any(|(e, _)| *e == id) {
+                if get("keep") == Some("1") {
+                    let _ = places::set_setting("search", id);
+                }
+                if let (Some(p), Some(u)) = (&self.page, page::address_with(q, Some(id))) {
+                    p.load(u);
                 }
             }
             return true;
