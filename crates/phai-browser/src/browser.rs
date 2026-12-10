@@ -120,6 +120,8 @@ pub struct Browser {
     zoom_turned: f32,
     /// The page's size said top right after a zoom step (the form's `zoom_note`), until then.
     zoom_said: Option<(String, std::time::Instant)>,
+    /// The addresses of the tabs closed, the last at the end, for Ctrl+Shift+T (at most CLOSED_KEPT).
+    closed: Vec<String>,
     /// Markdown files from the web being fetched, to be made into pages to read.
     markdown: Vec<(url::Url, crate::download::Download)>,
     /// A short word for the person (a bookmark kept), shown in the corner until then.
@@ -181,7 +183,7 @@ impl Browser {
 
     /// The window, opening `url`; `private`: a private window (no history kept).
     pub fn open_as(url: &str, private: bool) -> Browser {
-        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), start: None, later: Vec::new(), glide: Glide::default(), zoom_turned: 0.0, zoom_said: None, markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, asking: None, form_asking: None, kept_for: (String::new(), u64::MAX), groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default(), scroll_lit: None, scroll_drag: None, scroll_hold: None };
+        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), start: None, later: Vec::new(), glide: Glide::default(), zoom_turned: 0.0, zoom_said: None, closed: Vec::new(), markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, asking: None, form_asking: None, kept_for: (String::new(), u64::MAX), groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default(), scroll_lit: None, scroll_drag: None, scroll_hold: None };
         b.bar_refresh();
         // decisions on what sites may use: a private window keeps them in memory only
         crate::permissions::set_private(private);
@@ -1038,6 +1040,29 @@ Do not send passwords or card numbers.")
         }
     }
 
+    /// Back (true) or forward in the shown tab's history.
+    fn history_step(&mut self, back: bool) {
+        if let Some(p) = &self.page {
+            if back { p.back() } else { p.forward() }
+        }
+    }
+
+    /// Ctrl+Shift+T: the tab closed last opens again, in a new tab.
+    fn reopen_closed(&mut self) {
+        let Some(u) = self.closed.pop() else { return };
+        // the browser's own page written again (its theme and language may have changed since),
+        // any other page by the address it had
+        let url = match own_page_name(&u) {
+            Some(name) => self.own_page_now(&name).and_then(|html| places::write_page(&name, &html).ok()),
+            None => url::Url::parse(&u).ok(),
+        };
+        if let (Some(p), Some(url)) = (&mut self.page, url) {
+            p.new_tab(url);
+            self.live.focus = None;
+        }
+        self.show();
+    }
+
     /// The find bar: shown with the keyboard in it and its words chosen (Ctrl+F again finds anew).
     fn find_open(&mut self) {
         for id in FIND_BAR {
@@ -1564,6 +1589,47 @@ impl BrowserEvents for Browser {
 }
 
 impl Program for Browser {
+    /// The form's `maximized` (browser.phf): the window opens maximized.
+    fn maximized(&self) -> bool {
+        crate::browser_ui::MAXIMIZED
+    }
+
+    /// Alt+Left and Alt+Right: back and forward; Alt+Home: the home page (Chrome's).
+    fn alt(&mut self, a: phai_app::Alt) {
+        match a {
+            phai_app::Alt::With(Key::Left, false, false) => self.history_step(true),
+            phai_app::Alt::With(Key::Right, false, false) => self.history_step(false),
+            phai_app::Alt::With(Key::Home, false, false) => self.choose("home"),
+            _ => {}
+        }
+    }
+
+    /// The mouse's side buttons and a keyboard's browser keys.
+    fn app_command(&mut self, c: phai_app::AppCommand) -> bool {
+        use phai_app::AppCommand as C;
+        match c {
+            C::Back => self.history_step(true),
+            C::Forward => self.history_step(false),
+            C::Refresh => {
+                if let Some(p) = &self.page {
+                    p.reload();
+                }
+            }
+            C::Home => self.choose("home"),
+            C::Favorites => self.choose("bookmarks"),
+            C::Search => {
+                self.live.focus = Some("address".into());
+                if let Some(e) = self.live.edits.get_mut("address") {
+                    e.select_all();
+                }
+            }
+            // Servo has no way to stop a page loading yet
+            C::Stop => return false,
+        }
+        self.show();
+        true
+    }
+
     fn form(&self) -> &Form<'static> {
         &FORM
     }
@@ -1609,6 +1675,29 @@ impl Program for Browser {
             Key::Ctrl('w', false) => {
                 if let Some(i) = self.page.as_ref().map(|p| p.tabs().0) {
                     self.tab("tabs", TabHit::Close(i));
+                }
+                return;
+            }
+            // Ctrl+Tab and Ctrl+Shift+Tab: the next and the last tab, round; Ctrl+1 to 8 that
+            // tab, Ctrl+9 the last (Chrome's)
+            Key::Ctrl('\t', back) => {
+                if let Some((i, n)) = self.page.as_ref().map(|p| (p.tabs().0, p.urls().len())) {
+                    self.tab("tabs", TabHit::Show(tab_after(i, n, back)));
+                }
+                return;
+            }
+            Key::Ctrl(d @ '1'..='9', false) => {
+                if let Some(n) = self.page.as_ref().map(|p| p.urls().len()) {
+                    if let Some(i) = tab_numbered(d, n) {
+                        self.tab("tabs", TabHit::Show(i));
+                    }
+                }
+                return;
+            }
+            Key::Ctrl('t', true) => return self.reopen_closed(),
+            Key::Ctrl('d', false) => {
+                if let Some(c) = FORM.get("bookmark") {
+                    self.bookmark(c);
                 }
                 return;
             }
@@ -1768,6 +1857,13 @@ impl Program for Browser {
                 self.live.focus = None;
             }
             TabHit::Close(i) => {
+                // kept for Ctrl+Shift+T (never the last tab, which does not close)
+                let urls = p.urls();
+                if urls.len() > 1 {
+                    if let Some(u) = urls.get(i).filter(|u| !u.is_empty() && u.as_str() != "about:blank") {
+                        remember_closed(&mut self.closed, u.clone());
+                    }
+                }
                 p.close(i);
                 if i < self.group_of.len() {
                     self.group_of.remove(i);
@@ -2560,5 +2656,70 @@ fn wheel_lines() -> (f32, f32) {
     #[cfg(not(windows))]
     {
         (3.0, 3.0)
+    }
+}
+
+/// How many closed tabs Ctrl+Shift+T can bring back (Chrome keeps 25).
+const CLOSED_KEPT: usize = 25;
+
+/// `u` kept as the last closed, the oldest let go past CLOSED_KEPT.
+fn remember_closed(closed: &mut Vec<String>, u: String) {
+    closed.push(u);
+    if closed.len() > CLOSED_KEPT {
+        let extra = closed.len() - CLOSED_KEPT;
+        closed.drain(..extra);
+    }
+}
+
+/// The tab after `i` of `n` (before it when `back`), round.
+fn tab_after(i: usize, n: usize, back: bool) -> usize {
+    if n == 0 {
+        return 0;
+    }
+    if back { (i + n - 1) % n } else { (i + 1) % n }
+}
+
+/// Ctrl+1 to Ctrl+8: that tab if there is one; Ctrl+9 the last.
+fn tab_numbered(d: char, n: usize) -> Option<usize> {
+    let k = d.to_digit(10)? as usize;
+    match k {
+        9 if n > 0 => Some(n - 1),
+        1..=8 if k <= n => Some(k - 1),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tab_key_tests {
+    use super::{remember_closed, tab_after, tab_numbered, CLOSED_KEPT};
+
+    #[test]
+    fn ctrl_tab_goes_round() {
+        assert_eq!(tab_after(0, 3, false), 1);
+        assert_eq!(tab_after(2, 3, false), 0);
+        assert_eq!(tab_after(0, 3, true), 2);
+        assert_eq!(tab_after(0, 1, false), 0);
+        assert_eq!(tab_after(0, 0, true), 0);
+    }
+
+    #[test]
+    fn ctrl_digits_as_chrome() {
+        assert_eq!(tab_numbered('1', 3), Some(0));
+        assert_eq!(tab_numbered('3', 3), Some(2));
+        assert_eq!(tab_numbered('4', 3), None);
+        assert_eq!(tab_numbered('9', 3), Some(2));
+        assert_eq!(tab_numbered('9', 12), Some(11));
+        assert_eq!(tab_numbered('8', 12), Some(7));
+    }
+
+    #[test]
+    fn closed_tabs_kept_bounded() {
+        let mut c = Vec::new();
+        for i in 0..1000 {
+            remember_closed(&mut c, format!("https://a.test/{i}"));
+        }
+        assert_eq!(c.len(), CLOSED_KEPT);
+        assert_eq!(c.last().unwrap(), "https://a.test/999");
+        assert_eq!(c[0], format!("https://a.test/{}", 1000 - CLOSED_KEPT));
     }
 }

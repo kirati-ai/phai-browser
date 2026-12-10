@@ -1702,3 +1702,20 @@ The owner: "ไปตรวจงานของ phai-browser ให้หน่
   toolbar (browser.phf `zoom_note`, anchored right top, written by Studio's --gen), 2.5 s after each step;
   while the find bar is open (it is in that corner) the corner below says it instead. Seen with
   `--key ctrl+= --key ctrl+=`: "Zoom 125%" top right.
+
+## 2026-12-10: Windows' functions, batch 1, and a maximized window
+
+The owner asked whether every Windows function is answered ("function ต่างๆ บน windows ... ตอบรับหมดไหม"): not
+yet. Batch 1 is done; batches 2 (files dropped in, Snap layouts, following Windows' dark mode, media keys) and 3
+(touch screen, Narrator, jump list and taskbar progress, Windows' notifications) are next.
+- phai-app (phai-os): `Program::app_command` (WM_APPCOMMAND: the mouse's side buttons, a keyboard's browser keys;
+  others stay Windows'), the sideways wheel (WM_MOUSEHWHEEL) through `wheel_with`, Ctrl+Tab as `Key::Ctrl('\t')`.
+  Written in Studio's docs/phaiform.md, as the owner asked ("ถ้าเกี่ยวข้องกับ studio ก้ต้องไปบอกมันด้วย").
+- The browser: side buttons back and forward; Alt+Left/Right, Alt+Home; Ctrl+Tab and Ctrl+Shift+Tab round;
+  Ctrl+1-8 and Ctrl+9 the last; Ctrl+Shift+T the closed tab again (25 kept, own pages written anew);
+  Ctrl+D the bookmark star.
+- Esc to stop a page loading: Servo's WebView has no stop yet (left to Windows as a command).
+- `maximized = true` in browser.phf (the owner: "เปิดหน้าต่างครั้งแรก ให้ maximized เลย").
+- Checked: 38 + 11 tests and phai-app's 30; in the window Ctrl+Tab, Ctrl+W then Ctrl+Shift+T (example.com and the
+  new tab came back); installed, the window IsZoomed true, WM_APPCOMMAND back answered 1. Once, the first run
+  after a build, a reopened new tab showed no pictures; three runs later it did not happen again.

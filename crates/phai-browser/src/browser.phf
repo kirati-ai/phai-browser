@@ -13,6 +13,8 @@ title = "เว็บ"
 size = [1100, 720]
 platform = "phai"
 theme = "browser.css"
+# opens maximized the first time (the owner, 2026-12-10: "เปิดหน้าต่างครั้งแรก ให้ maximized เลย")
+maximized = true
 
 [[control]]
 kind = "tabs"

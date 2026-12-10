@@ -40,6 +40,9 @@ pub static FORM: Form = Form {
     ],
 };
 
+/// The window opens maximized (the form's `maximized`): the program's `maximized()` gives it.
+pub const MAXIMIZED: bool = true;
+
 /// The languages the form has words in besides its own (Thai): a table beside it each
 /// (`<form>.<lang>.phs`), and English from its controls' `text_en` too.
 pub const LANGUAGES: &[&str] = &["en"];
