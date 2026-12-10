@@ -127,6 +127,14 @@ pub struct Browser {
     last_search: String,
     /// The bookmarks bar shown only while the address box is in use (setting "focus").
     bar_on_focus: bool,
+    /// The bar shows (or is opening), and how far it is out now (0 to BAR_H, as it slides).
+    bar_open: bool,
+    bar_h: f32,
+    /// A slide going on: where it started from and when.
+    bar_from: f32,
+    /// Since when the bar has been wanted other than it is (the hover's and the leave's wait).
+    bar_since: Option<std::time::Instant>,
+    bar_at: Option<std::time::Instant>,
     /// Where the pointer was last (the bar stays while it is on it).
     bar_pointer: std::cell::Cell<Option<(i32, i32)>>,
     /// The site whose notification Windows showed last (its tab comes forward when it is clicked).
@@ -192,7 +200,7 @@ impl Browser {
 
     /// The window, opening `url`; `private`: a private window (no history kept).
     pub fn open_as(url: &str, private: bool) -> Browser {
-        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), start: None, later: Vec::new(), glide: Glide::default(), zoom_turned: 0.0, zoom_said: None, closed: Vec::new(), last_search: String::new(), bar_on_focus: false, bar_pointer: Default::default(), noted_from: None, markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, asking: None, form_asking: None, kept_for: (String::new(), u64::MAX), groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default(), scroll_lit: None, scroll_drag: None, scroll_hold: None };
+        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), start: None, later: Vec::new(), glide: Glide::default(), zoom_turned: 0.0, zoom_said: None, closed: Vec::new(), last_search: String::new(), bar_on_focus: false, bar_open: false, bar_h: 0.0, bar_from: 0.0, bar_since: None, bar_at: None, bar_pointer: Default::default(), noted_from: None, markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, asking: None, form_asking: None, kept_for: (String::new(), u64::MAX), groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default(), scroll_lit: None, scroll_drag: None, scroll_hold: None };
         b.bar_refresh();
         // decisions on what sites may use: a private window keeps them in memory only
         crate::permissions::set_private(private);
@@ -261,41 +269,85 @@ impl Browser {
 
     fn page_rect(&self) -> Rect {
         let r = FORM.rect(self.area, "page").unwrap_or(self.area);
-        // the bookmarks bar, when shown, takes the page's top 31 (as Chrome's)
-        if self.bar_shown() {
-            Rect::new(r.x, r.y + 31, r.w, (r.h - 31).max(1))
+        // the bookmarks bar, when shown, takes the page's top 31 (as Chrome's); while it slides
+        // ("when the address box is clicked") the page is drawn over the part not yet out
+        let bar = self.bar_h.round() as i32;
+        if bar > 0 {
+            Rect::new(r.x, r.y + bar, r.w, (r.h - bar).max(1))
         } else {
             r
         }
     }
 
-    /// "When the address box is clicked": the bar wanted now (the address box has the keyboard,
-    /// or the pointer is still on the bar to click a bookmark).
+    /// "With the address box": the bar wanted now. The address box has the keyboard, or the
+    /// pointer rests on it (the owner: "ไม่ต้อง enter ก็ได้ แค่ over ก็แสดง"), or, once out, the
+    /// pointer is on the bar or between the two (on its way to a bookmark).
     fn bar_wanted(&self) -> bool {
-        let on_bar = self.bar_pointer.get().is_some_and(|(x, y)| FORM.rect(self.area, "bookmarks_bar").is_some_and(|r| r.contains(x, y)));
-        self.live.focus.as_deref() == Some("address") || (on_bar && self.bar_shown())
+        if self.live.focus.as_deref() == Some("address") {
+            return true;
+        }
+        let Some((x, y)) = self.bar_pointer.get() else { return false };
+        let address = FORM.rect(self.area, "address");
+        if address.is_some_and(|r| r.contains(x, y)) {
+            return true;
+        }
+        // out already: from the address box's top to the bar's bottom, the window's width
+        let bar = FORM.rect(self.area, "bookmarks_bar");
+        self.bar_shown() && matches!((address, bar), (Some(a), Some(b)) if y >= a.y && y < b.y + b.h && x >= b.x && x < b.x + b.w)
     }
 
     /// "When the address box is clicked": the bar shown or hidden as it is wanted now; true when it
     /// changed (the page moves by the bar's height).
     fn bar_follow(&mut self) -> bool {
         if !self.bar_on_focus || self.bar_wanted() == self.bar_shown() {
+            self.bar_since = None;
             return false;
         }
-        let show = self.bar_wanted();
-        for id in ["bookmarks_bar", "bar_line"] {
-            if show {
+        // the pointer passing by does not move it: it must rest a moment on the way in, and be
+        // gone a moment on the way out (a click on the address box opens it at once)
+        let since = *self.bar_since.get_or_insert_with(std::time::Instant::now);
+        let focused = self.live.focus.as_deref() == Some("address");
+        let wait = if self.bar_shown() { BAR_LEAVE } else if focused { 0.0 } else { BAR_HOVER };
+        if since.elapsed().as_secs_f32() < wait {
+            return false;
+        }
+        self.bar_since = None;
+        self.bar_open = self.bar_wanted();
+        self.bar_from = self.bar_h;
+        self.bar_at = Some(std::time::Instant::now());
+        if self.bar_open {
+            for id in ["bookmarks_bar", "bar_line"] {
                 self.live.hidden.remove(id);
-            } else {
+            }
+        }
+        true
+    }
+
+    /// The bar's slide, a frame at a time: down as it opens, up as it closes (hidden only when up,
+    /// so it is seen going). True while it moves.
+    fn bar_slide(&mut self) -> bool {
+        let Some(at) = self.bar_at else { return false };
+        let to = if self.bar_open { BAR_H } else { 0.0 };
+        // by the clock, not by frames (a slow frame does not slow it): quick at first, settling
+        // gently (ease-out cubic), as the system's own panels move
+        let t = (at.elapsed().as_secs_f32() / BAR_SLIDE).min(1.0);
+        let eased = 1.0 - (1.0 - t).powi(3);
+        self.bar_h = self.bar_from + (to - self.bar_from) * eased;
+        if t >= 1.0 {
+            self.bar_h = to;
+            self.bar_at = None;
+        }
+        if self.bar_at.is_none() && !self.bar_open {
+            for id in ["bookmarks_bar", "bar_line"] {
                 self.live.hidden.insert(id.into());
             }
         }
         true
     }
 
-    /// Whether the bookmarks bar shows.
+    /// Whether the bookmarks bar shows (or is opening).
     fn bar_shown(&self) -> bool {
-        !self.live.hidden.contains("bookmarks_bar")
+        self.bar_open
     }
 
     /// The bookmarks bar filled from the bookmarks, and shown or hidden as the settings say
@@ -311,6 +363,10 @@ impl Browser {
             Some(_) => true,
             None => !marks.is_empty(),
         };
+        // set at once (a setting chosen, the window opened): no slide
+        self.bar_open = show;
+        self.bar_h = if show { BAR_H } else { 0.0 };
+        self.bar_at = None;
         for id in ["bookmarks_bar", "bar_line"] {
             if show {
                 self.live.hidden.remove(id);
@@ -1970,8 +2026,11 @@ impl Program for Browser {
             let s = phai_app::scale();
             page.set_scale(s);
             // while the whole page is being captured its drawing stays tall
+            // while the bookmarks bar slides the page keeps its taller size and only moves (laid
+            // out again once, when the bar has stopped: no stutter); what is below is cut off
+            let h = if self.bar_at.is_some() { FORM.rect(area, "page").map_or(r.h, |f| f.h) } else { r.h };
             if self.printing.as_ref().is_none_or(|j| j.asked.is_none()) {
-                page.resize(((r.w.max(1) as f32) * s).round() as u32, ((r.h.max(1) as f32) * s).round() as u32);
+                page.resize(((r.w.max(1) as f32) * s).round() as u32, ((h.max(1) as f32) * s).round() as u32);
             }
             // drawn by the graphics card under the window: its place left see-through
             if page.gpu.is_some() {
@@ -1980,9 +2039,12 @@ impl Program for Browser {
                 return;
             }
             if let Some(pic) = &page.picture {
+                // at its own size (copied straight, never scaled: a picture larger than its place
+                // for a moment, as the bookmarks bar slides or the window is resized, is cut off)
                 let (w, h) = ((pic.width as f32 / s).round() as i32, (pic.height as f32 / s).round() as i32);
-                let dest = Rect::new(r.x, r.y, w.min(r.w), h.min(r.h));
-                p.image(&pic.rgba, pic.width as usize, pic.height as usize, dest);
+                p.clip(Some(r));
+                p.image(&pic.rgba, pic.width as usize, pic.height as usize, Rect::new(r.x, r.y, w, h));
+                p.clip(None);
                 return;
             }
         }
@@ -2206,7 +2268,7 @@ impl Program for Browser {
 
     fn tick(&mut self) -> bool {
         self.taskbar();
-        let bar_moved = self.bar_follow();
+        let bar_moved = self.bar_follow() | self.bar_slide();
         let tested = bar_moved | self.autoscroll() | self.scrollbar_held();
         let printing = self.printing.is_some();
         let en = self.live.english();
@@ -2825,6 +2887,15 @@ fn ctrl_held() -> bool {
         false
     }
 }
+
+/// The bookmarks bar's height (Chrome's).
+const BAR_H: f32 = 31.0;
+/// How long it takes to slide out or back, in seconds.
+const BAR_SLIDE: f32 = 0.2;
+/// The pointer rests this long on the address box before the bar comes (passing by: nothing),
+/// and is gone this long before it goes back.
+const BAR_HOVER: f32 = 0.12;
+const BAR_LEAVE: f32 = 0.35;
 
 /// How many lines a wheel notch scrolls, down and across, as Windows is set (Mouse settings);
 /// 0 for a page at a time. Elsewhere Windows' default, 3.

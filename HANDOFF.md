@@ -1811,3 +1811,12 @@ markup carried as words; 20,000 history rows). 40 + 11 tests pass.
   page, and a click on a bookmark opened it. Ctrl+Shift+B still turns it plainly on or off.
 - Still unlike Chrome (told the owner): the bar on the new tab page while hidden, a right-click menu on the bar,
   a tick on the ☰ menu's row.
+- Then (the owner: "ขอแบบเลื่อนๆ ลงมา", "ให้มัน smooth สวยๆ", "ไม่ต้อง enter ก็ได้ แค่ over ก็แสดง"): the bar
+  slides out and back (200 ms, ease-out cubic, by the clock), and comes when the pointer rests on the address box
+  (120 ms; passing by does nothing) as well as on a click; it goes 350 ms after the pointer has left the address
+  box, the bar and the gap between them. The choice is now "เมื่อชี้หรือคลิกช่อง url / With the address box".
+  Measured with a frame log on the real window: 3-4 frames a slide at first (each frame 20-45 ms: the page
+  picture was being scaled to its shorter place); now the picture is copied at its own size and clipped
+  (p.clip), the page laid out again only when the bar stops, and phai-app's loop waits only what is left of 16 ms
+  (phai-os): 7-8 frames a slide, frames 5-22 ms. Still: the buffer reads the whole page picture (18 MB at this
+  screen) for changes each frame; a cheaper check would make every page move smoother (for phai-ui's merge).
