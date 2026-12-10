@@ -83,6 +83,10 @@
     <td><img src="docs/images/phai-erp.png" alt="Phai ERP ใน Phai Browser"><br><sub><b>Phai ERP</b> เปิดใน Phai Browser</sub></td>
     <td><img src="docs/images/monrak-net.png" alt="monrak.net ใน Phai Browser"><br><sub><b>monrak.net</b> เปิดใน Phai Browser</sub></td>
   </tr>
+  <tr>
+    <td><img src="docs/images/about.png" alt="เกี่ยวกับ Phai Browser"><br><sub><b>เกี่ยวกับ Phai Browser</b> รุ่น ตรวจอัปเดต และตัวเลขจริงในเครื่อง</sub></td>
+    <td><img src="docs/images/about-family.png" alt="ตระกูลไผ่ในหน้าเกี่ยวกับ"><br><sub><b>ตระกูลไผ่</b> ในหน้าเกี่ยวกับ</sub></td>
+  </tr>
 </table>
 
 ## ทำอะไรได้
