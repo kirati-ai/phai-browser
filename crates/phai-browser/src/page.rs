@@ -1111,6 +1111,16 @@ impl Page {
         self.tabs.get(i).map(|t| t.heard.logs.borrow().clone()).unwrap_or_default()
     }
 
+    /// Reloads every tab whose address `which` picks (the browser's own pages, written again in a
+    /// new theme or language), shown or not.
+    pub fn reload_where(&self, which: impl Fn(&str) -> bool) {
+        for t in &self.tabs {
+            if which(&t.heard.url.borrow()) {
+                t.webview.reload();
+            }
+        }
+    }
+
     /// Tab `i`'s address and title.
     pub fn tab_url_title(&self, i: usize) -> (String, String) {
         self.tabs.get(i).map(|t| (t.heard.url.borrow().clone(), t.heard.title.borrow().clone())).unwrap_or_default()

@@ -50,7 +50,7 @@ a.item:hover{background:var(--hover)}
 .mark{position:relative;width:112px;height:112px}
 .mark>img{width:112px;height:112px}
 /* the logo as a clock (clock.js turns the leaves to this computer's time): the globe, three leaves
-   each a picture at its own proportions (never stretched) turned about its stalk at the globe's
+   each a picture at its own proportions (never stretched; a white midrib, the owner: "perfect") turned about its stalk at the globe's
    middle, placed as the logo places them (of 256, a leaf 152 x 34 scaled along x across: hour
    0.44 x 0.74, minute 0.64 x 0.60, second 0.68 x 0.34: the hour the broadest, the minute broader
    than the second, the second the longest; the owner, 2026-12-10), a shadow keeping each clear of

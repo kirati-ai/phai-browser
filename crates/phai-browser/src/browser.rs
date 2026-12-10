@@ -750,6 +750,52 @@ Do not send passwords or card numbers.")
         self.own_page("settings", &html);
     }
 
+    /// One of the browser's own pages as it is now (its theme, its language, what it lists), by
+    /// its name; None for one written only from what it was opened with (the console, the
+    /// warning and crash pages), which keeps what it shows.
+    fn own_page_now(&self, name: &str) -> Option<String> {
+        let en = self.live.english();
+        let dir = places::folder();
+        Some(match name {
+            "newtab" => places::newtab_page(en),
+            "settings" => {
+                let get = |k: &str| match k {
+                    "theme" => self.live.theme.name.to_string(),
+                    "lang" => if en { "en".into() } else { "th".into() },
+                    "start" => places::setting("start").unwrap_or_else(|| "blank".into()),
+                    "search" => places::setting("search").unwrap_or_else(|| "none".into()),
+                    "zoom" => places::setting("zoom").unwrap_or_else(|| "1".into()),
+                    k => places::setting(k).unwrap_or_default(),
+                };
+                places::settings_page(en, &get, env!("CARGO_PKG_VERSION"))
+            }
+            "profiles" => places::profiles_page(en),
+            "history" => places::list_page(en, places::List::History, &places::read(&dir.join("history.txt")), 1000),
+            "bookmarks" => places::list_page(en, places::List::Bookmarks, &places::read(&dir.join("bookmarks.txt")), 1000),
+            "downloads" => places::list_page(en, places::List::Downloads, &places::files(&crate::download::folder()), 1000),
+            "about" => {
+                let newer = self.newer.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|r| r.version.clone());
+                places::about(en, env!("CARGO_PKG_VERSION"), newer.as_deref())
+            }
+            _ => return None,
+        })
+    }
+
+    /// After the theme or the language is changed: each of the browser's own pages open in any
+    /// tab is written again as it is now and those tabs reloaded, so the page behind the window
+    /// takes the window's colours at once (the owner, 2026-12-10: "ทำให้พื้นด้านหลังเปลี่ยนสีตาม
+    /// theme"). Each page once, however many tabs show it.
+    fn own_pages_anew(&mut self) {
+        let Some(p) = &self.page else { return };
+        let mut names: Vec<String> = (0..p.tabs().1.len()).filter_map(|i| own_page_name(&p.tab_url_title(i).0)).collect();
+        names.sort();
+        names.dedup();
+        let written: Vec<String> = names.into_iter().filter(|n| self.own_page_now(n).is_some_and(|html| places::write_page(n, &html).is_ok())).collect();
+        if let Some(p) = &self.page {
+            p.reload_where(|u| own_page_name(u).is_some_and(|n| written.contains(&n)));
+        }
+    }
+
     /// The profile picker (Chrome's "Who's using Chrome?"), in the tab shown.
     fn profiles_page(&mut self) {
         let html = places::profiles_page(self.live.english());
@@ -840,11 +886,13 @@ Do not send passwords or card numbers.")
                 if let Some(th) = Theme::named(v) {
                     self.live.theme = th;
                     let _ = places::set_setting("theme", th.name);
+                    self.own_pages_anew();
                 }
             }
             "lang" => {
                 set_language(&mut self.live, if v == "en" { "en" } else { "" });
                 let _ = places::set_setting("lang", if v == "en" { "en" } else { "th" });
+                self.own_pages_anew();
             }
             "bookmarks_bar" => {
                 let _ = places::set_setting("bookmarks_bar", if v == "0" { "0" } else { "1" });
@@ -1327,6 +1375,7 @@ Do not send passwords or card numbers.")
                 let en = id == "lang_en";
                 set_language(&mut self.live, if en { "en" } else { "" });
                 let _ = places::set_setting("lang", if en { "en" } else { "th" });
+                self.own_pages_anew();
                 // the language asked of web sites (Accept-Language) is set as Servo starts
                 self.say(self.w("เปลี่ยนภาษาแล้ว: หน้าเว็บจะขอภาษานี้เมื่อเปิดโปรแกรมครั้งหน้า", "Language changed: web sites are asked for it from the next start"));
             }
@@ -1334,6 +1383,7 @@ Do not send passwords or card numbers.")
                 if let Some(th) = Theme::named(&t["theme_".len()..]) {
                     self.live.theme = th;
                     let _ = places::set_setting("theme", th.name);
+                    self.own_pages_anew();
                 }
             }
             _ => {}

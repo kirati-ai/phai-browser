@@ -635,8 +635,8 @@ fn themed_globe(globe: &str, t: &phai_surface::Theme) -> String {
 
 /// The logo taken apart for the clock: the globe (the logo without `<g id="hands">`) and each
 /// hand's leaf, named h, m and s in the order the logo gives them, in a picture of its own: the
-/// logo's `defs` without the leaf's pale veins (at a hand's slenderness they read as a white line,
-/// the owner, 2026-12-10: "มีเส้นอะไรขาวๆ"), `#bamboo-leaf` scaled as the logo scales it, the box
+/// logo's `defs` with the leaf's white midrib but not its side veins (the owner, 2026-12-10: "ถ้ามี
+/// ขีดสีขาว กลางใบไผ่จะ perfect"; the side veins crowd a slender hand), `#bamboo-leaf` scaled as the logo scales it, the box
 /// just around it (152 along and 34 across, scaled), so the picture is never stretched. A logo
 /// without hands is the globe as it is, with none.
 fn clock_parts(svg: &str) -> (String, Vec<(&'static str, String)>) {
@@ -644,7 +644,7 @@ fn clock_parts(svg: &str) -> (String, Vec<(&'static str, String)>) {
     let Some((a, e)) = hands_at else { return (svg.to_string(), Vec::new()) };
     let globe = format!("{}{}", &svg[..a], &svg[e..]);
     let defs: String = match (svg.find("<defs>"), svg.find("</defs>")) {
-        (Some(a), Some(e)) if a < e => svg[a..e + 7].lines().filter(|l| !l.contains("stroke=\"#FFE1DA\"")).collect::<Vec<_>>().join("\n"),
+        (Some(a), Some(e)) if a < e => svg[a..e + 7].lines().filter(|l| !(l.contains("stroke=\"#FFE1DA\"") && l.contains("M20 -7.5"))).collect::<Vec<_>>().join("\n"),
         _ => String::new(),
     };
     let hands = ["h", "m", "s"].into_iter().zip(hand_scales(&svg[a..e])).map(|(name, (along, across))| {
@@ -1064,11 +1064,12 @@ mod tests {
         let whole = phai_icon::read(svg, phai_icon::Kind::Logo).expect("the logo");
         let bare = phai_icon::read(&globe, phai_icon::Kind::Logo).expect("the globe");
         assert_eq!(whole.shapes.len() - bare.shapes.len(), 3 * 3 + 1, "three leaves of three shapes, and the pin");
-        // three hands, each its own picture at its own proportions: never stretched, no pale veins
+        // three hands, each its own picture at its own proportions: never stretched, the white
+        // midrib kept, the side veins not
         assert_eq!(hands.iter().map(|h| h.0).collect::<Vec<_>>(), ["h", "m", "s"]);
         for (_, hand) in &hands {
             assert!(hand.contains("<g id=\"bamboo-leaf\">") && hand.contains("<use href=\"#bamboo-leaf\" transform=\"scale("));
-            assert!(!hand.contains("preserveAspectRatio") && !hand.contains("#FFE1DA"), "{hand}");
+            assert!(!hand.contains("preserveAspectRatio") && hand.contains("M9 0 L148 0\" stroke=\"#FFE1DA\"") && !hand.contains("M20 -7.5"), "{hand}");
         }
         assert!(hands[0].1.contains("width=\"66.88\" height=\"25.16\" viewBox=\"0 -12.58 66.88 25.16\""), "{}", hands[0].1);
         // phai-icon reads each: red in its middle, clear at its corners
@@ -1077,7 +1078,8 @@ mod tests {
             let (w, h) = ((leaf.view[2] * 4.0).round() as usize, (leaf.view[3] * 4.0).round() as usize);
             let img = phai_icon::draw::draw(&leaf, w, h, (0, 0, 0));
             let at = |x: usize, y: usize| { let i = (y * w + x) * 4; (img.rgba[i], img.rgba[i + 1], img.rgba[i + 3]) };
-            let (r, g, a) = at(w / 3, h / 2);
+            // a quarter across, off the white midrib
+            let (r, g, a) = at(w / 3, h / 2 + h / 6);
             assert!(a > 200 && r > 100 && g < 80, "red in its middle: {r} {g} {a}");
             assert_eq!(at(0, 0).2, 0, "clear at its corner");
         }

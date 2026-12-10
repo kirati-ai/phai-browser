@@ -1681,3 +1681,10 @@ The owner: "ไปตรวจงานของ phai-browser ให้หน่
 - **Ctrl with the mouse wheel** zooms the page a step a notch, as Chrome (Chrome's steps, `ZOOMS`); a
   touchpad's pinch (many small turns) adds up to whole notches (`zoom_steps`, tested), at most 8 steps
   at once; never the engine's own pinch. Not tried by hand here (the screenshot mode cannot hold Ctrl).
+- The owner, in the dark theme: the new tab stayed light ("ทำให้พื้นด้านหลังเปลี่ยนสีตาม theme ไม่ได้เหรอ?").
+  The own pages take the theme's colours when written; changing the theme (menu or settings) or the
+  language now writes each own page open in any tab again (`Browser::own_pages_anew`, `own_page_now`:
+  new tab, settings, profiles, history, bookmarks, downloads, About) and reloads those tabs
+  (`Page::reload_where`). The console, warning and crash pages keep what they show. Not tried by hand
+  here (the screenshot mode cannot press the menu); the dark new tab drawn from the setting is right.
+- The owner: "ถ้ามีขีดสีขาว กลางใบไผ่จะ perfect": the hands keep the leaf's white midrib (not the side veins).
