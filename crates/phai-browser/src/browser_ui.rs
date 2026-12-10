@@ -92,7 +92,7 @@ pub fn title_in(table: Option<phai_surface::words::Table>) -> &'static str {
 }
 
 /// The form's theme as designed (its `theme`, the project's sheet): laid over Phai OS's own look.
-pub const THEME_CSS: &str = "";
+pub const THEME_CSS: &str = include_str!("browser.css");
 /// The controls' own looks (their properties, their states): over the theme.
 pub const OWN_CSS: &str = "";
 /// The form's sheet, read once: `live.css = sheet()` (None: Phai OS's own look alone).

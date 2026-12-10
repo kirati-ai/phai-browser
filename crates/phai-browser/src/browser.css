@@ -1,0 +1,9 @@
+/* Phai Browser's own look over Phai OS's, read by Studio's form of the window (browser.phf): what the
+   theme says, not browser.rs (the owner, 2026-12-06: "css ต่างกัน แต่ properties และ method ไม่ต่างกัน").
+   Colours are left to the theme the person chooses (light, dark, emerald). */
+
+/* the ⋮ menu, the tab's and the page's right-click menus: words at 12 px (the owner,
+   2026-12-10: "ทำ font size ปกติๆ สิ", "ใช้ 12px เลย ในเมนู"); Studio's rounded paper */
+menu {
+    font-size: 12px;
+}

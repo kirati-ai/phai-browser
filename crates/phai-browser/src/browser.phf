@@ -12,6 +12,7 @@ name = "Browser"
 title = "เว็บ"
 size = [1100, 720]
 platform = "phai"
+theme = "browser.css"
 
 [[control]]
 kind = "tabs"

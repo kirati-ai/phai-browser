@@ -199,6 +199,8 @@ impl Browser {
         // day for as long as the browser runs (safelist.rs)
         std::thread::spawn(crate::safelist::keep);
         // the theme chosen last, light when none was (the owner: "default theme เป็นสีสว่าง")
+        // the window's look from its theme sheet (browser.css, named by browser.phf): the menus' words
+        b.live.css = crate::browser_ui::sheet();
         b.live.theme = places::setting("theme").and_then(|t| Theme::named(&t)).unwrap_or(Theme::LIGHT);
         // Thai unless English was chosen (the owner: "มีเปลี่ยนภาษาไหม?")
         if places::setting("lang").as_deref() == Some("en") {
