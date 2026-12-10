@@ -1820,3 +1820,37 @@ markup carried as words; 20,000 history rows). 40 + 11 tests pass.
   (p.clip), the page laid out again only when the bar stops, and phai-app's loop waits only what is left of 16 ms
   (phai-os): 7-8 frames a slide, frames 5-22 ms. Still: the buffer reads the whole page picture (18 MB at this
   screen) for changes each frame; a cheaper check would make every page move smoother (for phai-ui's merge).
+
+## 2026-12-10: bookmarks in folders, as Chrome keeps them; phai-ui in place of phai-app
+
+- The owner: "favorite ควรจะจัดการได้เหมือนๆ chrome คือมี folder และ list", "มันจะย้ายได้ ด้วยนะ เอาทุก function เลย".
+- `src/marks.rs`: bookmarks with folders in bookmarks.txt, one a line `when\turl\ttitle\tparent\tid` (a folder's url
+  `folder:`; roots "" the bar, `other` Other bookmarks). A file of the old three fields reads as the bar, in order.
+  Saved through a `.new` file and a rename. Add, folder, edit, remove (a folder with all inside), move (never a
+  folder into itself or one inside it), Chrome's import keeping its folders. 5 tests (5000 bookmarks stay quick).
+- The bar: folders as chips with the folder icon; a click opens its list, folders inside open beside their rows as
+  the pointer passes (Studio's Menu::sub; phai-ui's windows do not ask `Menu::point` on a move yet, so the browser
+  calls it itself in `pointer`: Studio could do it for every program), "open all" (in tabs, a new window, a private
+  window; at most 50). A middle click on a folder opens all of it. Menus are capped (40 rows a folder, 400 in all,
+  side menus 6 deep; past it "see all in the manager").
+- Right-click on the bar (Chrome's menu): open / new tab / new window / private window, edit, delete, move to, add
+  page, add folder, bookmark manager, show the bar. The page's control lies under the bar in the form, so the bar is
+  found by its own place (`context`), and its chips' places are kept from `paint` (chips::places).
+- ☆ / Ctrl+D: kept at once on the bar, then a list under the star to choose its folder, edit, remove, the manager.
+- The manager (`pages/bookmarks.html`, Ctrl+Shift+O, ☰ ที่คั่นหน้า): the folders as a tree, the folder's list,
+  path, search over all, + bookmark, + folder, open all, import from Chrome; drag a row between rows to reorder or
+  onto a folder (in the list or the tree) to move into it; ⋮ menu (open in tab/window/private, edit or rename,
+  delete, move to); keys Delete, Enter, F2, ↑ ↓, Alt+↑ ↓ to move; one step of undo (a note with เลิกทำ for 10 s,
+  Ctrl+Z). What it does goes back as `page-nav.html?bm=...` (browser.rs `bm_asked`).
+  Tried in the window (`--window`): drag into a folder, drag to reorder, edit with Enter, Delete of a folder with
+  what is in it, undo bringing the file back as it was, tree, search, the bar's menus and side menus, the star.
+- phai-surface (Studio): a chip with a picture was 4 px narrower than its words and icon need, so every name on the
+  bar was cut ("Phai E..."): fixed in chips.rs, its test checks the words fit.
+- The window's test mode takes `--key delete`, `up`, `down`.
+- phai-app is gone from the browser (the owner: "เขาจะเลิกใช้ phai-app แล้ว ให้ใช้ phai-ui แทน"): Cargo.toml takes
+  phai-ui with `drawn`, the code names `phai_ui::drawn::` (phai-studio docs/phai-ui-merge.md ม5).
+- **Thai drawn wrong, found here (not fixed yet):** "เลิกทำ" shows as "เลิกท่" (ำ without its า) in a block, a button,
+  a flex item, at 13 and 28 px; "ทำ x", "ทำงาน", "น้ำ", "กำลัง" are right. To see it: a page with
+  `<p style="font:28px 'Noto Sans Thai'">เลิกทำ</p>`. Next: find whether Phai's Thai word breaks (patches/servo)
+  or the glyph store splits ำ (one character, two glyphs: ํ and า), fix it in servo/ with a patch and a test.
+- Not done: dragging chips on the bar itself (needs Studio: chips that can be dragged, and phai-ui passing the drag).

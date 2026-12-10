@@ -175,7 +175,7 @@ impl Gpu {
         if let Some(path) = self.shot.borrow_mut().take() {
             let rect = euclid::Box2D::from_size(euclid::Size2D::new(w, h));
             if let Some(img) = self.window.read_to_image(rect) {
-                let _ = phai_app::save_rgba_png(img.width(), img.height(), img.as_raw(), &path);
+                let _ = phai_ui::drawn::save_rgba_png(img.width(), img.height(), img.as_raw(), &path);
             }
         }
         self.window.present();

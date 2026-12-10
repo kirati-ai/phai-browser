@@ -24,7 +24,7 @@ impl EventLoopWaker for Waker {
         Box::new(Waker)
     }
     fn wake(&self) {
-        phai_app::wake();
+        phai_ui::drawn::wake();
     }
 }
 
@@ -763,7 +763,7 @@ impl Page {
         style_switches();
         let servo = ServoBuilder::default().opts(opts).preferences(prefs).event_loop_waker(Box::new(Waker)).build();
         // a little under the screen's frame, so a frame due is never held a whole one
-        let frame_time = std::time::Duration::from_secs_f64(0.9 / phai_app::refresh_rate().max(1) as f64);
+        let frame_time = std::time::Duration::from_secs_f64(0.9 / phai_ui::drawn::refresh_rate().max(1) as f64);
         let mut p = Page { servo, lists_seen: Cell::new(0), rc, gpu, capture: false, shown_at: Cell::new(None), frame_time, tabs: Vec::new(), shown: 0, size: (width, height), picture: None, frames: 0, last_down: Cell::new(None), scale: 1.0, contents: None };
         // sign-ins watched for, to offer to keep (not in a private window, which keeps nothing)
         if !private {

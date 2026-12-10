@@ -4368,17 +4368,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "phai-app"
-version = "0.1.0"
-dependencies = [
- "phai-display",
- "phai-icon",
- "phai-input",
- "phai-surface",
- "phai-wayland",
-]
-
-[[package]]
 name = "phai-box"
 version = "0.1.0"
 
@@ -4397,13 +4386,13 @@ dependencies = [
  "hyper-rustls",
  "hyper-util",
  "keyboard-types",
- "phai-app",
  "phai-box",
  "phai-display",
  "phai-fuzz",
  "phai-icon",
  "phai-pack",
  "phai-surface",
+ "phai-ui",
  "phai-update",
  "png",
  "raw-window-handle",
@@ -4429,6 +4418,10 @@ dependencies = [
 
 [[package]]
 name = "phai-chart"
+version = "0.2.25"
+
+[[package]]
+name = "phai-counter"
 version = "0.2.25"
 
 [[package]]
@@ -4550,6 +4543,22 @@ version = "0.1.0"
 [[package]]
 name = "phai-theme"
 version = "0.2.25"
+
+[[package]]
+name = "phai-ui"
+version = "0.2.25"
+dependencies = [
+ "phai-chart",
+ "phai-counter",
+ "phai-display",
+ "phai-icon",
+ "phai-input",
+ "phai-surface",
+ "phai-theme",
+ "phai-wayland",
+ "phai-webview",
+ "windows",
+]
 
 [[package]]
 name = "phai-update"

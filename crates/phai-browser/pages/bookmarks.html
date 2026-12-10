@@ -1,0 +1,118 @@
+<!doctype html>
+<!-- Phai Browser's bookmark manager (Chrome's chrome://bookmarks): the folders on the left as a tree,
+     what is in the folder chosen on the right, in order. Drag a row to move it (between rows: there;
+     onto a folder: into it), ⋮ for the rest. What is done goes to the browser as page-nav.html?bm=...
+     (browser.rs own_pages), which keeps it (marks.rs) and writes this page again. Filled by places.rs. -->
+<html lang="{lang}"><head><meta charset="utf-8"><title>{title}</title><link rel="icon" href="icons/phai.png"><style>{theme}{style}
+.tree{margin-top:10px;padding-top:10px;border-top:1px solid var(--border)}
+.tree a{height:36px;gap:10px;padding:0 12px;font-size:13px}
+.tree a.drop,.list .drop{outline:2px solid var(--accent);outline-offset:-2px}
+.tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 24px 12px}
+.crumbs{flex:1;min-width:0;font-size:15px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.crumbs a{color:var(--muted);font-weight:400}.crumbs a:hover{color:var(--accent)}
+.btn{padding:7px 16px;border-radius:18px;border:1px solid var(--border);font:inherit;font-size:13px;color:var(--text);background:transparent;cursor:default}
+.btn:hover{background:var(--hover)}.btn.main{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.list .item{position:relative;border-top:1px solid var(--border);user-select:none;cursor:default}
+.list .item:first-child{border-top:0}
+.list .item:hover{background:var(--hover)}
+.list .item.sel{background:var(--accent-tint)}
+.list .item.ghost{opacity:.35}
+.folder-ic{width:18px;height:18px;flex-shrink:0;color:var(--accent)}
+.more{display:block;margin:0;width:32px;height:18px;padding:7px 0;box-sizing:content-box;border-radius:16px;color:var(--muted);flex-shrink:0}.more svg{margin:0 auto}
+.more:hover{background:var(--raised);color:var(--text)}
+.line{position:absolute;left:16px;right:16px;height:2px;background:var(--accent);pointer-events:none;display:none;z-index:5}
+.carry{position:fixed;pointer-events:none;z-index:9;padding:6px 14px;border-radius:16px;background:var(--surface);box-shadow:var(--elevation-2);font-size:13px;white-space:nowrap;display:none}
+.form{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:10px 24px;border-top:1px solid var(--border)}
+.form input,.form select{font:inherit;font-size:13px;padding:7px 14px;border:1px solid var(--border);border-radius:18px;background:var(--surface);color:var(--text)}
+.form input{flex:1;min-width:160px}
+.pop{position:fixed;z-index:10;min-width:240px;background:var(--surface);border-radius:12px;box-shadow:var(--elevation-2);padding:6px 0;display:none}
+.pop a{display:block;padding:9px 18px;font-size:13px}.pop a:hover{background:var(--hover)}
+.pop hr{border:0;border-top:1px solid var(--border);margin:6px 0}
+.pop .cap{color:var(--muted);font-size:12px;padding:6px 18px 2px}
+.count{color:var(--muted);font-size:12px;flex-shrink:0}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:11;display:flex;align-items:center;gap:16px;padding:10px 12px 10px 20px;border-radius:12px;background:var(--text);color:var(--canvas);font-size:13px;box-shadow:var(--elevation-2)}
+.toast .btn{color:var(--canvas);border-color:transparent;white-space:nowrap;padding:7px 14px;font-weight:600}
+</style></head>
+<body>
+<header><img class="logo" src="icons/phai.png" alt=""><h1>{title}</h1><label class="search">{search_icon}<input id="q" placeholder="{search}" oninput="draw()"></label></header>
+<div class="wrap"><nav><template data-each="nav"><a class="{on}" href="{href}">{glyph}<span>{name}</span></a></template><div class="tree" id="tree"></div></nav>
+<main><section class="card"><div class="tools"><div class="crumbs" id="crumbs"></div><span id="tools"></span></div><div id="form"></div><div class="list" id="list"></div><div class="line" id="line"></div></section></main></div>
+<div class="carry" id="carry"></div><div id="toast"></div><div class="pop" id="pop"></div>
+<script>
+var D={data};
+var W=D.words, M=D.marks, cur=D.folder, sel=null, editing=null, adding=null;
+var byId={};M.forEach(function(m){byId[m.id]=m});
+if(location.hash.length>1){var h=decodeURIComponent(location.hash.slice(1));if(h==='bar'||h==='other'||byId[h])cur=h==='bar'?'':h}
+function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function kids(p){return M.filter(function(m){return m.parent===p})}
+function isRoot(f){return f===''||f==='other'}
+function name(f){return f===''?W.bar:f==='other'?W.other:(byId[f]?byId[f].title:'')}
+function path(f){var out=[];var n=0;while(f!==''&&f!=='other'&&byId[f]&&n++<64){out.unshift(f);f=byId[f].parent}out.unshift(f);return out}
+function go(q){var s=[];for(var k in q)s.push(encodeURIComponent(k)+'='+encodeURIComponent(q[k]));location.href='page-nav.html?'+s.join('&')}
+function show(f){cur=f;sel=null;editing=null;adding=null;location.hash=f===''?'bar':f;draw()}
+var MORE='<svg width="18" height="18" viewBox="0 0 24 24" style="display:block;pointer-events:none"><circle cx="12" cy="5" r="2" fill="currentColor"/><circle cx="12" cy="12" r="2" fill="currentColor"/><circle cx="12" cy="19" r="2" fill="currentColor"/></svg>';
+var FOLDER='<svg class="folder-ic" viewBox="0 0 24 24"><path fill="currentColor" d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z"/></svg>';
+function icon(m){return m.url===''?FOLDER:(m.fav?'<img class="fav" src="'+esc(m.fav)+'" alt="">':'<span class="fav letter">'+esc(m.letter)+'</span>')}
+function tree(){var h='';function walk(p,d){kids(p).forEach(function(m){if(m.url!=='')return;h+='<a href="#" data-f="'+esc(m.id)+'" class="'+(m.id===cur?'on':'')+'" style="padding-left:'+(12+d*18)+'px">'+FOLDER+'<span>'+esc(m.title)+'</span></a>';if(d<20)walk(m.id,d+1)})}
+['','other'].forEach(function(r){h+='<a href="#" data-f="'+(r===''?'':'other')+'" class="'+(r===cur?'on':'')+'">'+FOLDER+'<span>'+esc(name(r))+'</span></a>';walk(r,1)});
+document.getElementById('tree').innerHTML=h;
+Array.prototype.forEach.call(document.querySelectorAll('#tree a'),function(a){a.onclick=function(e){e.preventDefault();show(a.getAttribute('data-f'))}})}
+function row(m,i){if(editing===m.id){return '<div class="form" data-i="'+i+'"><input id="et" value="'+esc(m.title)+'" placeholder="'+esc(W.name)+'">'+(m.url!==''?'<input id="eu" value="'+esc(m.url)+'" placeholder="'+esc(W.address)+'">':'')+'<button class="btn main" onclick="save()">'+W.save+'</button><button class="btn" onclick="editing=null;draw()">'+W.cancel+'</button></div>'}
+var n=m.url===''?kids(m.id).length:0;
+return '<div class="item'+(sel===m.id?' sel':'')+'" data-id="'+esc(m.id)+'" data-i="'+i+'">'+icon(m)+'<span class="t"><b>'+esc(m.title||m.addr)+'</b>'+(m.url!==''?'<small>'+esc(m.addr)+'</small>':'')+'</span>'+(m.url===''?'<span class="count">'+n+' '+W.items+'</span>':'')+'<span class="more" role="button" data-more="'+esc(m.id)+'" title="'+esc(W.more)+'">'+MORE+'</span></div>'}
+function draw(){tree();var q=document.getElementById('q').value.toLowerCase();var list=q?M.filter(function(m){return (m.title+' '+m.url).toLowerCase().indexOf(q)>=0}):kids(cur);
+var p=path(cur);document.getElementById('crumbs').innerHTML=q?esc(W.found)+' ('+list.length+')':p.map(function(f,i){return i<p.length-1?'<a href="#" data-f="'+esc(f)+'">'+esc(name(f))+'</a> › ':esc(name(f))}).join('');
+Array.prototype.forEach.call(document.querySelectorAll('#crumbs a'),function(a){a.onclick=function(e){e.preventDefault();show(a.getAttribute('data-f'))}});
+document.getElementById('tools').innerHTML=q?'':'<button class="btn" onclick="adding=\'mark\';draw()">'+W.add+'</button> <button class="btn" onclick="adding=\'folder\';draw()">'+W.newfolder+'</button> <button class="btn" onclick="openAll(cur,\'tab\')">'+W.openall+'</button> <button class="btn" onclick="go({bm:\'import\',folder:cur})">'+W.import+'</button>';
+document.getElementById('form').innerHTML=adding==='mark'?'<div class="form"><input id="at" placeholder="'+esc(W.name)+'"><input id="au" placeholder="'+esc(W.address)+'"><button class="btn main" onclick="add()">'+W.save+'</button><button class="btn" onclick="adding=null;draw()">'+W.cancel+'</button></div>':adding==='folder'?'<div class="form"><input id="af" placeholder="'+esc(W.foldername)+'"><button class="btn main" onclick="go({bm:\'folder\',parent:cur,name:document.getElementById(\'af\').value})">'+W.save+'</button><button class="btn" onclick="adding=null;draw()">'+W.cancel+'</button></div>':'';
+var el=document.getElementById('list');el.innerHTML=list.length?list.map(row).join(''):'<p class="none">'+esc(q?W.nofound:W.empty)+'</p>';
+var f=document.querySelector('#form input,#list input');if(f)f.focus();
+Array.prototype.forEach.call(el.querySelectorAll('.item'),function(r){var id=r.getAttribute('data-id');
+r.onmousedown=function(e){if(e.button!==0||e.target.getAttribute('data-more'))return;press(e,id)};
+r.ondblclick=function(){open(id,'here')}});
+Array.prototype.forEach.call(el.querySelectorAll('[data-more]'),function(b){b.onclick=function(e){e.stopPropagation();menu(b.getAttribute('data-more'),e.clientX,e.clientY)}})}
+function save(){var u=document.getElementById('eu');go({bm:'edit',id:editing,title:document.getElementById('et').value,url:u?u.value:''})}
+function add(){var u=document.getElementById('au').value;if(!u.trim())return;go({bm:'new',parent:cur,title:document.getElementById('at').value,url:u})}
+function open(id,how){var m=byId[id];if(!m)return;if(m.url==='')return how==='here'?show(id):openAll(id,how);go({bm:'open',id:id,how:how})}
+function openAll(f,how){go({bm:'open_all',id:f,how:how})}
+function del(id){go({bm:'delete',id:id})}
+// a press on a row: chosen; moved past a few pixels it is carried (drag), let go it is placed
+var drag=null;
+function press(e,id){sel=id;Array.prototype.forEach.call(document.querySelectorAll('#list .item'),function(r){r.classList.toggle('sel',r.getAttribute('data-id')===id)});drag={id:id,x:e.clientX,y:e.clientY,on:false};e.preventDefault()}
+function target(x,y){var t=null;Array.prototype.forEach.call(document.querySelectorAll('#tree a'),function(a){var b=a.getBoundingClientRect();if(x>=b.left&&x<b.right&&y>=b.top&&y<b.bottom)t={el:a,into:a.getAttribute('data-f')}});if(t)return t;
+var rows=document.querySelectorAll('#list .item');if(!rows.length)return null;var l=document.getElementById('list').getBoundingClientRect();if(x<l.left||x>l.right)return null;
+for(var i=0;i<rows.length;i++){var b=rows[i].getBoundingClientRect(),m=byId[rows[i].getAttribute('data-id')];if(y<b.bottom){if(m&&m.url===''&&y>b.top+b.height*.25&&y<b.bottom-b.height*.25)return{el:rows[i],into:m.id};return{at:y<b.top+b.height/2?i:i+1,rows:rows}}}return{at:rows.length,rows:rows}}
+document.onmousemove=function(e){if(!drag)return;if(!drag.on){if(Math.abs(e.clientX-drag.x)+Math.abs(e.clientY-drag.y)<6)return;drag.on=true;var c=document.getElementById('carry');c.textContent=byId[drag.id].title||byId[drag.id].addr;c.style.display='block';var r=document.querySelector('#list .item[data-id="'+drag.id+'"]');if(r)r.classList.add('ghost')}
+var c=document.getElementById('carry');c.style.left=(e.clientX+14)+'px';c.style.top=(e.clientY+10)+'px';
+Array.prototype.forEach.call(document.querySelectorAll('.drop'),function(d){d.classList.remove('drop')});var line=document.getElementById('line');line.style.display='none';
+var t=target(e.clientX,e.clientY);drag.t=t;if(!t||document.getElementById('q').value)return;
+if(t.el){t.el.classList.add('drop');return}
+var card=line.parentNode.getBoundingClientRect(),rows=t.rows,y=t.at<rows.length?rows[t.at].getBoundingClientRect().top:rows[rows.length-1].getBoundingClientRect().bottom;line.style.top=(y-card.top-1)+'px';line.style.display='block'};
+document.onmouseup=function(){if(!drag)return;var d=drag;drag=null;document.getElementById('carry').style.display='none';document.getElementById('line').style.display='none';
+if(!d.on||!d.t)return draw();var t=d.t;if(t.into!==undefined){if(t.into===d.id)return draw();go({bm:'move',id:d.id,to:t.into,at:99999});return}
+// the place among the folder's rows, counted without the one carried
+var list=kids(cur),from=list.map(function(m){return m.id}).indexOf(d.id),at=t.at;if(from>=0&&from<at)at--;if(from===at&&byId[d.id].parent===cur)return draw();go({bm:'move',id:d.id,to:cur,at:at})};
+function menu(id,x,y){var m=byId[id],h='';sel=id;
+if(m.url!==''){h+='<a href="#" data-do="open:tab">'+W.newtab+'</a><a href="#" data-do="open:window">'+W.newwindow+'</a><a href="#" data-do="open:private">'+W.private+'</a><hr>'}
+else{h+='<a href="#" data-do="open:here">'+W.openfolder+'</a><a href="#" data-do="all:tab">'+W.openall+'</a><a href="#" data-do="all:window">'+W.openallwindow+'</a><hr>'}
+h+='<a href="#" data-do="edit">'+(m.url!==''?W.edit:W.rename)+'</a><a href="#" data-do="del">'+W.del+'</a><hr><div class="cap">'+W.moveto+'</div>';
+// the folders it may go to (never itself, nor one inside it: those are left out with it)
+var all=[];function walk(p,d){kids(p).forEach(function(k){if(k.url!==''||k.id===id)return;all.push({id:k.id,d:d});if(d<20)walk(k.id,d+1)})}
+['','other'].forEach(function(r){all.push({id:r,d:0});walk(r,1)});
+all.forEach(function(f){h+='<a href="#" data-do="move:'+esc(f.id)+'" style="padding-left:'+(18+f.d*16)+'px">'+(f.id===m.parent?'✓ ':'')+esc(name(f.id))+'</a>'});
+var p=document.getElementById('pop');p.innerHTML=h;p.style.display='block';p.style.left=Math.max(8,Math.min(x-240,window.innerWidth-260))+'px';p.style.top=Math.max(8,Math.min(y,window.innerHeight-p.offsetHeight-8))+'px';
+Array.prototype.forEach.call(p.querySelectorAll('a'),function(a){a.onclick=function(e){e.preventDefault();p.style.display='none';var w=a.getAttribute('data-do').split(':');
+if(w[0]==='open')open(id,w[1]);else if(w[0]==='all')openAll(id,w[1]);else if(w[0]==='edit'){editing=id;draw()}else if(w[0]==='del')del(id);else if(w[0]==='move')go({bm:'move',id:id,to:w.slice(1).join(':'),at:99999})}})}
+document.onclick=function(e){var p=document.getElementById('pop');if(p.style.display==='block'&&!p.contains(e.target))p.style.display='none'};
+document.onkeydown=function(e){if(document.activeElement&&document.activeElement.tagName==='INPUT'){if(e.key==='Enter'){if(editing)save();else if(adding==='mark')add();else if(adding==='folder')go({bm:'folder',parent:cur,name:document.getElementById('af').value})}if(e.key==='Escape'){editing=null;adding=null;draw()}return}
+if(e.key==='Escape'){document.getElementById('pop').style.display='none'}
+if((e.ctrlKey||e.metaKey)&&(e.key==='z'||e.key==='Z')&&D.undo){e.preventDefault();go({bm:'undo'});return}
+if(!sel)return;var list=kids(cur),i=list.map(function(m){return m.id}).indexOf(sel);
+if(e.key==='Delete')del(sel);else if(e.key==='Enter')open(sel,'here');else if(e.key==='F2'){editing=sel;draw()}
+else if((e.key==='ArrowDown'||e.key==='ArrowUp')&&i>=0){var j=i+(e.key==='ArrowDown'?1:-1);if(e.altKey&&j>=0&&j<list.length){go({bm:'move',id:sel,to:cur,at:j});return}if(list[j]){sel=list[j].id;draw()}e.preventDefault()}};
+if(D.edit&&byId[D.edit]){editing=D.edit;sel=D.edit}if(D.adding)adding=D.adding;
+// what was just done, with its undo (Chrome's), for a while; Ctrl+Z undoes it still after
+if(D.undo){var t=document.getElementById('toast');t.className='toast';t.innerHTML='<span>'+esc(D.undo)+'</span><button class="btn" onclick="go({bm:\'undo\'})">'+esc(W.undo)+'</button>';setTimeout(function(){t.style.display='none'},10000)}
+draw();
+</script>
+</body></html>

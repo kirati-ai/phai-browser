@@ -19,6 +19,7 @@ mod download;
 mod gpu;
 mod kinds;
 mod markdown;
+mod marks;
 mod markdown_inline;
 mod page;
 mod passwords;
@@ -88,20 +89,20 @@ fn main() {
         // of a frame takes (Servo drawing, reading its pixels back, the whole window drawn)
         Some("--bench") if args.len() >= 2 => {
             if let Some(s) = std::env::var("PHAI_SCALE").ok().and_then(|s| s.parse::<f32>().ok()) {
-                phai_app::set_scale(s);
+                phai_ui::drawn::set_scale(s);
             }
             let mut b = browser::Browser::open(&args[1]);
-            let _ = phai_app::picture_scaled(&mut b, None);
+            let _ = phai_ui::drawn::picture_scaled(&mut b, None);
             let start = Instant::now();
             while start.elapsed() < Duration::from_secs(8) {
-                phai_app::Program::tick(&mut b);
+                phai_ui::drawn::Program::tick(&mut b);
                 std::thread::sleep(Duration::from_millis(10));
             }
             let _ = page::TIMES.take();
             let (mut window_us, mut windows) = (0u128, 0u32);
             // one canvas and one set of letters kept, as the window keeps them
-            let sc = phai_app::scale();
-            let [fw, fh] = phai_app::Program::form(&b).size;
+            let sc = phai_ui::drawn::scale();
+            let [fw, fh] = phai_ui::drawn::Program::form(&b).size;
             let (pw, ph) = (((fw.max(1) as f32) * sc).round() as usize, ((fh.max(1) as f32) * sc).round() as usize);
             let mut canvas = phai_display::canvas::Canvas::new(pw, ph);
             let mut look = phai_display::look(pw, ph);
@@ -110,13 +111,13 @@ fn main() {
             while start.elapsed() < Duration::from_secs(2) {
                 // a notch every 100 ms, as a hand turns a wheel
                 if Instant::now() >= next_notch {
-                    phai_app::Program::pointer(&mut b, phai_app::Pointer::Wheel(500, 400, 0.0, 48.0));
+                    phai_ui::drawn::Program::pointer(&mut b, phai_ui::drawn::Pointer::Wheel(500, 400, 0.0, 48.0));
                     next_notch += Duration::from_millis(100);
                 }
                 let frame = Instant::now();
-                if phai_app::Program::tick(&mut b) {
+                if phai_ui::drawn::Program::tick(&mut b) {
                     let t = Instant::now();
-                    phai_app::render_at(&mut canvas, &mut look, &mut b, None, sc);
+                    phai_ui::drawn::render_at(&mut canvas, &mut look, &mut b, None, sc);
                     window_us += t.elapsed().as_micros();
                     windows += 1;
                 }
@@ -171,11 +172,11 @@ fn main() {
         Some("--window") if args.len() >= 3 => {
             // PHAI_SCALE=1.5: drawn as on a screen at 150 % (a test of sharpness)
             if let Some(s) = std::env::var("PHAI_SCALE").ok().and_then(|s| s.parse::<f32>().ok()) {
-                phai_app::set_scale(s);
+                phai_ui::drawn::set_scale(s);
             }
             let mut b = browser::Browser::open(&args[2]);
             // the page is laid out at the form's size: draw once so it knows it, then let Servo work
-            let _ = phai_app::picture_scaled(&mut b, None);
+            let _ = phai_ui::drawn::picture_scaled(&mut b, None);
             // the frames ticked, and the window drawn when something changed (at most every 100 ms),
             // as on screen: drawing lays the window out (the page given its size again after a
             // whole-page capture, for one)
@@ -184,9 +185,9 @@ fn main() {
                 let mut drawn = Instant::now();
                 let mut news = false;
                 while start.elapsed() < Duration::from_secs(num(3, 15) as u64) {
-                    news |= phai_app::Program::tick(b);
+                    news |= phai_ui::drawn::Program::tick(b);
                     if news && drawn.elapsed() > Duration::from_millis(100) {
-                        let _ = phai_app::picture_scaled(b, None);
+                        let _ = phai_ui::drawn::picture_scaled(b, None);
                         drawn = Instant::now();
                         news = false;
                     }
@@ -203,36 +204,36 @@ fn main() {
             // (a dialog's, a menu's, a control's, else the page's), `--type WORDS` typed,
             // `--key enter|escape|tab|ctrl+f|f3` pressed
             for w in args.windows(2) {
-                use phai_app::Key;
+                use phai_ui::drawn::Key;
                 match w[0].as_str() {
                     "--click" => {
                         if let Some((x, y)) = w[1].split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))) {
-                            phai_app::click(&mut b, x, y);
+                            phai_ui::drawn::click(&mut b, x, y);
                         }
                     }
                     "--rclick" => {
                         if let Some((x, y)) = w[1].split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))) {
-                            phai_app::click_with(&mut b, x, y, 0x111);
+                            phai_ui::drawn::click_with(&mut b, x, y, 0x111);
                         }
                     }
                     // `--wheel X,Y,NOTCHES`: the wheel turned there (down when NOTCHES > 0)
                     "--wheel" => {
                         let mut it = w[1].split(',').filter_map(|v| v.trim().parse::<f32>().ok());
                         if let (Some(x), Some(y), Some(n)) = (it.next(), it.next(), it.next()) {
-                            phai_app::Program::pointer(&mut b, phai_app::Pointer::Wheel(x as i32, y as i32, 0.0, 48.0 * n));
+                            phai_ui::drawn::Program::pointer(&mut b, phai_ui::drawn::Pointer::Wheel(x as i32, y as i32, 0.0, 48.0 * n));
                         }
                     }
                     // `--drop X,Y,PATH`: a file dropped there from File Explorer
                     "--drop" => {
                         let mut it = w[1].splitn(3, ',');
                         if let (Some(x), Some(y), Some(f)) = (it.next().and_then(|v| v.parse().ok()), it.next().and_then(|v| v.parse().ok()), it.next()) {
-                            phai_app::Program::files_dropped(&mut b, x, y, vec![std::path::PathBuf::from(f)]);
+                            phai_ui::drawn::Program::files_dropped(&mut b, x, y, vec![std::path::PathBuf::from(f)]);
                         }
                     }
                     // `--command back|forward|playpause|...`: a command of the system's (the mouse's
                     // side buttons, a keyboard's media keys)
                     "--command" => {
-                        use phai_app::AppCommand as C;
+                        use phai_ui::drawn::AppCommand as C;
                         let c = match w[1].as_str() {
                             "back" => Some(C::Back),
                             "forward" => Some(C::Forward),
@@ -242,16 +243,16 @@ fn main() {
                             _ => None,
                         };
                         if let Some(c) = c {
-                            phai_app::Program::app_command(&mut b, c);
+                            phai_ui::drawn::Program::app_command(&mut b, c);
                         }
                     }
                     "--dark" => {
-                        phai_app::Program::system_dark(&mut b, w[1] == "1");
+                        phai_ui::drawn::Program::system_dark(&mut b, w[1] == "1");
                     }
                     // `--move X,Y`: the pointer moved there, no button down (a hover)
                     "--move" => {
                         if let Some((x, y)) = w[1].split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))) {
-                            phai_app::Program::pointer(&mut b, phai_app::Pointer::Move(x, y));
+                            phai_ui::drawn::Program::pointer(&mut b, phai_ui::drawn::Pointer::Move(x, y));
                         }
                     }
                     // `--drag X1,Y1,X2,Y2`: the left button pressed at the first point, moved to the
@@ -259,7 +260,7 @@ fn main() {
                     "--drag" => {
                         let v: Vec<i32> = w[1].split(',').filter_map(|v| v.trim().parse().ok()).collect();
                         if let [x1, y1, x2, y2] = v[..] {
-                            use phai_app::{Pointer, Program};
+                            use phai_ui::drawn::{Pointer, Program};
                             b.pointer(Pointer::Move(x1, y1));
                             b.pointer(Pointer::Down(x1, y1, 0x110));
                             for i in 1..=10 {
@@ -275,7 +276,7 @@ fn main() {
                     }
                     "--type" => {
                         for c in w[1].chars() {
-                            phai_app::key(&mut b, Key::Char(c), None);
+                            phai_ui::drawn::key(&mut b, Key::Char(c), None);
                         }
                     }
                     "--key" => {
@@ -288,13 +289,16 @@ fn main() {
                             "home" => Some(Key::Home),
                             "pageup" => Some(Key::PageUp),
                             "pagedown" => Some(Key::PageDown),
+                            "delete" => Some(Key::Delete),
+                            "up" => Some(Key::Up),
+                            "down" => Some(Key::Down),
                             k => match k.strip_prefix("ctrl+shift+") {
                                 Some(c) => c.chars().next().map(|c| Key::Ctrl(c, true)),
                                 None => k.strip_prefix("ctrl+").and_then(|c| c.chars().next()).map(|c| Key::Ctrl(c, false)),
                             },
                         };
                         if let Some(k) = k {
-                            phai_app::key(&mut b, k, None);
+                            phai_ui::drawn::key(&mut b, k, None);
                         }
                     }
                     _ => continue,
@@ -302,15 +306,15 @@ fn main() {
                 wait(&mut b);
             }
             // pages given to print: written beside the picture (OUT-page1.png...), for a test
-            if let Some(p) = phai_app::take_printout() {
+            if let Some(p) = phai_ui::drawn::take_printout() {
                 for (i, (w, h, px)) in p.pages.iter().enumerate() {
                     let f = args[1].replace(".png", &format!("-page{}.png", i + 1));
-                    let _ = phai_app::save_rgba_png(*w, *h, px, std::path::Path::new(&f));
+                    let _ = phai_ui::drawn::save_rgba_png(*w, *h, px, std::path::Path::new(&f));
                 }
                 println!("phai-browser: {} page(s) to print", p.pages.len());
             }
-            let c = phai_app::picture_scaled(&mut b, None);
-            if let Err(e) = phai_app::save_png(&c, std::path::Path::new(&args[1])) {
+            let c = phai_ui::drawn::picture_scaled(&mut b, None);
+            if let Err(e) = phai_ui::drawn::save_png(&c, std::path::Path::new(&args[1])) {
                 fail(&format!("{}: {e}", args[1]));
             }
             println!("phai-browser: the window, {} x {}, at {}", c.w, c.h, b.url());
@@ -319,7 +323,10 @@ fn main() {
         Some("--private") => {
             page::WINDOWED.store(true, std::sync::atomic::Ordering::Relaxed);
             let mut b = browser::Browser::open_as(args.get(1).map(String::as_str).unwrap_or(HOME), true);
-            if let Err(e) = phai_app::run("เว็บ", "phai-browser", &mut b) {
+            for u in args.iter().skip(2).filter(|a| !a.starts_with("--")) {
+                b.open_tab(u);
+            }
+            if let Err(e) = phai_ui::drawn::run("เว็บ", "phai-browser", &mut b) {
                 fail(&e.to_string());
             }
         }
@@ -331,8 +338,9 @@ fn main() {
             // as Chrome: "Who's using Phai Browser?" first when there are profiles to choose from
             // and it is not turned off; else what the settings say to open
             let picker = given.is_none() && !picked && places::profiles().len() > 1 && places::global_setting("picker").as_deref() != Some("0");
+            // every address given, each in a tab (a folder of bookmarks opened in a new window)
             let urls = match given {
-                Some(u) => vec![u.to_string()],
+                Some(_) => args.iter().filter(|a| !a.starts_with("--")).cloned().collect(),
                 None => browser::start_urls(),
             };
             // drawn by the graphics card in the window (PHAI_SOFTWARE=1: off screen, read back)
@@ -344,7 +352,7 @@ fn main() {
             if picker {
                 b.show_profiles();
             }
-            if let Err(e) = phai_app::run("เว็บ", "phai-browser", &mut b) {
+            if let Err(e) = phai_ui::drawn::run("เว็บ", "phai-browser", &mut b) {
                 fail(&e.to_string());
             }
         }

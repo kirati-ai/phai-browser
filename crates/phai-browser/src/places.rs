@@ -249,10 +249,11 @@ pub fn line(p: &Place) -> String {
 pub fn parse(text: &str) -> Vec<Place> {
     text.lines()
         .filter_map(|l| {
-            let mut f = l.splitn(3, '\t');
+            // bookmarks.txt has two more fields (its folder, its id: marks.rs) and folders' lines
+            let mut f = l.split('\t');
             let when = f.next()?.parse().ok()?;
             let url = f.next()?.to_string();
-            (!url.is_empty()).then(|| Place { when, url, title: f.next().unwrap_or("").to_string() })
+            (!url.is_empty() && url != "folder:").then(|| Place { when, url, title: f.next().unwrap_or("").to_string() })
         })
         .collect()
 }
@@ -270,54 +271,6 @@ pub fn add(file: &Path, url: &str, title: &str) -> std::io::Result<()> {
     }
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(file)?;
     f.write_all(line(&Place { when: now(), url: url.to_string(), title: title.to_string() }).as_bytes())
-}
-
-/// Takes every line of `url` out of `file` (a bookmark taken away); the others stay.
-pub fn remove(file: &Path, url: &str) -> std::io::Result<()> {
-    let kept: String = read(file).iter().filter(|p| p.url != url).map(line).collect();
-    std::fs::write(file, kept)
-}
-
-/// Every bookmark in Chrome's profiles on this computer (`Bookmarks` of each profile under
-/// `%LOCALAPPDATA%\Google\Chrome\User Data`): the bookmarks bar's first, in their order, then the
-/// others'; each address once. Folders are walked; their names are not kept.
-pub fn chrome_bookmarks() -> Vec<(String, String)> {
-    let Some(local) = std::env::var_os("LOCALAPPDATA") else { return Vec::new() };
-    let data = PathBuf::from(local).join("Google").join("Chrome").join("User Data");
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&data).into_iter().flatten().flatten().map(|e| e.path().join("Bookmarks")).filter(|p| p.is_file()).collect();
-    files.sort();
-    let mut out: Vec<(String, String)> = Vec::new();
-    for f in files {
-        let Ok(text) = std::fs::read_to_string(&f) else { continue };
-        out.extend(chrome_bookmarks_of(&text));
-    }
-    let mut seen = std::collections::HashSet::new();
-    out.retain(|(u, _)| seen.insert(u.clone()));
-    out
-}
-
-/// The bookmarks in one of Chrome's `Bookmarks` files (JSON): (address, name), the bar's first.
-pub fn chrome_bookmarks_of(json: &str) -> Vec<(String, String)> {
-    fn walk(v: &serde_json::Value, out: &mut Vec<(String, String)>) {
-        match v["type"].as_str() {
-            Some("url") => {
-                if let Some(u) = v["url"].as_str().filter(|u| u.starts_with("http")) {
-                    out.push((u.to_string(), v["name"].as_str().unwrap_or("").to_string()));
-                }
-            }
-            _ => {
-                for c in v["children"].as_array().into_iter().flatten() {
-                    walk(c, out);
-                }
-            }
-        }
-    }
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return Vec::new() };
-    let mut out = Vec::new();
-    for root in ["bookmark_bar", "other", "synced"] {
-        walk(&v["roots"][root], &mut out);
-    }
-    out
 }
 
 /// Whether an address is worth remembering: web pages and files, not Phai Browser's own pages.
@@ -351,7 +304,6 @@ pub fn thai_time(secs: u64) -> String {
 #[derive(Clone, Copy, PartialEq)]
 pub enum List {
     History,
-    Bookmarks,
     Downloads,
 }
 
@@ -362,7 +314,6 @@ pub fn list_page(en: bool, which: List, places: &[Place], most: usize) -> String
     let w = |th: &str, e: &str| if en { e.to_string() } else { th.to_string() };
     let (title, search, empty) = match which {
         List::History => (w("ประวัติ", "History"), w("ค้นหาประวัติ", "Search history"), w("ยังไม่มีประวัติ", "No history yet")),
-        List::Bookmarks => (w("ที่คั่นหน้า", "Bookmarks"), w("ค้นหาที่คั่นหน้า", "Search bookmarks"), w("ยังไม่มีที่คั่นหน้า: กด ☆ บนหน้าที่อยากเก็บไว้", "No bookmarks yet: press ☆ on a page to keep it")),
         List::Downloads => (w("ดาวน์โหลด", "Downloads"), w("ค้นหาไฟล์ที่ดาวน์โหลด", "Search downloads"), w("ยังไม่มีไฟล์ที่ดาวน์โหลด", "No downloads yet")),
     };
     let today = (now() + THAI_HOURS * 3600) / 86400;
@@ -405,7 +356,6 @@ pub fn list_page(en: bool, which: List, places: &[Place], most: usize) -> String
     };
     let here = match which {
         List::History => "history",
-        List::Bookmarks => "bookmarks",
         List::Downloads => "downloads",
     };
     let nav = [
@@ -418,6 +368,55 @@ pub fn list_page(en: bool, which: List, places: &[Place], most: usize) -> String
     .map(|(id, name, icon)| nav_item(&format!("page-nav.html?open={id}"), &name, icon, id == here))
     .collect();
     shell(en, &title, Some(&search), nav, cards)
+}
+
+/// The bookmark manager (Chrome's chrome://bookmarks, pages/bookmarks.html): the folders as a tree,
+/// the one shown `folder`'s bookmarks in order, dragged to move; `edit`: a row opened to be
+/// changed; `adding`: "mark" or "folder", its form open. The page does the showing itself from
+/// the list given it as JSON (thousands of bookmarks: one list, drawn by the folder).
+pub fn manager_page(en: bool, marks: &[crate::marks::Mark], folder: &str, edit: Option<&str>, adding: Option<&str>, undo: &str) -> String {
+    ensure_logo();
+    let w = |th: &str, e: &str| if en { e.to_string() } else { th.to_string() };
+    let list: Vec<serde_json::Value> = marks
+        .iter()
+        .map(|m| {
+            let (fav, letter) = if m.is_folder() {
+                (String::new(), String::new())
+            } else {
+                match host_of(&m.url) {
+                    Some(h) if icon_dir().join(format!("{h}.png")).is_file() => (format!("icons/{h}.png"), String::new()),
+                    Some(h) => (String::new(), h.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()),
+                    None => (String::new(), "·".into()),
+                }
+            };
+            serde_json::json!({"id": m.id, "parent": m.parent, "url": m.url, "title": m.title, "addr": if m.is_folder() { String::new() } else { short_address(&m.url) }, "fav": fav, "letter": letter})
+        })
+        .collect();
+    let words = serde_json::json!({
+        "bar": crate::marks::root_name(crate::marks::BAR, en), "other": crate::marks::root_name(crate::marks::OTHER, en),
+        "name": w("ชื่อ", "Name"), "address": w("ที่อยู่ (URL)", "URL"), "foldername": w("ชื่อโฟลเดอร์", "Folder name"),
+        "save": w("บันทึก", "Save"), "cancel": w("ยกเลิก", "Cancel"), "items": w("รายการ", "items"), "more": w("เพิ่มเติม", "More"),
+        "add": w("+ เพิ่มที่คั่นหน้า", "+ Add bookmark"), "newfolder": w("+ โฟลเดอร์ใหม่", "+ New folder"),
+        "openall": w("เปิดทั้งหมด", "Open all"), "openallwindow": w("เปิดทั้งหมดในหน้าต่างใหม่", "Open all in new window"),
+        "import": w("นำเข้าจาก Chrome", "Import from Chrome"), "found": w("ที่พบ", "Search results"),
+        "nofound": w("ไม่พบที่คั่นหน้าที่ตรงกัน", "No matching bookmarks"), "empty": w("โฟลเดอร์นี้ว่าง: ลากที่คั่นหน้ามาวาง หรือกด + เพิ่มที่คั่นหน้า", "This folder is empty: drag bookmarks here or press + Add bookmark"),
+        "newtab": w("เปิดในแท็บใหม่", "Open in new tab"), "newwindow": w("เปิดในหน้าต่างใหม่", "Open in new window"), "private": w("เปิดในหน้าต่างส่วนตัว", "Open in private window"),
+        "openfolder": w("เปิดโฟลเดอร์", "Open folder"), "edit": w("แก้ไข", "Edit"), "rename": w("เปลี่ยนชื่อ", "Rename"), "del": w("ลบ", "Delete"), "moveto": w("ย้ายไปที่", "Move to"), "undo": w("เลิกทำ", "Undo"),
+    });
+    let data = serde_json::json!({"marks": list, "folder": folder, "words": words, "edit": edit.unwrap_or(""), "adding": adding.unwrap_or(""), "undo": undo});
+    // inside a script: "</" never closes it early (a name may hold anything)
+    let data = data.to_string().replace("</", "<\\/");
+    let nav = [
+        ("history", w("ประวัติ", "History"), ICON_CLOCK),
+        ("bookmarks", w("ที่คั่นหน้า", "Bookmarks"), ICON_BOOKMARK),
+        ("downloads", w("ดาวน์โหลด", "Downloads"), ICON_INSTALL),
+        ("settings", w("การตั้งค่า", "Settings"), ICON_SETTINGS),
+    ]
+    .into_iter()
+    .map(|(id, name, icon)| nav_item(&format!("page-nav.html?open={id}"), &name, icon, id == "bookmarks"))
+    .collect();
+    let v = page_values(en, &w("ที่คั่นหน้า", "Bookmarks")).list("nav", nav).html("search_icon", glyph(ICON_SEARCH, chosen_theme().dim)).text("search", w("ค้นหาที่คั่นหน้า", "Search bookmarks")).html("data", Html::trusted(data));
+    page::fill(PAGE_BOOKMARKS, &v).into_string()
 }
 
 /// The search engines a person may choose (the settings page's list, less "none").
@@ -499,6 +498,7 @@ fn short_address(url: &str) -> String {
 use phai_surface::page::{self, Html, Values};
 const PAGE_STYLE: &str = include_str!("../pages/pages.css");
 const PAGE_SHELL: &str = include_str!("../pages/shell.html");
+const PAGE_BOOKMARKS: &str = include_str!("../pages/bookmarks.html");
 const PAGE_NEWTAB: &str = include_str!("../pages/newtab.html");
 const PAGE_PROFILES: &str = include_str!("../pages/profiles.html");
 const PAGE_CRASHED: &str = include_str!("../pages/crashed.html");
@@ -508,7 +508,7 @@ pub const PAGE_CONSOLE: &str = include_str!("../pages/console.html");
 
 /// Every page file, by name, for the test that checks them.
 #[cfg(test)]
-pub const PAGES: &[(&str, &str)] = &[("shell", PAGE_SHELL), ("newtab", PAGE_NEWTAB), ("profiles", PAGE_PROFILES), ("crashed", PAGE_CRASHED), ("blocked", PAGE_BLOCKED), ("console", PAGE_CONSOLE), ("about", PAGE_ABOUT)];
+pub const PAGES: &[(&str, &str)] = &[("shell", PAGE_SHELL), ("newtab", PAGE_NEWTAB), ("profiles", PAGE_PROFILES), ("crashed", PAGE_CRASHED), ("blocked", PAGE_BLOCKED), ("console", PAGE_CONSOLE), ("about", PAGE_ABOUT), ("bookmarks", PAGE_BOOKMARKS)];
 
 /// The clock's script (pages/clock.js), put inside the pages that show the clock: as a file of its
 /// own the page's reading stopped until it came, and it came after every picture of the page,
@@ -563,7 +563,7 @@ static SYSTEM_DARK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::n
 /// The system's dark as last told ([`tell_system_dark`]), else as Windows says now.
 pub fn system_dark() -> bool {
     match SYSTEM_DARK.load(std::sync::atomic::Ordering::Relaxed) {
-        0 => phai_app::system_dark(),
+        0 => phai_ui::drawn::system_dark(),
         v => v == 2,
     }
 }
@@ -1297,8 +1297,6 @@ mod tests {
         assert_eq!(got.len(), 2);
         assert_eq!(got[1].title, "วิกิพีเดีย สารานุกรมเสรี", "a tab in a title becomes a space");
         assert!(got[0].when > 1_700_000_000);
-        remove(&file, "https://phai-erp.monrak.net/").unwrap();
-        assert_eq!(read(&file).iter().map(|p| p.url.as_str()).collect::<Vec<_>>(), vec!["https://th.wikipedia.org/"], "a bookmark taken away, the other kept");
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(parse("not a place\n12\thttps://a/\t\n"), vec![Place { when: 12, url: "https://a/".into(), title: String::new() }]);
     }
@@ -1307,13 +1305,13 @@ mod tests {
     fn the_page_lists_newest_first_each_once() {
         let p = |when, url: &str, title: &str| Place { when, url: url.into(), title: title.into() };
         let places = [p(1, "https://a/", "A"), p(2, "https://b/?x=1&y=<2>", "B"), p(3, "https://a/", "A again")];
-        let html = list_page(false, List::Bookmarks, &places, 100);
+        let html = list_page(false, List::History, &places, 100);
         let a = html.find("A again").unwrap();
         let b = html.find("<b>B</b>").unwrap();
         assert!(a < b, "newest first");
         assert_eq!(html.matches("href=\"https://a/\"").count(), 1, "each address once");
         assert!(html.contains("https://b/?x=1&amp;y=&lt;2&gt;"), "escaped");
-        assert!(list_page(false, List::Bookmarks, &[], 100).contains("ยังไม่มีที่คั่นหน้า"));
+        assert!(list_page(false, List::History, &[], 100).contains("ยังไม่มีประวัติ"));
         assert!(!worth_keeping("file:///home/x/.local/share/phai-browser/page-history.html") && worth_keeping("https://a/"));
     }
 
@@ -1338,6 +1336,7 @@ mod tests {
             ("profiles", profiles_page(true)),
             ("crashed", crashed_page(false)),
             ("blocked", blocked_page(true)),
+            ("bookmarks", manager_page(false, &bm_sample(), "", None, None, "")),
         ];
         for (name, html) in &filled {
             let left: Vec<String> = page::wanted(html).into_iter().filter(|n| html.contains(&format!("{{{n}}}"))).collect();
@@ -1361,13 +1360,23 @@ mod tests {
         assert_eq!(thousands(12), "12");
     }
 
+    fn bm_sample() -> Vec<crate::marks::Mark> {
+        let mut m = Vec::new();
+        let f = crate::marks::add_folder(&mut m, crate::marks::BAR, "งาน</script><b>");
+        crate::marks::add(&mut m, &f, "https://a.th/?x=1&y=2", "A \"quoted\" </script>");
+        crate::marks::add(&mut m, crate::marks::OTHER, "https://b.th/", "");
+        m
+    }
+
     #[test]
-    fn chrome_s_bookmarks_are_read() {
-        let json = r#"{"roots":{"bookmark_bar":{"type":"folder","children":[{"type":"url","name":"Phai ERP","url":"https://phai-erp.monrak.net/"},{"type":"folder","name":"Thai","children":[{"type":"url","name":"วิกิพีเดีย","url":"https://th.wikipedia.org/"}]}]},"other":{"type":"folder","children":[{"type":"url","name":"x","url":"chrome://settings"},{"type":"url","name":"Monrak","url":"https://monrak.net/"}]}}}"#;
-        let got = chrome_bookmarks_of(json);
-        assert_eq!(got.iter().map(|(u, _)| u.as_str()).collect::<Vec<_>>(), vec!["https://phai-erp.monrak.net/", "https://th.wikipedia.org/", "https://monrak.net/"], "the bar's first, folders walked, chrome:// left");
-        assert_eq!(got[1].1, "วิกิพีเดีย");
-        assert!(chrome_bookmarks_of("not json").is_empty());
+    fn the_manager_page_carries_every_bookmark_safely() {
+        let html = manager_page(true, &bm_sample(), "", Some("x"), None, "ลบ \"A\"");
+        // names that look like markup stay words: nothing ends the page's script early
+        assert_eq!(html.matches("</script>").count(), 1, "only the page's own");
+        assert!(html.contains("A \\\"quoted\\\" <\\/script>"), "kept, escaped for the script");
+        assert!(html.contains("\"parent\":\"other\"") && html.contains("Bookmarks bar") && html.contains("Other bookmarks"));
+        assert!(html.contains("\"edit\":\"x\""));
+        assert!(html.contains("\"undo\":\"ลบ \\\"A\\\"\""), "what can be undone, said");
     }
 
     /// Writes the browser's own pages into `PHAI_BROWSER_HOME` from its history and bookmarks,
@@ -1377,7 +1386,7 @@ mod tests {
     fn own_pages_to_look_at() {
         let dir = folder();
         let _ = write_page("history", &list_page(false, List::History, &read(&dir.join("history.txt")), 1000));
-        let _ = write_page("bookmarks", &list_page(false, List::Bookmarks, &read(&dir.join("bookmarks.txt")), 1000));
+        let _ = write_page("bookmarks", &manager_page(false, &crate::marks::load(), "", None, None, ""));
         let _ = write_page("newtab", &newtab_page(false));
         let get = |k: &str| setting(k).unwrap_or_default();
         let _ = write_page("settings", &settings_page(false, &get, "0.0"));

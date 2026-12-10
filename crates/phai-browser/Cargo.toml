@@ -25,8 +25,10 @@ raw-window-handle = "0.6"
 serde_json = "1"
 dpi = "0.1"
 euclid = "0.22"
-phai-app = { path = "../../../phai-os/crates/phai-app" }
-# the window drawn as phai-app draws it, timed (main.rs --bench)
+# the window: a Studio form Phai draws itself (phai_ui::drawn; phai-app until 2026-12-10, the owner:
+# "เขาจะเลิกใช้ phai-app แล้ว ให้ใช้ phai-ui แทน")
+phai-ui = { path = "../../../phai-studio/crates/phai-ui", default-features = false, features = ["drawn"] }
+# the window drawn as phai-ui draws it, timed (main.rs --bench)
 phai-display = { path = "../../../phai-os/crates/phai-display" }
 phai-surface = { path = "../../../phai-studio/crates/phai-surface" }
 # downloads (download.rs): the HTTPS pieces Servo itself uses, at the versions in Servo's lock

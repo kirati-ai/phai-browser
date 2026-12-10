@@ -5,7 +5,7 @@
 use crate::browser_ui::{clicked, menu_main_for, set_language, BrowserEvents, FORM};
 use crate::page::{self, Page};
 use crate::places;
-use phai_app::{Key, Order, Pointer, Program};
+use phai_ui::drawn::{Key, Order, Pointer, Program};
 use phai_surface::{Chip, Control, Cursor, Dialog, Edit, Form, Live, Menu, MenuItem, Painter, Rect, TabGroup, TabHit, Tabs, Theme};
 
 /// Where Phai Browser's releases are (its setup and SHA-256 on GitHub Releases).
@@ -127,6 +127,17 @@ pub struct Browser {
     last_search: String,
     /// The bookmarks bar shown only while the address box is in use (setting "focus").
     bar_on_focus: bool,
+    /// The bar's chips: the bookmark or folder of each (marks.rs ids), and where each was drawn
+    /// last (a right-click finds its chip there).
+    bar_ids: Vec<String>,
+    bar_rects: Vec<Rect>,
+    /// The bookmark manager's folder shown, and where the bar's folder list opened (its rows of
+    /// folders inside open there in turn).
+    bm_folder: String,
+    bm_menu_at: (i32, i32),
+    /// The bookmarks as they were before the last change, and what it was (the manager's undo,
+    /// Ctrl+Z: one step, as Chrome's).
+    bm_undo: Option<(Vec<crate::marks::Mark>, String)>,
     /// The bar shows (or is opening), and how far it is out now (0 to BAR_H, as it slides).
     bar_open: bool,
     bar_h: f32,
@@ -200,7 +211,7 @@ impl Browser {
 
     /// The window, opening `url`; `private`: a private window (no history kept).
     pub fn open_as(url: &str, private: bool) -> Browser {
-        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), start: None, later: Vec::new(), glide: Glide::default(), zoom_turned: 0.0, zoom_said: None, closed: Vec::new(), last_search: String::new(), bar_on_focus: false, bar_open: false, bar_h: 0.0, bar_from: 0.0, bar_since: None, bar_at: None, bar_pointer: Default::default(), noted_from: None, markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, asking: None, form_asking: None, kept_for: (String::new(), u64::MAX), groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default(), scroll_lit: None, scroll_drag: None, scroll_hold: None };
+        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), start: None, later: Vec::new(), glide: Glide::default(), zoom_turned: 0.0, zoom_said: None, closed: Vec::new(), last_search: String::new(), bar_on_focus: false, bar_ids: Vec::new(), bar_rects: Vec::new(), bm_folder: String::new(), bm_menu_at: (0, 0), bm_undo: None, bar_open: false, bar_h: 0.0, bar_from: 0.0, bar_since: None, bar_at: None, bar_pointer: Default::default(), noted_from: None, markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, asking: None, form_asking: None, kept_for: (String::new(), u64::MAX), groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default(), scroll_lit: None, scroll_drag: None, scroll_hold: None };
         b.bar_refresh();
         // decisions on what sites may use: a private window keeps them in memory only
         crate::permissions::set_private(private);
@@ -246,7 +257,7 @@ impl Browser {
     /// card cannot) off screen and read back.
     fn make_page(&mut self, url: &str, hwnd: Option<isize>) {
         let r = self.page_rect();
-        let s = phai_app::scale();
+        let s = phai_ui::drawn::scale();
         let dev = |v: i32| ((v as f32) * s).round() as u32;
         let private = self.private;
         let made = page::address(url).ok_or_else(|| format!("ที่อยู่นี้ใช้ไม่ได้: {url}")).and_then(|u| match hwnd {
@@ -353,7 +364,8 @@ impl Browser {
     /// The bookmarks bar filled from the bookmarks, and shown or hidden as the settings say
     /// (unset: shown when there are bookmarks).
     fn bar_refresh(&mut self) {
-        let marks = places::read(&places::folder().join("bookmarks.txt"));
+        let all = crate::marks::load();
+        let marks: Vec<&crate::marks::Mark> = crate::marks::children(&all, crate::marks::BAR);
         let mode = places::setting("bookmarks_bar");
         self.bar_on_focus = mode.as_deref() == Some("focus");
         let show = match mode.as_deref() {
@@ -374,13 +386,18 @@ impl Browser {
                 self.live.hidden.insert(id.into());
             }
         }
+        // the bar's bookmarks and folders, in their order (a folder opens a list of its own)
         let chips = marks
             .iter()
             .map(|b| {
+                if b.is_folder() {
+                    return Chip { id: b.id.clone(), words: b.title.clone(), picture: Vec::new(), icon: "folder".into() };
+                }
                 let words = if b.title.trim().is_empty() { page::readable(&b.url) } else { b.title.clone() };
-                Chip { id: b.url.clone(), words, picture: places::icon_of(&b.url), icon: "web".into() }
+                Chip { id: b.id.clone(), words, picture: places::icon_of(&b.url), icon: "web".into() }
             })
             .collect();
+        self.bar_ids = marks.iter().map(|m| m.id.clone()).collect();
         self.live.chips.insert("bookmarks_bar".into(), chips);
     }
 
@@ -717,7 +734,7 @@ impl Browser {
                         file = dir.join(format!("{stem} ({n}).png"));
                         n += 1;
                     }
-                    let words = match phai_app::save_rgba_png(w as u32, h as u32, &all, &file) {
+                    let words = match phai_ui::drawn::save_rgba_png(w as u32, h as u32, &all, &file) {
                         Ok(()) => format!("{}: {}", self.w("บันทึกภาพทั้งหน้าแล้ว", "The whole page saved"), file.display()),
                         Err(e) => format!("{}: {e}", self.w("บันทึกภาพไม่ได้", "Cannot save the picture")),
                     };
@@ -734,7 +751,7 @@ impl Browser {
                     pages.push((w as u32, page_h as u32, px));
                     y += page_h;
                 }
-                phai_app::print_later(phai_app::Printout { title, pages });
+                phai_ui::drawn::print_later(phai_ui::drawn::Printout { title, pages });
                 self.orders.push(Order::Print);
                 true
             }
@@ -899,7 +916,7 @@ Do not send passwords or card numbers.")
             }
             "profiles" => places::profiles_page(en),
             "history" => places::list_page(en, places::List::History, &places::read(&dir.join("history.txt")), 1000),
-            "bookmarks" => places::list_page(en, places::List::Bookmarks, &places::read(&dir.join("bookmarks.txt")), 1000),
+            "bookmarks" => self.bm_html(&self.bm_folder, None, None, false),
             "downloads" => places::list_page(en, places::List::Downloads, &places::files(&crate::download::folder()), 1000),
             "search" if !self.last_search.is_empty() => {
                 places::search_page(en, &self.last_search, &places::read(&dir.join("history.txt")), &places::read(&dir.join("bookmarks.txt")), 50)
@@ -994,6 +1011,11 @@ Do not send passwords or card numbers.")
                     p.load(u);
                 }
             }
+            return true;
+        }
+        if let Some(what) = get("bm") {
+            let what = what.to_string();
+            self.bm_asked(&what, asks);
             return true;
         }
         if let Some(typed) = get("go") {
@@ -1103,18 +1125,7 @@ Do not send passwords or card numbers.")
                 }
                 "import_chrome" => {
                     // Chrome's bookmarks brought over (the bar's first), each address once
-                    let file = places::folder().join("bookmarks.txt");
-                    let have: std::collections::HashSet<String> = places::read(&file).into_iter().map(|b| b.url).collect();
-                    let new: Vec<(String, String)> = places::chrome_bookmarks().into_iter().filter(|(u, _)| !have.contains(u)).collect();
-                    for (u, t) in &new {
-                        let _ = places::add(&file, u, t);
-                    }
-                    if places::setting("bookmarks_bar").is_none() {
-                        let _ = places::set_setting("bookmarks_bar", "1");
-                    }
-                    self.bar_refresh();
-                    let words = format!("{} {}", self.w("นำเข้าที่คั่นหน้าจาก Chrome แล้ว:", "Bookmarks brought from Chrome:"), new.len());
-                    self.say(&words);
+                    self.bm_import();
                 }
                 "profiles" => return self.profiles_page(),
                 // the lists of sites known to harm read again (a list added or changed)
@@ -1178,14 +1189,14 @@ Do not send passwords or card numbers.")
     fn taskbar(&mut self) {
         let parts: Vec<Option<(u64, u64)>> = self.downloads.iter().filter_map(|d| d.part()).collect();
         let p = match (parts.is_empty(), parts.iter().all(Option::is_some)) {
-            (true, _) => phai_app::Progress::None,
+            (true, _) => phai_ui::drawn::Progress::None,
             (false, true) => {
                 let (got, of) = parts.iter().flatten().fold((0u64, 0u64), |(g, o), (a, b)| (g + a, o + b));
-                phai_app::Progress::Part(got as f32 / of.max(1) as f32)
+                phai_ui::drawn::Progress::Part(got as f32 / of.max(1) as f32)
             }
-            (false, false) => phai_app::Progress::Unknown,
+            (false, false) => phai_ui::drawn::Progress::Unknown,
         };
-        phai_app::set_progress(p);
+        phai_ui::drawn::set_progress(p);
         static JUMP: std::sync::Once = std::sync::Once::new();
         if !self.private {
             let en = self.live.english();
@@ -1193,9 +1204,9 @@ Do not send passwords or card numbers.")
                 // its own thread: Windows' shell may take a moment, the window does not wait
                 std::thread::spawn(move || {
                     let w = |th: &str, e: &str| if en { e.to_string() } else { th.to_string() };
-                    phai_app::taskbar::set_jump_list(&[
-                        phai_app::taskbar::Task { words: w("หน้าต่างใหม่", "New window"), args: String::new(), icon: None },
-                        phai_app::taskbar::Task { words: w("หน้าต่างส่วนตัวใหม่", "New private window"), args: "--private".into(), icon: None },
+                    phai_ui::drawn::taskbar::set_jump_list(&[
+                        phai_ui::drawn::taskbar::Task { words: w("หน้าต่างใหม่", "New window"), args: String::new(), icon: None },
+                        phai_ui::drawn::taskbar::Task { words: w("หน้าต่างส่วนตัวใหม่", "New private window"), args: "--private".into(), icon: None },
                     ]);
                 });
             });
@@ -1469,7 +1480,7 @@ Do not send passwords or card numbers.")
                 self.own_page("history", &html);
             }
             "bookmarks" => {
-                let html = places::list_page(self.live.english(), places::List::Bookmarks, &places::read(&dir.join("bookmarks.txt")), 1000);
+                let html = self.bm_html(&self.bm_folder, None, None, false);
                 self.own_page("bookmarks", &html);
             }
             "downloads" => {
@@ -1671,20 +1682,20 @@ impl BrowserEvents for Browser {
         if !places::worth_keeping(&url) {
             return self.say(self.w("หน้านี้คั่นไม่ได้", "This page cannot be bookmarked"));
         }
-        let file = places::folder().join("bookmarks.txt");
-        let words = if places::read(&file).iter().any(|b| b.url == url) {
-            match places::remove(&file, &url) {
-                Ok(()) => self.w("เอาออกจากที่คั่นหน้าแล้ว", "Bookmark removed").to_string(),
-                Err(e) => format!("{}: {e}", self.w("เอาออกไม่ได้", "Cannot remove it")),
-            }
-        } else {
-            match places::add(&file, &url, &title) {
-                Ok(()) => self.w("คั่นหน้านี้แล้ว", "Bookmarked").to_string(),
-                Err(e) => format!("{}: {e}", self.w("คั่นหน้าไม่ได้", "Cannot bookmark it")),
-            }
+        // as Chrome's: kept at once (on the bar), then a list under the star to choose its folder,
+        // edit it or take it away; a page kept already opens that list
+        let mut all = crate::marks::load();
+        let (id, added) = match crate::marks::of_url(&all, &url) {
+            Some(m) => (m.id.clone(), false),
+            None => (crate::marks::add(&mut all, crate::marks::BAR, &url, &title), true),
         };
-        self.say(&words);
-        self.bar_refresh();
+        if added {
+            if let Err(e) = crate::marks::save(&all) {
+                return self.say(&format!("{}: {e}", self.w("คั่นหน้าไม่ได้", "Cannot bookmark it")));
+            }
+            self.bar_refresh();
+        }
+        self.star_menu(&all, &id, added);
     }
 
     fn find_prev(&mut self, _sender: &Control) {
@@ -1751,11 +1762,11 @@ impl Program for Browser {
     }
 
     /// Alt+Left and Alt+Right: back and forward; Alt+Home: the home page (Chrome's).
-    fn alt(&mut self, a: phai_app::Alt) {
+    fn alt(&mut self, a: phai_ui::drawn::Alt) {
         match a {
-            phai_app::Alt::With(Key::Left, false, false) => self.history_step(true),
-            phai_app::Alt::With(Key::Right, false, false) => self.history_step(false),
-            phai_app::Alt::With(Key::Home, false, false) => self.choose("home"),
+            phai_ui::drawn::Alt::With(Key::Left, false, false) => self.history_step(true),
+            phai_ui::drawn::Alt::With(Key::Right, false, false) => self.history_step(false),
+            phai_ui::drawn::Alt::With(Key::Home, false, false) => self.choose("home"),
             _ => {}
         }
     }
@@ -1796,8 +1807,8 @@ impl Program for Browser {
     }
 
     /// The mouse's side buttons and a keyboard's browser keys.
-    fn app_command(&mut self, c: phai_app::AppCommand) -> bool {
-        use phai_app::AppCommand as C;
+    fn app_command(&mut self, c: phai_ui::drawn::AppCommand) -> bool {
+        use phai_ui::drawn::AppCommand as C;
         match c {
             C::Back => self.history_step(true),
             C::Forward => self.history_step(false),
@@ -1964,6 +1975,13 @@ impl Program for Browser {
     fn pointer(&mut self, ev: Pointer) -> bool {
         if let Pointer::Move(x, y) = ev {
             self.bar_pointer.set((x >= 0).then_some((x, y)));
+            // a folder's side menu opened or closed as the pointer passes its row (Studio's
+            // Menu::point; phai-ui's windows do not ask it yet: HANDOFF)
+            if let Some(m) = self.live.menu.as_mut() {
+                if m.point(self.area, x, y) {
+                    return true;
+                }
+            }
         }
         if self.scrollbar_pointer(&ev) {
             return true;
@@ -2019,11 +2037,15 @@ impl Program for Browser {
 
     fn paint(&mut self, p: &mut dyn Painter, area: Rect) {
         self.area = area;
+        // where the bar's chips are, measured as they are drawn (a right-click finds its chip)
+        if let (Some(r), Some(chips)) = (FORM.rect(area, "bookmarks_bar"), self.live.chips.get("bookmarks_bar")) {
+            self.bar_rects = phai_surface::chips::places(p, r, chips);
+        }
         let r = self.page_rect();
         if let Some(page) = &mut self.page {
             // the page drawn at the screen's own resolution (sharp at 150 %): its pixels are the
             // window's units times the scale
-            let s = phai_app::scale();
+            let s = phai_ui::drawn::scale();
             page.set_scale(s);
             // while the whole page is being captured its drawing stays tall
             // while the bookmarks bar slides the page keeps its taller size and only moves (laid
@@ -2052,9 +2074,37 @@ impl Program for Browser {
         p.text(words, 15.0, r.x + 24, r.y + 40, self.live.theme.dim, false);
     }
 
+    /// A right-click on the bookmarks bar: Chrome's menu for the bookmark or folder there, or for
+    /// the bar itself.
+    fn context(&mut self, on: Option<&str>, x: i32, y: i32) -> bool {
+        // the page's control lies under the bar in the form (the bar comes and goes over it): the
+        // bar's own place, as far as it is out now, says whether the press is on it
+        let on_bar = on == Some("bookmarks_bar") || FORM.rect(self.area, "bookmarks_bar").is_some_and(|r| self.bar_h >= 1.0 && Rect::new(r.x, r.y, r.w, self.bar_h as i32).contains(x, y));
+        if !on_bar {
+            return false;
+        }
+        let index = self.bar_rects.iter().position(|r| r.contains(x, y));
+        self.bm_menu_at = (x, y);
+        let id = index.and_then(|i| self.bar_ids.get(i)).cloned();
+        self.bar_menu(id.as_deref());
+        true
+    }
+
     fn chip(&mut self, id: &str, index: usize, middle: bool) {
-        // a bookmark on the bar: opened here, or (middle button) in a new tab
-        let Some(url) = self.live.chips.get(id).and_then(|c| c.get(index)).map(|c| c.id.clone()) else { return };
+        // a bookmark on the bar: opened here, or (middle button) in a new tab; a folder: its list
+        // opens under it (the middle button: all of it in new tabs)
+        let _ = id;
+        let all = crate::marks::load();
+        let Some(m) = self.bar_ids.get(index).and_then(|i| crate::marks::get(&all, i)).cloned() else { return };
+        if m.is_folder() {
+            if middle {
+                return self.bm_open_all(&all, &m.id, "tab");
+            }
+            let r = self.bar_rects.get(index).copied().unwrap_or(Rect::new(0, 108, 0, 0));
+            self.bm_menu_at = (r.x, r.y + r.h + 2);
+            return self.folder_menu(&all, &m.id);
+        }
+        let url = m.url;
         if middle {
             self.open_tab(&url);
         } else if let (Some(p), Some(u)) = (&self.page, page::address(&url)) {
@@ -2119,7 +2169,7 @@ impl Program for Browser {
         let tabs = self.live.tabs.get("tabs").cloned().unwrap_or_default();
         let (_, _, plus) = phai_surface::tabs::layout(r, &tabs);
         let x = plus.right() + 6;
-        let caption = FORM.rect(area, "caption").map(|c| Rect::new(c.x, c.y, c.w - phai_app::WINDOW_BUTTONS, c.h));
+        let caption = FORM.rect(area, "caption").map(|c| Rect::new(c.x, c.y, c.w - phai_ui::drawn::WINDOW_BUTTONS, c.h));
         let mut v = vec![Rect::new(x, r.y, (r.right() - x).max(0), r.h)];
         v.extend(caption.filter(|c| c.w > 0));
         v
@@ -2164,7 +2214,7 @@ impl Program for Browser {
         if id != "address" {
             return;
         }
-        let words = phai_app::win::clipboard_text().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        let words = phai_ui::drawn::win::clipboard_text().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
         // its words say what it will do: an address goes there, other words are searched
         let label = match words.as_deref().map(page::address) {
             Some(Some(_)) if words.as_deref().is_some_and(|w| !w.contains(' ')) => self.w("วางแล้วไป", "Paste and go"),
@@ -2176,8 +2226,11 @@ impl Program for Browser {
 
     fn menu(&mut self, id: &str) {
         use servo::EmbedderControl as C;
+        if let Some(what) = id.strip_prefix("bm:") {
+            return self.bm_menu_chosen(what);
+        }
         if id == "paste_go" {
-            if let Some(words) = phai_app::win::clipboard_text().map(|t| t.replace(['\r', '\n'], " ").trim().to_string()).filter(|t| !t.is_empty()) {
+            if let Some(words) = phai_ui::drawn::win::clipboard_text().map(|t| t.replace(['\r', '\n'], " ").trim().to_string()).filter(|t| !t.is_empty()) {
                 self.live.edits.insert("address".into(), Edit::new(&words));
                 self.go();
             }
@@ -2347,7 +2400,7 @@ impl Program for Browser {
                 // the window not in front: Windows' own notification, as Chrome's; a click on it
                 // brings the window and that site's tab forward
                 let site = crate::permissions::host(&origin);
-                if !phai_app::in_front() && phai_app::notify(self.w("เบราว์เซอร์ไผ่", "Phai Browser"), &format!("{title} · {site}"), &body) {
+                if !phai_ui::drawn::in_front() && phai_ui::drawn::notify(self.w("เบราว์เซอร์ไผ่", "Phai Browser"), &format!("{title} · {site}"), &body) {
                     self.noted_from = Some(origin.clone());
                     continue;
                 }
@@ -2495,6 +2548,399 @@ impl Glide {
     }
 }
 
+/// Bookmarks with folders (marks.rs): the bar's lists and menus, the manager page's asks, the star.
+impl Browser {
+    /// The list of folder `folder` (a chip of the bar's, or a row chosen in one): its bookmarks
+    /// and folders in order, each folder inside opening beside its row as the pointer passes
+    /// (Chrome's), then "open all". Opened from a row deeper than the side menus go, a way back up.
+    fn folder_menu(&mut self, all: &[crate::marks::Mark], folder: &str) {
+        use crate::marks::{get, BAR, OTHER};
+        let mut items = Vec::new();
+        if let Some(f) = get(all, folder).filter(|f| f.parent != BAR) {
+            let up = if f.parent == OTHER { crate::marks::root_name(OTHER, self.live.english()) } else { get(all, &f.parent).map(|p| p.title.clone()).unwrap_or_default() };
+            items.push(MenuItem::new(&format!("bm:folder:{}", f.parent), &format!("‹ {up}")));
+            items.push(MenuItem::line());
+        }
+        let mut room = MENU_ROWS_ALL;
+        items.extend(self.folder_rows_of(all, folder, 0, &mut room));
+        self.open_menu_at(items);
+    }
+
+    /// The rows of folder `folder`'s menu: at most [`MENU_MOST`] of its own, folders inside as side
+    /// menus [`SIDE_DEEPEST`] deep, and `room` rows in all (thousands of bookmarks in hundreds of
+    /// folders: the menus stay small and quick to make; past it a folder's row opens its own list).
+    fn folder_rows_of(&self, all: &[crate::marks::Mark], folder: &str, depth: usize, room: &mut usize) -> Vec<MenuItem> {
+        let inside = crate::marks::children(all, folder);
+        let mut items = Vec::new();
+        for m in inside.iter().take(MENU_MOST) {
+            *room = room.saturating_sub(1);
+            let words = if m.title.trim().is_empty() { page::readable(&m.url) } else { m.title.clone() };
+            items.push(if !m.is_folder() {
+                MenuItem::new(&format!("bm:open:{}", m.id), &words).icon("bookmark")
+            } else if depth < SIDE_DEEPEST && *room > 0 {
+                let sub = self.folder_rows_of(all, &m.id, depth + 1, room);
+                MenuItem::new("", &words).icon("folder").sub(sub)
+            } else {
+                MenuItem::new(&format!("bm:folder:{}", m.id), &words).icon("folder").keys("›")
+            });
+        }
+        if inside.len() > MENU_MOST {
+            items.push(MenuItem::new(&format!("bm:manager_at:{folder}"), &format!("{} ({})", self.w("ดูทั้งหมดในตัวจัดการ", "See all in the manager"), inside.len())).icon("folder"));
+        }
+        if inside.is_empty() {
+            items.push(MenuItem::new("", self.w("(ว่าง)", "(empty)")).off(true));
+        }
+        let n = inside.iter().filter(|m| !m.is_folder()).count();
+        if n > 0 {
+            items.push(MenuItem::line());
+            items.push(MenuItem::new(&format!("bm:all:{folder}:tab"), &format!("{} ({})", self.w("เปิดทั้งหมด", "Open all"), n.min(OPEN_ALL_MOST))));
+            items.push(MenuItem::new(&format!("bm:all:{folder}:window"), self.w("เปิดทั้งหมดในหน้าต่างใหม่", "Open all in new window")));
+            items.push(MenuItem::new(&format!("bm:all:{folder}:private"), self.w("เปิดทั้งหมดในหน้าต่างส่วนตัว", "Open all in private window")));
+        }
+        items
+    }
+
+    /// A menu with its top left at the place kept for it (under a chip, at a right-click).
+    fn open_menu_at(&mut self, items: Vec<MenuItem>) {
+        let (x, y) = self.bm_menu_at;
+        let mut m = Menu::new(items, x + 300, y);
+        m.width = 300;
+        self.live.menu = Some(m);
+    }
+
+    /// The bar's right-click menu: for bookmark or folder `id`, or for the bar itself (None).
+    fn bar_menu(&mut self, id: Option<&str>) {
+        let all = crate::marks::load();
+        let m = id.and_then(|i| crate::marks::get(&all, i)).cloned();
+        let mut items = Vec::new();
+        let into = match &m {
+            Some(m) if m.is_folder() => {
+                let id = &m.id;
+                items.push(MenuItem::new(&format!("bm:all:{id}:tab"), self.w("เปิดทั้งหมด", "Open all")));
+                items.push(MenuItem::new(&format!("bm:all:{id}:window"), self.w("เปิดทั้งหมดในหน้าต่างใหม่", "Open all in new window")));
+                items.push(MenuItem::new(&format!("bm:all:{id}:private"), self.w("เปิดทั้งหมดในหน้าต่างส่วนตัว", "Open all in private window")));
+                items.push(MenuItem::line());
+                items.push(MenuItem::new(&format!("bm:edit:{id}"), self.w("เปลี่ยนชื่อ…", "Rename…")).icon("edit"));
+                items.push(MenuItem::new(&format!("bm:delete:{id}"), self.w("ลบ", "Delete")).icon("delete"));
+                items.push(MenuItem::new(&format!("bm:moveask:{id}"), self.w("ย้ายไปที่…", "Move to…")).icon("folder"));
+                id.clone()
+            }
+            Some(m) => {
+                let id = &m.id;
+                items.push(MenuItem::new(&format!("bm:open:{id}"), self.w("เปิด", "Open")));
+                items.push(MenuItem::new(&format!("bm:tab:{id}"), self.w("เปิดในแท็บใหม่", "Open in new tab")));
+                items.push(MenuItem::new(&format!("bm:window:{id}"), self.w("เปิดในหน้าต่างใหม่", "Open in new window")).icon("window"));
+                items.push(MenuItem::new(&format!("bm:private:{id}"), self.w("เปิดในหน้าต่างส่วนตัว", "Open in private window")));
+                items.push(MenuItem::line());
+                items.push(MenuItem::new(&format!("bm:edit:{id}"), self.w("แก้ไข…", "Edit…")).icon("edit"));
+                items.push(MenuItem::new(&format!("bm:delete:{id}"), self.w("ลบ", "Delete")).icon("delete"));
+                items.push(MenuItem::new(&format!("bm:moveask:{id}"), self.w("ย้ายไปที่…", "Move to…")).icon("folder"));
+                m.parent.clone()
+            }
+            None => crate::marks::BAR.to_string(),
+        };
+        if !items.is_empty() {
+            items.push(MenuItem::line());
+        }
+        items.push(MenuItem::new(&format!("bm:addpage:{into}"), self.w("เพิ่มหน้านี้…", "Add page…")).icon("bookmark"));
+        items.push(MenuItem::new(&format!("bm:newfolder:{into}"), self.w("เพิ่มโฟลเดอร์…", "Add folder…")).icon("folder"));
+        items.push(MenuItem::line());
+        items.push(MenuItem::new("bm:manager", self.w("ตัวจัดการที่คั่นหน้า", "Bookmark manager")).keys("Ctrl+Shift+O"));
+        let mut bar = MenuItem::new("bm:bar", self.w("แสดงแถบที่คั่นหน้า", "Show bookmarks bar")).keys("Ctrl+Shift+B");
+        bar.checked = places::setting("bookmarks_bar").as_deref() != Some("0") && places::setting("bookmarks_bar").as_deref() != Some("focus");
+        items.push(bar);
+        self.open_menu_at(items);
+    }
+
+    /// Where bookmark or folder `id` may go: every folder (never itself or one inside it), its own
+    /// ticked; `head`: rows before them (the star's list).
+    fn folder_rows(&self, all: &[crate::marks::Mark], id: &str) -> Vec<MenuItem> {
+        let en = self.live.english();
+        let parent = crate::marks::get(all, id).map(|m| m.parent.clone()).unwrap_or_default();
+        crate::marks::folders(all)
+            .into_iter()
+            .filter(|(f, _, _)| f.is_empty() || f == crate::marks::OTHER || !crate::marks::within(all, f, id))
+            .take(MENU_MOST)
+            .map(|(f, depth, name)| {
+                let name = if depth == 0 { crate::marks::root_name(&f, en) } else { name };
+                let mut row = MenuItem::new(&format!("bm:moveto:{id}:{f}"), &format!("{}{name}", "    ".repeat(depth))).icon(if depth == 0 { "bookmark" } else { "folder" });
+                row.checked = f == parent;
+                row
+            })
+            .collect()
+    }
+
+    /// The star's list (Chrome's "Bookmark added"): which folder, edit, take away.
+    fn star_menu(&mut self, all: &[crate::marks::Mark], id: &str, added: bool) {
+        let Some(m) = crate::marks::get(all, id).cloned() else { return };
+        let mut items = vec![MenuItem { heading: true, ..MenuItem::new("", if added { self.w("คั่นหน้าแล้ว · เลือกโฟลเดอร์", "Bookmark added · choose its folder") } else { self.w("ที่คั่นหน้า · โฟลเดอร์", "Bookmark · folder") }) }];
+        items.extend(self.folder_rows(all, id));
+        items.push(MenuItem::line());
+        items.push(MenuItem::new(&format!("bm:edit:{id}"), self.w("แก้ไขชื่อและที่อยู่…", "Edit name and URL…")).icon("edit"));
+        items.push(MenuItem::new(&format!("bm:delete:{id}"), self.w("ลบที่คั่นหน้านี้", "Remove this bookmark")).icon("delete"));
+        items.push(MenuItem::new("bm:manager", self.w("ตัวจัดการที่คั่นหน้า", "Bookmark manager")));
+        let _ = m;
+        let r = FORM.rect(self.area, "bookmark").unwrap_or(Rect::new(self.area.w - 80, 42, 30, 30));
+        let mut menu = Menu::new(items, r.x + r.w, r.y + r.h + 4);
+        menu.width = 320;
+        self.live.menu = Some(menu);
+    }
+
+    /// Bookmarks of folder `folder` opened: in tabs here, or in a new (private) window.
+    fn bm_open_all(&mut self, all: &[crate::marks::Mark], folder: &str, how: &str) {
+        let urls: Vec<String> = crate::marks::children(all, folder).into_iter().filter(|m| !m.is_folder()).map(|m| m.url.clone()).take(OPEN_ALL_MOST).collect();
+        if urls.is_empty() {
+            return;
+        }
+        match how {
+            "window" | "private" => self.open_window_with(&urls, how == "private"),
+            _ => {
+                for u in &urls {
+                    self.open_tab(u);
+                }
+            }
+        }
+    }
+
+    /// A new window of its own with these addresses in tabs (private: keeping nothing).
+    fn open_window_with(&mut self, urls: &[String], private: bool) {
+        let Ok(exe) = std::env::current_exe() else { return };
+        let mut c = std::process::Command::new(exe);
+        if private {
+            c.arg("--private");
+        }
+        c.args(urls);
+        if let Err(e) = c.spawn() {
+            self.say(&format!("{}: {e}", self.w("เปิดหน้าต่างใหม่ไม่ได้", "Cannot open a new window")));
+        }
+    }
+
+    /// Kept, the bar drawn again and the manager page (if open) written again.
+    fn bm_keep(&mut self, all: &[crate::marks::Mark]) {
+        if let Err(e) = crate::marks::save(all) {
+            return self.say(&format!("{}: {e}", self.w("บันทึกที่คั่นหน้าไม่ได้", "Cannot save bookmarks")));
+        }
+        self.bar_refresh();
+        self.bm_page_again(None, None);
+    }
+
+    /// A change kept with the way back to before it (`words`: what was done, for the undo).
+    fn bm_changed(&mut self, before: Vec<crate::marks::Mark>, words: String, all: &[crate::marks::Mark]) {
+        self.bm_undo = Some((before, words));
+        self.bm_keep(all);
+    }
+
+    /// The manager page as it is now.
+    /// `fresh`: right after a change (its undo offered).
+    fn bm_html(&self, folder: &str, edit: Option<&str>, adding: Option<&str>, fresh: bool) -> String {
+        let undo = self.bm_undo.as_ref().filter(|_| fresh).map(|u| u.1.as_str()).unwrap_or("");
+        places::manager_page(self.live.english(), &crate::marks::load(), folder, edit, adding, undo)
+    }
+
+    /// The manager page written again as it is now, and the tabs showing it reloaded.
+    fn bm_page_again(&mut self, edit: Option<&str>, adding: Option<&str>) {
+        let html = self.bm_html(&self.bm_folder, edit, adding, edit.is_none() && adding.is_none());
+        if places::write_page("bookmarks", &html).is_ok() {
+            if let Some(p) = &self.page {
+                p.reload_where(|u| own_page_name(u).as_deref() == Some("bookmarks"));
+            }
+        }
+    }
+
+    /// The manager page shown with `edit` open, or the form `adding` in folder `folder`.
+    fn bm_manager(&mut self, folder: &str, edit: Option<&str>, adding: Option<&str>) {
+        self.bm_folder = folder.to_string();
+        let html = self.bm_html(folder, edit, adding, false);
+        // the folder in the address too, so the page shows it (it keeps its folder there)
+        match (places::write_page("bookmarks", &html), &self.page) {
+            (Ok(mut u), Some(p)) => {
+                u.set_fragment(Some(if folder.is_empty() { "bar" } else { folder }));
+                p.load(u);
+            }
+            (Err(e), _) => self.say(&format!("{}: {e}", self.w("เปิดหน้านี้ไม่ได้", "Cannot open this page"))),
+            _ => {}
+        }
+    }
+
+    /// A row of a bookmark menu chosen (`bm:` taken off): what it says.
+    fn bm_menu_chosen(&mut self, what: &str) {
+        let mut all = crate::marks::load();
+        let parts: Vec<&str> = what.splitn(3, ':').collect();
+        let (act, id) = (parts[0], parts.get(1).copied().unwrap_or(""));
+        let url_of = |all: &[crate::marks::Mark]| crate::marks::get(all, id).filter(|m| !m.is_folder()).map(|m| m.url.clone());
+        match act {
+            "open" => {
+                if let (Some(u), Some(p)) = (url_of(&all).and_then(|u| page::address(&u)), &self.page) {
+                    p.load(u);
+                    self.live.focus = None;
+                }
+            }
+            "tab" => {
+                if let Some(u) = url_of(&all) {
+                    self.open_tab(&u);
+                }
+            }
+            "window" | "private" => {
+                if let Some(u) = url_of(&all) {
+                    self.open_window_with(&[u], act == "private");
+                }
+            }
+            "folder" => self.folder_menu(&all, id),
+            "all" => self.bm_open_all(&all, id, parts.get(2).copied().unwrap_or("tab")),
+            "edit" => {
+                let folder = crate::marks::get(&all, id).map(|m| m.parent.clone()).unwrap_or_default();
+                self.bm_manager(&folder, Some(id), None);
+            }
+            "delete" => {
+                let before = all.clone();
+                let name = crate::marks::get(&all, id).map(|m| m.title.clone()).unwrap_or_default();
+                let gone = crate::marks::remove(&mut all, id);
+                self.bm_changed(before, format!("{} \"{name}\"", self.w("ลบ", "Deleted")), &all);
+                if gone > 1 {
+                    self.say(&format!("{} {gone} {}", self.w("ลบแล้ว", "Deleted"), self.w("รายการ", "items")));
+                }
+            }
+            "moveask" => {
+                let mut items = vec![MenuItem { heading: true, ..MenuItem::new("", self.w("ย้ายไปที่", "Move to")) }];
+                items.extend(self.folder_rows(&all, id));
+                self.open_menu_at(items);
+            }
+            "moveto" => {
+                let to = parts.get(2).copied().unwrap_or("");
+                let before = all.clone();
+                if crate::marks::move_to(&mut all, id, to, usize::MAX) {
+                    let words = self.w("ย้ายแล้ว", "Moved").to_string();
+                    self.bm_changed(before, words, &all);
+                }
+            }
+            "addpage" => {
+                let Some(p) = &self.page else { return };
+                let (url, title) = (p.url(), p.title());
+                if !places::worth_keeping(&url) {
+                    return self.say(self.w("หน้านี้คั่นไม่ได้", "This page cannot be bookmarked"));
+                }
+                let before = all.clone();
+                let new = crate::marks::add(&mut all, id, &url, &title);
+                let words = self.w("เพิ่มที่คั่นหน้าแล้ว", "Bookmark added").to_string();
+                self.bm_changed(before, words, &all);
+                self.star_menu(&crate::marks::load(), &new, true);
+            }
+            "newfolder" => self.bm_manager(id, None, Some("folder")),
+            "manager" => self.bm_manager(&self.bm_folder.clone(), None, None),
+            "manager_at" => self.bm_manager(id, None, None),
+            "bar" => self.choose("show_bookmarks_bar"),
+            _ => {}
+        }
+    }
+
+    /// What the manager page asks (`page-nav.html?bm=...`).
+    fn bm_asked(&mut self, what: &str, asks: &[(String, String)]) {
+        let get = |k: &str| asks.iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str());
+        use crate::marks;
+        let mut all = marks::load();
+        let before = all.clone();
+        let id = get("id").unwrap_or("");
+        let name = marks::get(&all, id).map(|m| m.title.clone()).unwrap_or_default();
+        if what == "undo" {
+            if let Some((was, _)) = self.bm_undo.take() {
+                self.bm_keep(&was);
+            }
+            return;
+        }
+        let folder_ok = |all: &[marks::Mark], f: &str| f == marks::BAR || f == marks::OTHER || marks::get(all, f).is_some_and(|m| m.is_folder());
+        match what {
+            "new" => {
+                let parent = get("parent").filter(|p| folder_ok(&all, p)).unwrap_or(marks::BAR).to_string();
+                let Some(u) = get("url").and_then(page::address) else {
+                    return self.say(self.w("ที่อยู่นี้ใช้ไม่ได้", "That URL cannot be used"));
+                };
+                let title = get("title").map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).unwrap_or_else(|| page::readable(u.as_str()));
+                marks::add(&mut all, &parent, u.as_str(), &title);
+                self.bm_folder = parent;
+            }
+            "folder" => {
+                let parent = get("parent").filter(|p| folder_ok(&all, p)).unwrap_or(marks::BAR).to_string();
+                marks::add_folder(&mut all, &parent, get("name").unwrap_or(""));
+                self.bm_folder = parent;
+            }
+            "edit" => {
+                let url = get("url").filter(|u| !u.trim().is_empty()).and_then(page::address).map(|u| u.to_string());
+                if marks::get(&all, id).is_some_and(|m| !m.is_folder()) && url.is_none() {
+                    return self.say(self.w("ที่อยู่นี้ใช้ไม่ได้", "That URL cannot be used"));
+                }
+                marks::edit(&mut all, id, get("title").unwrap_or(""), url.as_deref());
+            }
+            "delete" => {
+                marks::remove(&mut all, id);
+            }
+            "move" => {
+                let to = get("to").unwrap_or("");
+                let at = get("at").and_then(|a| a.parse().ok()).unwrap_or(usize::MAX);
+                if !marks::move_to(&mut all, id, to, at) {
+                    return self.say(self.w("ย้ายไปที่นั่นไม่ได้", "It cannot go there"));
+                }
+            }
+            "open" | "open_all" => {
+                let how = get("how").unwrap_or("tab");
+                if what == "open_all" {
+                    return self.bm_open_all(&all, id, how);
+                }
+                let Some(u) = marks::get(&all, id).filter(|m| !m.is_folder()).map(|m| m.url.clone()) else { return };
+                match how {
+                    "here" => {
+                        if let (Some(p), Some(u)) = (&self.page, page::address(&u)) {
+                            p.load(u);
+                        }
+                    }
+                    "window" | "private" => self.open_window_with(&[u], how == "private"),
+                    _ => self.open_tab(&u),
+                }
+                return;
+            }
+            "import" => {
+                self.bm_folder = get("folder").unwrap_or("").to_string();
+                return self.bm_import();
+            }
+            _ => return,
+        }
+        let words = match what {
+            "new" => self.w("เพิ่มที่คั่นหน้าแล้ว", "Bookmark added").to_string(),
+            "folder" => self.w("เพิ่มโฟลเดอร์แล้ว", "Folder added").to_string(),
+            "edit" => self.w("แก้ไขแล้ว", "Edited").to_string(),
+            "delete" => format!("{} \"{name}\"", self.w("ลบ", "Deleted")),
+            _ => self.w("ย้ายแล้ว", "Moved").to_string(),
+        };
+        self.bm_changed(before, words, &all);
+    }
+
+    /// Chrome's bookmarks brought over with their folders, each address once.
+    fn bm_import(&mut self) {
+        let mut all = crate::marks::load();
+        let before = all.clone();
+        let mut n = 0;
+        for f in crate::marks::chrome_files() {
+            if let Ok(json) = std::fs::read_to_string(&f) {
+                n += crate::marks::import_chrome(&mut all, &json);
+            }
+        }
+        if places::setting("bookmarks_bar").is_none() {
+            let _ = places::set_setting("bookmarks_bar", "1");
+        }
+        let words = format!("{} {n}", self.w("นำเข้าที่คั่นหน้าจาก Chrome แล้ว:", "Bookmarks brought from Chrome:"));
+        self.bm_changed(before, words.clone(), &all);
+        self.say(&words);
+    }
+}
+
+/// A bookmark menu shows at most this many rows (thousands in a folder: the rest in the manager).
+const MENU_MOST: usize = 40;
+/// The rows of a folder's menu and the side menus in it, in all.
+const MENU_ROWS_ALL: usize = 400;
+/// How deep side menus go inside a folder's menu (deeper: a folder's row opens its own list).
+const SIDE_DEEPEST: usize = 6;
+/// "Open all" opens at most this many tabs at once.
+const OPEN_ALL_MOST: usize = 50;
+
 #[cfg(test)]
 mod zoom_wheel_tests {
     use super::zoom_steps;
@@ -2573,7 +3019,7 @@ impl Browser {
             if step == 0 {
                 for xy in std::env::var("PHAI_CLICKS").unwrap_or_default().split_whitespace() {
                     if let Some((x, y)) = xy.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))) {
-                        phai_app::click(self, x, y);
+                        phai_ui::drawn::click(self, x, y);
                     }
                 }
                 NOTCHES.with(|n| n.set(1));
@@ -2599,7 +3045,7 @@ impl Browser {
             let due = (t / 0.1) as u32;
             if NOTCHES.with(|n| n.get()) < due {
                 NOTCHES.with(|n| n.set(due));
-                phai_app::Program::pointer(self, phai_app::Pointer::Wheel(r.x + r.w / 2, r.y + r.h / 2, 0.0, 48.0));
+                phai_ui::drawn::Program::pointer(self, phai_ui::drawn::Pointer::Wheel(r.x + r.w / 2, r.y + r.h / 2, 0.0, 48.0));
             }
         } else if !self.orders.iter().any(|o| matches!(o, Order::Close)) {
             let (frames, paint, read) = page::TIMES.take();
@@ -2880,7 +3326,7 @@ fn ctrl_held() -> bool {
         }
         // VK_CONTROL
         // or two fingers pinching on a touch screen (phai-app holds Ctrl for them)
-        phai_app::mods().1 || unsafe { GetKeyState(0x11) < 0 }
+        phai_ui::drawn::mods().1 || unsafe { GetKeyState(0x11) < 0 }
     }
     #[cfg(not(windows))]
     {
