@@ -1688,3 +1688,9 @@ The owner: "ไปตรวจงานของ phai-browser ให้หน่
   (`Page::reload_where`). The console, warning and crash pages keep what they show. Tried by the
   owner from the menu (to the emerald theme: the new tab followed at once, 20:04): "มันว๊าวมากๆ".
 - The owner: "ถ้ามีขีดสีขาว กลางใบไผ่จะ perfect": the hands keep the leaf's white midrib (not the side veins).
+- The owner: "แต่มันต้องคอยสักระยะนึง ถ้าเร็วกว่านี้จะได้ไหม". Measured (a page sets the time, the new tab shows
+  how long until its last script ran and until its load): **1,400 ms** to its last script, 1,406 to load.
+  The cause: `<script src="icons/phai-clock.js">` stopped the page's reading until it came, and it came
+  after every picture of the page (no clock script: 144 ms). The script is now inside the pages (`{clock}`
+  from `page_values`, a test that nothing in it ends the `<script>` early): **62-166 ms** to the last
+  script, 364-532 ms with every picture.

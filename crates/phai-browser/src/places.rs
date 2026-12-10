@@ -450,10 +450,16 @@ pub const PAGE_CONSOLE: &str = include_str!("../pages/console.html");
 #[cfg(test)]
 pub const PAGES: &[(&str, &str)] = &[("shell", PAGE_SHELL), ("newtab", PAGE_NEWTAB), ("profiles", PAGE_PROFILES), ("crashed", PAGE_CRASHED), ("blocked", PAGE_BLOCKED), ("console", PAGE_CONSOLE), ("about", PAGE_ABOUT)];
 
-/// What every page of the browser's is given: its language, its name, the theme chosen and the look.
+/// The clock's script (pages/clock.js), put inside the pages that show the clock: as a file of its
+/// own the page's reading stopped until it came, and it came after every picture of the page,
+/// a second and more before the page was whole (the owner, 2026-12-10: "ต้องคอยสักระยะนึง").
+const CLOCK_JS: &str = include_str!("../pages/clock.js");
+
+/// What every page of the browser's is given: its language, its name, the theme chosen, the look
+/// and the clock's script.
 pub fn page_values(en: bool, title: &str) -> Values {
     let theme = chosen_theme();
-    Values::new().text("lang", if en { "en" } else { "th" }).text("title", title).html("theme", Html::trusted(theme.page_css())).html("style", Html::trusted(PAGE_STYLE))
+    Values::new().text("lang", if en { "en" } else { "th" }).text("title", title).html("theme", Html::trusted(theme.page_css())).html("style", Html::trusted(PAGE_STYLE)).html("clock", Html::trusted(CLOCK_JS))
 }
 
 /// The program's name for a page's big heading, Thai first (the owner: "ให้ขึ้นชื่อไทยก่อน"):
@@ -584,11 +590,10 @@ pub fn icon_of(url: &str) -> Vec<u8> {
 /// clock is never other than the logo. Written again when the logo or the script changes (their
 /// lengths kept beside them, `phai.logo`).
 fn ensure_logo() {
-    const CLOCK_JS: &str = include_str!("../pages/clock.js");
     let svg = include_str!("../../../assets/phai-browser-logo.svg");
     let mark = icon_dir().join("phai.logo");
     let stamp = format!("{} {}", svg.len(), CLOCK_JS.len());
-    let all_there = ["phai.png", "phai-hand-h.svg", "phai-hand-m.svg", "phai-hand-s.svg", "phai-clock.js"].iter().all(|f| icon_dir().join(f).is_file()) && phai_surface::Theme::ALL.iter().all(|t| icon_dir().join(globe_file(t)).is_file());
+    let all_there = ["phai.png", "phai-hand-h.svg", "phai-hand-m.svg", "phai-hand-s.svg"].iter().all(|f| icon_dir().join(f).is_file()) && phai_surface::Theme::ALL.iter().all(|t| icon_dir().join(globe_file(t)).is_file());
     if std::fs::read_to_string(&mark).ok().as_deref() == Some(stamp.as_str()) && all_there {
         return;
     }
@@ -607,7 +612,8 @@ fn ensure_logo() {
     // the stretched leaves of the first clock
     let _ = std::fs::remove_file(icon_dir().join("phai-leaf.svg"));
     let _ = std::fs::remove_file(icon_dir().join("phai-leaf-plain.svg"));
-    let _ = std::fs::write(icon_dir().join("phai-clock.js"), CLOCK_JS);
+    // the clock's script of versions before it was put inside the pages
+    let _ = std::fs::remove_file(icon_dir().join("phai-clock.js"));
     // the old logo's big picture, which versions before the clock wrote
     let _ = std::fs::remove_file(icon_dir().join("phai-big.png"));
     let _ = std::fs::write(mark, stamp);
@@ -1222,7 +1228,9 @@ mod tests {
             assert!(html.contains("--accent:"), "{name} wears the theme");
         }
         let nt = &filled[4].1;
-        assert!(nt.contains("เบราว์เซอร์<b>ไผ่</b>") && nt.contains("Phai Browser") && nt.contains("แต่ละเว็บแยกกล่อง") && nt.contains("icons/phai-globe-") && nt.contains("icons/phai-clock.js"));
+        assert!(nt.contains("เบราว์เซอร์<b>ไผ่</b>") && nt.contains("Phai Browser") && nt.contains("แต่ละเว็บแยกกล่อง") && nt.contains("icons/phai-globe-") && nt.contains("function turn(el, deg)") && !nt.contains("phai-clock.js"));
+        // the script is put in as it is: nothing in it may end the <script> early
+        assert!(!CLOCK_JS.to_ascii_lowercase().contains("</script") && !CLOCK_JS.contains("<!--"));
         // each icon drawn once as a picture in its colour, and there
         assert!(nt.contains("ui-window-") && nt.contains("-ffffff.png"));
         let shown: Vec<&str> = nt.split("src=\"icons/ui-").skip(1).filter_map(|r| r.split('"').next()).collect();
