@@ -1,0 +1,58 @@
+# Media Source Extensions (MSE) in Phai Browser's Servo
+
+Why: YouTube's pages open (2026-12-11, docs/sites.md) but a video does not play: "เบราว์เซอร์ของคุณเล่นวิดีโอนี้ไม่ได้".
+YouTube (and most video sites: Facebook, TikTok's web, Thai news sites' players) feed their videos through MSE:
+the page fetches pieces of the video itself and appends them to a `SourceBuffer` of a `MediaSource` that a
+`<video>` plays. Servo has none of it (`HTMLMediaElement.webidl`: `MediaStream /*or MediaSource */ or Blob`;
+htmlmediaelement.rs "TODO Step 7.3 ... MediaSource").
+
+Written from the specification (W3C Media Source Extensions, https://w3c.github.io/media-source/), measured by
+WPT's `media-source/` tests against Chrome on this machine, as the other engine work here. Kept as patches to
+Servo in `patches/servo/` (to be offered back), as every change to `servo/`.
+
+## What is here already
+
+- Servo's media is GStreamer (`components/media/backends/gstreamer/player.rs`: `playbin3` with Servo's own
+  `servosrc`, an appsrc fed by the page's fetch), turned on since 2026-12-10 (`media-gstreamer`).
+- The installer carries the parts MSE needs: `gstapp` (appsrc, appsink), `gstmatroska` (WebM), `gstisomp4` (MP4),
+  `gstvpx` and `gstdav1d` (VP9, AV1), `gstopus`, `gstopenh264` and `gstlibav` (H.264, AAC), the parsers.
+  YouTube offers VP9 + Opus in WebM to a browser that says it can play them, so free codecs are enough.
+
+## Steps
+
+**ม1. The objects (script).** WebIDL and DOM: `MediaSource` (readyState, duration, `sourceopen` /
+`sourceended` / `sourceclose`, `addSourceBuffer`, `removeSourceBuffer`, `endOfStream`, `setLiveSeekableRange`,
+static `isTypeSupported` answered from GStreamer's registry for the codecs above), `SourceBuffer` (mode,
+updating, buffered, timestampOffset, appendWindow, `appendBuffer`, `abort`, `remove`, the update events),
+`SourceBufferList`; `URL.createObjectURL(mediaSource)` and the media element's attach / detach (the spec's
+"attaching to a media element"). Done when: WPT's `media-source/` tests of the objects and their events pass as
+far as Chrome's do, with the appends themselves still to come.
+
+**ม2. Appending (parsing).** Each `SourceBuffer` its own small pipeline: appsrc -> parsebin (matroskademux or
+qtdemux) -> an appsink per track, giving the init segment's tracks and the coded frames with their times; the
+spec's coded frame processing (presentation and decode times, groups, `timestampOffset`, the append window),
+buffered ranges, coded frame removal, and the eviction before `QuotaExceededError` (a limit a buffer, as Chrome's
+150 MB of video, 12 MB of audio). Done when: the append and buffered tests of WPT pass as far as Chrome's.
+
+**ม3. Playing.** `servosrc` in an MSE mode with one stream a track (video and audio), the frames of the
+SourceBuffers pushed in as the element plays; seeking within what is buffered and waiting at a gap
+(`waiting`, readyState), `endOfStream` as the media's end, duration changes. Done when: a WebM VP9 + Opus file
+cut into pieces plays and seeks through a page of ours, and the playback tests of WPT pass as far as Chrome's.
+
+**ม4. YouTube.** A video plays with sound, seeks, changes quality, runs 10 minutes without memory growing
+(buffers evicted), the next video plays; Thai captions shown. Then the other sites that use MSE.
+
+## What if
+
+- A page appends faster than it plays, or for hours: eviction keeps each buffer under its limit; nothing grows
+  without bound. An append over the limit with nothing to evict: `QuotaExceededError`, as the spec says.
+- A codec the machine cannot decode: `isTypeSupported` says false, so the page chooses another (never a promise
+  it cannot keep).
+- A page removes the SourceBuffer, the MediaSource, or the element while appending: the pipelines stopped and
+  dropped at once (no thread left running), the events the spec gives.
+- Broken bytes (a fuzzed segment): the append ends with an error (`decode` error on the element), never a panic;
+  the parsers are fuzzed (phai-fuzz, security.md ส7).
+- Many tabs with video: each content process has its own pipelines (a process a site, ส1); a tab in the
+  background keeps its buffers but decodes nothing.
+- Encrypted media (EME, Widevine) is not part of this: it is a paid licence, outside Phai's rule of free parts;
+  YouTube's ordinary videos need none.

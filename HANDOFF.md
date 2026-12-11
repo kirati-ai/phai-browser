@@ -1883,3 +1883,14 @@ markup carried as words; 20,000 history rows). 40 + 11 tests pass.
   after the space a step), Ctrl+Y brought "phai browser" back; right-click: เลิกทำ on, ทำซ้ำ off (nothing forward), the
   rows drawn whole (ำ at their end). A page's address shown after going there lets the steps go (Studio's rule: never back
   over the program's words). Browser tests 45 pass.
+
+## 2026-12-11: YouTube and Shopee looked at again (the owner: "ทำ YouTube กับ Shopee ให้เปิดได้ต่อเลย")
+
+- Tried in the window with a fresh profile (docs/sites.md, 2026-12-11 table): YouTube's home and search now open and
+  are drawn right; a video says the browser cannot play it: Servo has no Media Source Extensions. The plan is
+  docs/mse.md (ม1 the objects, ม2 appending, ม3 playing, ม4 YouTube), from the spec, measured by WPT against Chrome.
+- Shopee sends this browser to its traffic check's page (`verify/traffic/error`): its script probes Firefox's
+  automation (`chrome://juggler/content/Helper.js` loaded in a worker, blocked here as mixed content) because Servo's
+  user agent says Firefox 153. Not a page drawn wrong; making its check take us would mean dressing the browser up
+  for one company's bot check, not a gap in the engine: told the owner, nothing changed.
+- Sanook now opens (Thai, pictures); gov.go.th's name does not resolve at all today (curl too). 10 of 12 open.

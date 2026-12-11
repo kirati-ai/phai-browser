@@ -19,3 +19,18 @@ in one click. Each row: what happened, and when.
 **2026-12-04 count:** 8 of 12 open well (Phai ERP, Thairath, Pantip, rd.go.th, LINE, Kasikorn, Thai
 Wikipedia, Lazada): more than half, as บ1 asks. Not yet: YouTube, Shopee, gov.go.th, Sanook (the
 shell sends these to Firefox in one click). The pictures stay out of git (the sites' own content).
+
+## 2026-12-11: Phai Browser 0.1.3 (Servo with Phai's patches, Windows, release)
+
+The four that did not open on 2026-12-04, tried again in Phai Browser's own window (`--window`, 30-40 s, a fresh
+profile, not signed in):
+
+| Site | 2026-12-11 |
+|---|---|
+| www.youtube.com | **the home page and search open, drawn right** (Thai menus, thumbnails, the filter chips). A video does not play: "เบราว์เซอร์ของคุณเล่นวิดีโอนี้ไม่ได้", because Servo has no Media Source Extensions (`MediaSource`, `SourceBuffer`), which YouTube feeds its videos through. Plan: docs/mse.md |
+| shopee.co.th | sent to its own `verify/traffic/error` page (choose a language): Shopee's traffic check does not take this browser as a person's. Its script probes Firefox's automation (`chrome://juggler/...` in a worker) since Servo says it is Firefox (`rv:153.0 Servo/... Firefox/153.0`). Not a page drawn wrong: what its check wants is Shopee's |
+| www.sanook.com | **opens**: menus, headlines and pictures in Thai, drawn right (one large picture left empty) |
+| www.gov.go.th | the name does not resolve at all today (curl: "Could not resolve host"): the site's, not the browser's |
+
+**2026-12-11 count:** 10 of 12 open (Sanook and YouTube's pages added); YouTube's videos need MSE; Shopee's check
+and gov.go.th's name are on their side.
