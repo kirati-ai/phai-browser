@@ -1765,7 +1765,7 @@ markup carried as words; 20,000 history rows). 40 + 11 tests pass.
   right-click menu. phai-app now gives every `edit`/`textarea` Windows' own (cut, copy, paste, delete, select all,
   with their keys; off when they can do nothing; a password never cut or copied), done as those keys through the
   window's key path. The browser adds Chrome's "วางแล้วไป / Paste and go" (or "วางแล้วค้นหา" for words) after
-  Paste. Seen in the window. Not yet: Undo (Studio's Edit keeps no history yet); copying the whole address gives
+  Paste. Seen in the window. Undo: done 2026-12-11 (below); copying the whole address gives
   the address as shown (example.com/), not Chrome's full https://example.com/.
 - The taskbar (phai-app taskbar.rs, raw COM): downloads' progress on the button (together; a moving bar while
   a size is unknown); a site's notification (allowed) is Windows' own when the window is not in front, a click
@@ -1874,3 +1874,12 @@ markup carried as words; 20,000 history rows). 40 + 11 tests pass.
   on the page: nothing changed. Tests: browser 45 (2 ignored), phai-surface 269, phai-ui drawn 39.
 - Still unlike Chrome: a chip dragged off the bar onto the page or into another window (Chrome opens it there), and a
   link or a tab dragged onto the bar to keep it; Ctrl+Z after a drag on the bar (Chrome has it only in the manager too).
+
+## 2026-12-11: undo in the address box (Studio made able to)
+
+- The owner: "ทำ Undo ในช่องพิมพ์ต่อเลย". Done in Studio for every text box (phai-studio 6c25950: `phai_surface::undo`,
+  phai-ui's `form_key` and the right-click menu); nothing in the browser's code changed.
+- Tried in the window (`--click 400,57 --type "phai browser" --key ctrl+z`): the address box went back to "phai" (the word
+  after the space a step), Ctrl+Y brought "phai browser" back; right-click: เลิกทำ on, ทำซ้ำ off (nothing forward), the
+  rows drawn whole (ำ at their end). A page's address shown after going there lets the steps go (Studio's rule: never back
+  over the program's words). Browser tests 45 pass.
