@@ -26,6 +26,12 @@ struct Trak {
     defaults: Defaults,
     /// Where the next fragment starts when it gives no `tfdt`.
     next: i128,
+    /// The edit list (`elst`): (segment duration in the movie's timescale, media time in the
+    /// track's, -1 for an empty edit).
+    edits: Vec<(u64, i64)>,
+    /// What the edit list moves every time by (ns): leading empty edits forward, the first
+    /// edit's media time back (as Chrome reads it; WPT SourceBuffer-mp4-elst-empty-edit.html).
+    shift: crate::Time,
 }
 
 #[derive(Default)]
@@ -103,10 +109,14 @@ impl Reader {
                         out.push(Segment::Frames(frames));
                     }
                 },
-                _ => {
+                // The other top-level boxes of ISO/IEC 14496-12 and 23009-1 are skipped; any
+                // other type means the bytes are not ISO BMFF (a broken or cut stream), and
+                // skipping a size read from them would swallow what follows.
+                k if TOP_LEVEL.contains(k) => {
                     self.bytes.eat(head);
                     self.skip = size - head as u64;
                 },
+                k => return bad(format!("MP4: a top-level box {:?}", String::from_utf8_lossy(k))),
             }
         }
         Ok(out)
@@ -214,13 +224,15 @@ fn moof(traks: &mut [Trak], all: &[u8], head: usize, mdat: (usize, usize)) -> Re
                     pos = end;
                     let key = t.track.kind == Kind::Audio || (sflags >> 16) & 1 == 0;
                     let pts_ticks = dts + cto as i128;
-                    let start_dts = ticks(dts, t.scale);
+                    let start_dts = ticks(dts, t.scale).saturating_add(t.shift);
                     let pts = ticks(pts_ticks, t.scale);
+                    let length = ticks(pts_ticks + duration as i128, t.scale) - pts;
+                    let pts = pts.saturating_add(t.shift);
                     frames.push(Frame {
                         track: id,
                         pts,
                         dts: start_dts,
-                        duration: ticks(pts_ticks + duration as i128, t.scale) - pts,
+                        duration: length,
                         key,
                         data: Arc::from(&all[start as usize..end as usize]),
                     });
@@ -234,6 +246,12 @@ fn moof(traks: &mut [Trak], all: &[u8], head: usize, mdat: (usize, usize)) -> Re
 }
 
 /// A box's type, size (all of it) and header length; None when the header has not all come.
+/// Top-level boxes a fragmented MP4 stream may carry besides moov and moof.
+const TOP_LEVEL: &[[u8; 4]] = &[
+    *b"ftyp", *b"styp", *b"sidx", *b"ssix", *b"prft", *b"emsg", *b"mdat", *b"free", *b"skip",
+    *b"uuid", *b"meta", *b"meco", *b"pdin", *b"mfra", *b"udta",
+];
+
 fn box_header(b: &[u8]) -> Result<Option<([u8; 4], u64, usize)>, ParseError> {
     if b.len() < 8 {
         return Ok(None);
@@ -358,6 +376,16 @@ fn moov(body: &[u8]) -> Result<(Vec<Trak>, Option<i64>), ParseError> {
         if let Some(d) = trex.get(&t.track.id) {
             t.defaults = d.clone();
         }
+        let mut shift: i128 = 0;
+        for &(length, media) in &t.edits {
+            if media == -1 {
+                shift += ticks(length as i128, scale) as i128;
+            } else {
+                shift -= ticks(media as i128, t.scale) as i128;
+                break;
+            }
+        }
+        t.shift = shift.clamp(-(crate::SECOND as i128) * 86_400, crate::SECOND as i128 * 86_400) as crate::Time;
     }
     Ok((traks, duration.map(|d| ticks(d as i128, scale))))
 }
@@ -366,6 +394,19 @@ fn trak(body: &[u8]) -> Result<Option<Trak>, ParseError> {
     let Some(tkhd) = child(body, b"tkhd")? else { return bad("MP4: a trak without its tkhd") };
     let r = R(tkhd);
     let id = if r.u8(0)? == 1 { r.u32(20)? } else { r.u32(12)? } as u64;
+    let mut edits = Vec::new();
+    if let Some(elst) = child(body, b"edts")?.map(|e| child(e, b"elst")).transpose()?.flatten() {
+        let r = R(elst);
+        let v1 = r.u8(0)? == 1;
+        let n = (r.u32(4)? as usize).min(elst.len() / 12);
+        for i in 0..n {
+            edits.push(if v1 {
+                (r.u64(8 + i * 20)?, r.u64(16 + i * 20)? as i64)
+            } else {
+                (r.u32(8 + i * 12)? as u64, r.i32(12 + i * 12)? as i64)
+            });
+        }
+    }
     let Some(mdia) = child(body, b"mdia")? else { return bad("MP4: a trak without its mdia") };
     let Some(mdhd) = child(mdia, b"mdhd")? else { return bad("MP4: an mdia without its mdhd") };
     let r = R(mdhd);
@@ -402,7 +443,7 @@ fn trak(body: &[u8]) -> Result<Option<Trak>, ParseError> {
                 b"vp08" => (Codec::Vp8, b"vpcC"),
                 b"av01" => (Codec::Av1, b"av1C"),
                 b"encv" => return bad("MP4: encrypted tracks are not played"),
-                _ => return Ok(Some(Trak { track: t, scale: scale.max(1) as u64, defaults: Defaults::default(), next: 0 })),
+                _ => return Ok(Some(Trak { track: t, scale: scale.max(1) as u64, defaults: Defaults::default(), next: 0, edits: edits.clone(), shift: 0 })),
             };
             t.codec = codec;
             if let Some(c) = child(inner, config)? {
@@ -448,7 +489,7 @@ fn trak(body: &[u8]) -> Result<Option<Trak>, ParseError> {
         },
         Kind::Text => {},
     }
-    Ok(Some(Trak { track: t, scale: scale.max(1) as u64, defaults: Defaults::default(), next: 0 }))
+    Ok(Some(Trak { track: t, scale: scale.max(1) as u64, defaults: Defaults::default(), next: 0, edits: edits.clone(), shift: 0 }))
 }
 
 /// ISO 639-2/T packed in 15 bits (three letters of 5 bits, 0x60 added).

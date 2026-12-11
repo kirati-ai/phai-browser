@@ -119,6 +119,12 @@ impl Reader {
             let Some((id, size, head)) = header(self.bytes.get())? else {
                 break;
             };
+            // A child of a Cluster of known size ends inside it: one that runs past its end
+            // means the bytes are broken (a cut or overwritten stream), not a longer element.
+            let past = |end: u64| size.is_none_or(|s| self.pos + head as u64 + s > end);
+            if self.level == Level::Cluster && self.cluster_end.is_some_and(past) {
+                return bad("WebM: an element past the end of its Cluster");
+            }
             match self.level {
                 Level::Top => match id {
                     EBML => {

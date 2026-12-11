@@ -53,8 +53,32 @@ cut into pieces plays and seeks through a page of ours, and the playback tests o
   Memory (both processes): 789 MB at the start, at most 1.1 GB, 950 MB on the next video. YouTube kept everything
   it fetched (buffered 0 to 515 s), under the 150 MB a video buffer: eviction is tested in the crate (an hour of
   appends under a 2 MB quota), not yet seen on YouTube (a longer or 1080p video will reach it).
-- Not yet: WPT's `media-source/` tests against Chrome; a gap in the buffer (`waiting` and readyState while the
-  player has nothing: today GStreamer waits silently); 1080p and above (AV1 has only the Intel GPU's decoder,
+- WPT `media-source/` (98 files, `--wpt ... media-source/ 3`, then `--wpt-chrome` for our failures): 114 of 326
+  subtests at first (33 files never loaded: the element delayed the load event for ever), **329 of 500** now. What
+  made the difference, each in Chrome's way and checked against it:
+  - attach: the element stops delaying the load event, networkState LOADING;
+  - HAVE_METADATA (loadedmetadata, tracks, size) from the initialization segments, not from the player's first frames;
+  - readyState follows the buffered ranges at the current position (none: HAVE_METADATA; not 0.15 s ahead:
+    HAVE_CURRENT_DATA; ended or 10 s ahead: HAVE_ENOUGH_DATA; else HAVE_FUTURE_DATA), after appends, removals,
+    seeks, the end of the stream and as playback goes: `waiting` when a seek or playback reaches no data, `canplay`
+    and `canplaythrough` when it comes (Servo's `waiting` was never fired: its error check was inverted, fixed);
+  - the duration: an InvalidStateError only below the highest presentation start, raised to the highest end inside
+    the last frames; endOfStream with nothing buffered gives 0; `Number.MAX_VALUE` no longer panics GStreamer;
+  - types as the registry says (a `codecs` parameter naming well formed codecs that the format carries; the WPT
+    list is a test in the crate); a codec no one knows in an initialization segment is an append error;
+  - broken bytes are append errors: an MP4 top-level box of no known type, a WebM element past the end of its
+    Cluster (WPT's own files, overwritten as the test does, are tests in the crate);
+  - the MP4 edit list (`elst`): leading empty edits move the track forward, the first edit's media time back
+    (WPT's test.mp4 starts its video at 0.095 s);
+  - eviction keeps the range that plays now and the one after a gap: QuotaExceededError instead of throwing away
+    what was just appended; `abort()` during `remove()` throws; the dedicated media source failure detaches the
+    MediaSource (sourceclose); `SourceBuffer.buffered` is the same object while the ranges hold.
+  Left where Chrome passes and we do not: MSE in dedicated workers (`MediaSourceHandle`, about 60 subtests),
+  `audio/mpeg` and `audio/aac` byte streams (MP3 and ADTS, about 10), Opus and FLAC in MP4 for `isTypeSupported`
+  (4), `activeSourceBuffers` following the selected tracks (2), seeks beyond a lowered duration (3).
+  Chrome fails them too: ManagedMediaSource, `appendEncodedChunks`, the frame-exact tests (they need
+  `createMediaElementSource`), `video/mp4` without codecs for the abort tests.
+- Not yet: 1080p and above (AV1 has only the Intel GPU's decoder,
   `d3d11av1dec`; no `dav1d` in Servo's GStreamer); Thai captions on a Thai video; other sites with MSE.
 - `PHAI_MSE_DEBUG=1`: every append (bytes, frames, ranges), removal, what each track is given, seeks, ends.
 - `--window ... --eval JS` (Phai Browser's test window): a script's answer printed, as used above to read

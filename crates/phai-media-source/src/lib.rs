@@ -182,9 +182,11 @@ pub enum Format {
     Mp4,
 }
 
-/// The type a page gives to `addSourceBuffer` and `isTypeSupported`, read as RFC 6838 / 6381:
-/// the format and the codecs it names (lowercased), or None when it is not a byte stream format
-/// of the registry.
+/// The type a page gives to `addSourceBuffer`, `changeType` and `isTypeSupported`, read as
+/// RFC 6838 / 6381 and the MSE byte stream format registry: the format and the codecs it names
+/// (lowercased), or None when it is not one this reader takes. The registry's WebM and ISO BMFF
+/// formats need a `codecs` parameter naming at least one codec, every codec well formed and one
+/// that format carries, and an `audio/` type names audio codecs only.
 pub fn parse_type(mime: &str) -> Option<(Format, Kind, Vec<String>)> {
     let mut parts = mime.split(';');
     let essence = parts.next()?.trim().to_ascii_lowercase();
@@ -195,40 +197,82 @@ pub fn parse_type(mime: &str) -> Option<(Format, Kind, Vec<String>)> {
         "audio/mp4" => (Format::Mp4, Kind::Audio),
         _ => return None,
     };
-    let mut codecs = Vec::new();
+    let mut codecs: Option<Vec<String>> = None;
     for p in parts {
         let Some((k, v)) = p.split_once('=') else { continue };
         if !k.trim().eq_ignore_ascii_case("codecs") {
             continue;
         }
-        let v = v.trim().trim_matches('"');
-        codecs.extend(
-            v.split(',')
-                .map(|c| c.trim().to_ascii_lowercase())
-                .filter(|c| !c.is_empty()),
-        );
+        let v = v.trim();
+        let v = v.strip_prefix('"').map_or(Some(v), |v| v.strip_suffix('"'))?;
+        let list: Vec<String> = v.split(',').map(|c| c.trim().to_ascii_lowercase()).collect();
+        if list.iter().any(|c| c.is_empty()) {
+            return None;
+        }
+        codecs = Some(list);
+    }
+    let codecs = codecs?;
+    for c in &codecs {
+        let codec = codec_of(c)?;
+        if !carried(format, c, &codec) {
+            return None;
+        }
+        if kind == Kind::Audio && codec_kind(&codec) != Kind::Audio {
+            return None;
+        }
     }
     Some((format, kind, codecs))
+}
+
+fn codec_kind(c: &Codec) -> Kind {
+    match c {
+        Codec::Vp8 | Codec::Vp9 | Codec::Av1 | Codec::H264 | Codec::H265 => Kind::Video,
+        _ => Kind::Audio,
+    }
+}
+
+/// Whether a byte stream format carries a codec (the WebM and ISO BMFF registry entries).
+fn carried(format: Format, name: &str, c: &Codec) -> bool {
+    match format {
+        Format::WebM => matches!(c, Codec::Vp8 | Codec::Vp9 | Codec::Av1 | Codec::Opus | Codec::Vorbis),
+        Format::Mp4 => match c {
+            Codec::Vp9 => name.starts_with("vp09"),
+            Codec::H264 | Codec::H265 | Codec::Av1 | Codec::Aac | Codec::Mp3 | Codec::Opus | Codec::Flac => true,
+            _ => false,
+        },
+    }
+}
+
+fn hex(s: &str, n: usize) -> bool {
+    s.len() == n && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// The codec an RFC 6381 codecs string names (`vp09.00.10.08`, `avc1.4d401e`, `opus`...).
 pub fn codec_of(name: &str) -> Option<Codec> {
     let n = name.to_ascii_lowercase();
-    let head = n.split('.').next().unwrap_or("");
-    Some(match head {
-        "vp8" => Codec::Vp8,
-        "vp9" | "vp09" => Codec::Vp9,
-        "av01" => Codec::Av1,
-        "avc1" | "avc3" => Codec::H264,
-        "hev1" | "hvc1" => Codec::H265,
-        "opus" => Codec::Opus,
-        "vorbis" => Codec::Vorbis,
-        "mp4a" => match n.as_str() {
-            "mp4a.69" | "mp4a.6b" | "mp4a.40.34" => Codec::Mp3,
-            _ => Codec::Aac,
-        },
-        "flac" => Codec::Flac,
-        "mp3" => Codec::Mp3,
+    let parts: Vec<&str> = n.split('.').collect();
+    Some(match parts[..] {
+        ["vp8"] | ["vp8", "0"] => Codec::Vp8,
+        ["vp9"] | ["vp9", "0"] => Codec::Vp9,
+        // vp09.PP.LL.DD[.CC.cp.tc.mc.FF] (VP9's codecs parameter string)
+        ["vp09", ref rest @ ..] if rest.len() >= 3 && rest.iter().all(|p| digits(p)) => Codec::Vp9,
+        // av01.P.LLT.DD[...]
+        ["av01", p, l, d, ..] if digits(p) && l.len() == 3 && digits(&l[..2]) && digits(d) => Codec::Av1,
+        ["avc1" | "avc3", p] if hex(p, 6) => Codec::H264,
+        ["hev1" | "hvc1", _, ..] => Codec::H265,
+        ["opus"] => Codec::Opus,
+        ["vorbis"] => Codec::Vorbis,
+        ["flac"] => Codec::Flac,
+        ["mp3"] => Codec::Mp3,
+        // mp4a.40.N (MPEG-4 audio object types), mp4a.66/.67/.68 (MPEG-2 AAC), mp4a.69/.6b (MP3)
+        ["mp4a", "40", "34"] => Codec::Mp3,
+        ["mp4a", "40", t] if digits(t) && t.len() <= 2 && t != "0" => Codec::Aac,
+        ["mp4a", "66" | "67" | "68"] => Codec::Aac,
+        ["mp4a", "69" | "6b"] => Codec::Mp3,
         _ => return None,
     })
 }
@@ -319,6 +363,35 @@ impl Bytes {
     }
 }
 
+
+#[cfg(test)]
+mod type_tests {
+    use super::*;
+
+    #[test]
+    fn types_as_the_registry_says() {
+        // WPT media-source/mediasource-is-type-supported.html's lists
+        for t in ["video", "video/", "video/webm", "video/webm;", "video/webm;codecs", "video/webm;codecs=",
+            "video/webm;codecs=\"", "video/webm;codecs=\"\"", "video/webm;codecs=\",\"",
+            "audio/webm;aaacodecsbbb=opus", "unsupported_mediatype", "", "xxx", "text/html", "image/jpeg",
+            "audio/webm;codecs=\"vp8\"", "audio/mp4;codecs=\"avc1.4d001e\"", "audio/mp4;codecs=\"vorbis\"",
+            "audio/webm;codecs=\"mp4a.40.2\"", "video/mp4;codecs=\"vp8\"", "video/mp4;codecs=\"vorbis\"",
+            "video/webm;codecs=\"mp4a.40.2\"", "audio/mpeg;codecs=\"mp3\"", "audio/aac;codecs=\"aac\"",
+            "audio/mp4;codecs=\"mp4a\"", "audio/mp4;codecs=\"mp4a.40\"", "audio/mp4;codecs=\"mp4a.40.\"",
+            "audio/mp4;codecs=\"mp4a.67.3\""] {
+            assert!(parse_type(t).is_none(), "{t}");
+        }
+        for t in ["video/webm;codecs=\"vp8\"", "video/webm;codecs=\"vorbis\"", "video/webm;codecs=\"vp8,vorbis\"",
+            "video/webm;codecs=\"vorbis, vp8\"", "AUDIO/WEBM;CODECS=\"vorbis\"", "audio/webm;codecs=vorbis;test=\"6\"",
+            "audio/webm;codecs=\"opus\"", "video/webm;codecs=\"opus\"", "video/mp4;codecs=\"avc1.4d001e\"",
+            "audio/mp4;codecs=\"mp4a.40.2\"", "audio/mp4;codecs=\"mp4a.40.5\"", "audio/mp4;codecs=\"mp4a.67\"",
+            "video/mp4;codecs=\"mp4a.40.2 , avc1.4d001e \"", "audio/mp4;codecs=\"Opus\"", "video/mp4;codecs=\"fLaC\"",
+            "video/webm; codecs=\"vp09.00.10.08\"", "video/mp4; codecs=\"av01.0.05M.08\""] {
+            assert!(parse_type(t).is_some(), "{t}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -335,7 +408,7 @@ mod tests {
         assert_eq!(codec_of("vp09.00.51.08.01.01.01.01.00"), Some(Codec::Vp9));
         assert_eq!(codec_of("av01.0.05M.08"), Some(Codec::Av1));
         assert!(parse_type("video/x-flv").is_none());
-        assert!(parse_type("video/webm").unwrap().2.is_empty());
+        assert!(parse_type("video/webm").is_none(), "the registry wants a codecs parameter");
     }
 
     #[test]

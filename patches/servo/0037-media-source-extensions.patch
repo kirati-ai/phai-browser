@@ -23,7 +23,7 @@ index e72c84e..39a0253 100644
  mod registry_scanner;
  mod render;
 diff --git a/components/media/backends/gstreamer/player.rs b/components/media/backends/gstreamer/player.rs
-index ada73d5..56a1b57 100644
+index ada73d5..f7ae044 100644
 --- a/components/media/backends/gstreamer/player.rs
 +++ b/components/media/backends/gstreamer/player.rs
 @@ -25,7 +25,8 @@ use servo_media_player::context::PlayerGLContext;
@@ -111,15 +111,21 @@ index ada73d5..56a1b57 100644
              return Err(PlayerError::NonSeekableStream);
          }
          if let Some(ref metadata) = self.last_metadata &&
-@@ -289,6 +304,7 @@ impl PlayerInner {
+@@ -288,9 +303,11 @@ impl PlayerInner {
+             return Err(PlayerError::SeekOutOfRange);
          }
  
-         let time = time * 1_000_000_000.;
+-        let time = time * 1_000_000_000.;
++        // (a cast saturates; u64::MAX ns would be NONE and panic: one below it)
++        let time = ((time * 1_000_000_000.) as u64).min(u64::MAX - 1);
 +        self.ended.store(false, Ordering::SeqCst);
          self.player
-             .seek(gstreamer::ClockTime::from_nseconds(time as u64));
+-            .seek(gstreamer::ClockTime::from_nseconds(time as u64));
++            .seek(gstreamer::ClockTime::from_nseconds(time));
          Ok(())
-@@ -402,6 +418,45 @@ impl PlayerInner {
+     }
+ 
+@@ -402,6 +419,45 @@ impl PlayerInner {
              .map_err(|_| PlayerError::SetStreamFailed)
      }
  
@@ -165,7 +171,7 @@ index ada73d5..56a1b57 100644
      fn set_audio_track(&mut self, stream_index: i32, enabled: bool) -> Result<(), PlayerError> {
          self.player
              .set_audio_track(stream_index)
-@@ -674,6 +729,12 @@ impl GStreamerPlayer {
+@@ -674,6 +730,12 @@ impl GStreamerPlayer {
                  })?;
                  "servosrc://".to_value()
              },
@@ -178,7 +184,7 @@ index ada73d5..56a1b57 100644
          };
          player.set_property("uri", &uri);
  
-@@ -682,6 +743,7 @@ impl GStreamerPlayer {
+@@ -682,6 +744,7 @@ impl GStreamerPlayer {
              player.set_video_track_enabled(false);
          }
  
@@ -186,7 +192,7 @@ index ada73d5..56a1b57 100644
          *self.inner.borrow_mut() = Some(Arc::new(Mutex::new(PlayerInner {
              player,
              signal_adapter: signal_adapter.clone(),
-@@ -700,13 +762,17 @@ impl GStreamerPlayer {
+@@ -700,13 +763,17 @@ impl GStreamerPlayer {
              cat: gstreamer::DebugCategory::get("servoplayer").unwrap(),
              enough_data: Arc::new(AtomicBool::new(false)),
              seek_lock: None,
@@ -204,7 +210,7 @@ index ada73d5..56a1b57 100644
              let _ = notify!(observer, PlayerEvent::EndOfStream);
          });
  
-@@ -739,7 +805,11 @@ impl GStreamerPlayer {
+@@ -739,7 +806,11 @@ impl GStreamerPlayer {
  
          let observer = self.observer.clone();
          // Handle `position-update` signal.
@@ -216,7 +222,7 @@ index ada73d5..56a1b57 100644
              if let Some(seconds) = position.map(|p| p.seconds_f64()) {
                  let _ = notify!(observer, PlayerEvent::PositionChanged(seconds));
              }
-@@ -995,6 +1065,16 @@ impl GStreamerPlayer {
+@@ -995,6 +1066,16 @@ impl GStreamerPlayer {
                          });
                          PlayerSource::Stream(media_stream_src)
                      },
@@ -233,7 +239,7 @@ index ada73d5..56a1b57 100644
                  };
  
                  inner.set_src(source);
-@@ -1087,6 +1167,21 @@ impl Player for GStreamerPlayer {
+@@ -1087,6 +1168,21 @@ impl Player for GStreamerPlayer {
      inner_player_proxy!(set_stream, stream, &MediaStreamId, only_stream, bool);
      inner_player_proxy!(set_audio_track, stream_index, i32, enabled, bool);
      inner_player_proxy!(set_video_track, stream_index, i32, enabled, bool);
@@ -388,7 +394,7 @@ index 9c71e32..63cabc9 100644
  servo-tracing = { workspace = true }
  servo-url = { workspace = true }
 diff --git a/components/script/dom/html/embedded_content/htmlmediaelement.rs b/components/script/dom/html/embedded_content/htmlmediaelement.rs
-index 52c2a3f..d4e88f9 100644
+index 52c2a3f..15f79c3 100644
 --- a/components/script/dom/html/embedded_content/htmlmediaelement.rs
 +++ b/components/script/dom/html/embedded_content/htmlmediaelement.rs
 @@ -86,6 +86,8 @@ use crate::dom::html::htmlvideoelement::HTMLVideoElement;
@@ -440,6 +446,15 @@ index 52c2a3f..d4e88f9 100644
              let Some(ref player) = *self.player.borrow() &&
              let Err(error) = player.lock().unwrap().pause()
          {
+@@ -1075,7 +1085,7 @@ impl HTMLMediaElement {
+                 // > to fire an event named waiting at the element.
+                 if was_potentially_playing &&
+                     !self.ended_playback(LoopCondition::Included) &&
+-                    !self.error.get().is_none() &&
++                    self.error.get().is_none() &&
+                     !self.is_paused_for_user_interaction() &&
+                     !self.is_paused_for_in_band_content()
+                 {
 @@ -1618,6 +1628,19 @@ impl HTMLMediaElement {
  
      /// <https://html.spec.whatwg.org/multipage/#concept-media-load-resource>
@@ -460,7 +475,7 @@ index 52c2a3f..d4e88f9 100644
          if let Err(e) = self.create_media_player(&resource) {
              error!("Create media player error {:?}", e);
              self.resource_selection_algorithm_failure_steps(cx);
-@@ -1680,11 +1703,21 @@ impl HTMLMediaElement {
+@@ -1680,11 +1703,39 @@ impl HTMLMediaElement {
                  // Steps 5.remote.2-5.remote.8
                  self.fetch_request(cx, None, None);
              },
@@ -469,6 +484,24 @@ index 52c2a3f..d4e88f9 100644
 +                if source.is_none_or(|s| s.attach(self).is_err()) {
 +                    self.media_source.set(None);
 +                    self.resource_selection_algorithm_failure_steps(cx);
++                } else {
++                    // <https://w3c.github.io/media-source/#mediasource-attach>: the element stops
++                    // delaying the load event (the page's own appends may never come), and the
++                    // resource fetch goes on with networkState LOADING.
++                    // (in a task: this algorithm runs without a mutable context)
++                    self.network_state.set(NetworkState::Loading);
++                    let this = Trusted::new(self);
++                    let generation_id = self.generation_id.get();
++                    self.owner_global()
++                        .task_manager()
++                        .media_element_task_source()
++                        .queue(task!(media_source_attached: move |cx| {
++                            let this = this.root();
++                            if generation_id != this.generation_id.get() {
++                                return;
++                            }
++                            this.delay_load_event(cx, false);
++                        }));
 +                }
 +            },
              Resource::Object => {
@@ -483,7 +516,20 @@ index 52c2a3f..d4e88f9 100644
                              *self.blob_url.borrow_mut() =
                                  Some(ServoUrl::parse(&blob_url.str()).expect("infallible"));
                              self.fetch_request(cx, None, None);
-@@ -1861,8 +1894,11 @@ impl HTMLMediaElement {
+@@ -1762,6 +1813,12 @@ impl HTMLMediaElement {
+                     // Done after running this closure in `fulfill_in_flight_play_promises`.
+                 });
+ 
++                // An attached MediaSource is detached (it closes and its SourceBuffers go, as
++                // Chrome and Firefox do and WPT media-source/mediasource-errors.html expects).
++                if let Some(source) = this.media_source.take() {
++                    source.detach();
++                }
++
+                 // Step 7. Set the element's delaying-the-load-event flag to false. This stops
+                 // delaying the load event.
+                 this.delay_load_event(cx, false);
+@@ -1861,8 +1918,11 @@ impl HTMLMediaElement {
                  current_fetch_context.cancel(CancelReason::Abort);
              }
  
@@ -496,7 +542,31 @@ index 52c2a3f..d4e88f9 100644
  
              // Step 7.4. Forget the media element's media-resource-specific tracks.
              self.AudioTracks(cx).clear();
-@@ -2245,6 +2281,7 @@ impl HTMLMediaElement {
+@@ -2184,6 +2244,23 @@ impl HTMLMediaElement {
+ 
+         self.current_seek_position.set(time);
+ 
++        // MSE "Seeking": readyState follows the data at the new position (none: HAVE_METADATA,
++        // waiting fires, until an append brings it; media_source_buffered_changed).
++        if self.media_source.get().is_some() {
++            let this = Trusted::new(self);
++            let generation_id = self.generation_id.get();
++            self.owner_global()
++                .task_manager()
++                .media_element_task_source()
++                .queue(task!(media_source_seek_without_data: move |cx| {
++                    let this = this.root();
++                    if generation_id != this.generation_id.get() {
++                        return;
++                    }
++                    this.media_source_buffered_changed(cx);
++                }));
++        }
++
+         // Step 12. Wait until the user agent has established whether or not the media data for the
+         // new playback position is available, and, if it is, until it has decoded enough data to
+         // play back that position.
+@@ -2245,6 +2322,7 @@ impl HTMLMediaElement {
                      return Err(());
                  }
              },
@@ -504,7 +574,7 @@ index 52c2a3f..d4e88f9 100644
              _ => StreamType::Seekable,
          };
  
-@@ -2505,6 +2542,17 @@ impl HTMLMediaElement {
+@@ -2505,6 +2583,17 @@ impl HTMLMediaElement {
              return;
          }
  
@@ -522,7 +592,7 @@ index 52c2a3f..d4e88f9 100644
          match self.direction_of_playback() {
              PlaybackDirection::Forwards => self.end_of_playback_in_forwards_direction(cx),
              PlaybackDirection::Backwards => self.end_of_playback_in_backwards_direction(),
-@@ -2702,11 +2750,15 @@ impl HTMLMediaElement {
+@@ -2702,11 +2791,15 @@ impl HTMLMediaElement {
          // in principle infinite), update the duration attribute to the value positive Infinity.
          // Note: The user agent will queue a media element task given the media element to fire an
          // event named durationchange at the element at this point.
@@ -543,7 +613,7 @@ index 52c2a3f..d4e88f9 100644
          self.queue_media_element_task_to_fire_event(atom!("durationchange"));
  
          // Step 5. For video elements, set the videoWidth and videoHeight attributes, and queue a
-@@ -2777,6 +2829,10 @@ impl HTMLMediaElement {
+@@ -2777,6 +2870,10 @@ impl HTMLMediaElement {
      }
  
      fn playback_duration_changed(&self, duration: Option<Duration>) {
@@ -554,7 +624,17 @@ index 52c2a3f..d4e88f9 100644
          let duration = duration.map_or(f64::INFINITY, |duration| duration.as_secs_f64());
  
          if self.duration.get() == duration {
-@@ -2941,13 +2997,21 @@ impl HTMLMediaElement {
+@@ -2894,6 +2991,9 @@ impl HTMLMediaElement {
+             .add(self.current_playback_position.get(), position);
+         self.current_playback_position.set(position);
+         self.official_playback_position.set(position);
++        // With a MediaSource, readyState follows its buffered ranges as playback goes (at the
++        // end of what was appended: HAVE_CURRENT_DATA, waiting, until an append brings more).
++        self.media_source_buffered_changed(cx);
+         // https://html.spec.whatwg.org/multipage/#playing-the-media-resource
+         // > When the current playback position of a media element changes (e.g. due to playback or seeking),
+         // > the user agent must run the time marches on steps.
+@@ -2941,13 +3041,23 @@ impl HTMLMediaElement {
          match *state {
              PlaybackState::Paused => {
                  media_session_playback_state = MediaSessionPlaybackState::Paused;
@@ -563,7 +643,8 @@ index 52c2a3f..d4e88f9 100644
 +                if matches!(
 +                    self.ready_state.get(),
 +                    ReadyState::HaveMetadata | ReadyState::HaveCurrentData
-+                ) {
++                ) && self.media_source.get().is_none()
++                {
                      self.change_ready_state(cx, ReadyState::HaveEnoughData);
                  }
              },
@@ -574,11 +655,12 @@ index 52c2a3f..d4e88f9 100644
 +                if matches!(
 +                    self.ready_state.get(),
 +                    ReadyState::HaveMetadata | ReadyState::HaveCurrentData
-+                ) {
++                ) && self.media_source.get().is_none()
++                {
                      self.change_ready_state(cx, ReadyState::HaveEnoughData);
                  }
              },
-@@ -2971,6 +3035,12 @@ impl HTMLMediaElement {
+@@ -2971,6 +3081,12 @@ impl HTMLMediaElement {
  
      fn seekable(&self) -> TimeRangesContainer {
          let mut seekable = TimeRangesContainer::default();
@@ -591,7 +673,7 @@ index 52c2a3f..d4e88f9 100644
          if let Some(ref player) = *self.player.borrow() {
              let ranges = player.lock().unwrap().seekable();
              for range in ranges {
-@@ -3063,6 +3133,50 @@ impl HTMLMediaElement {
+@@ -3063,6 +3179,103 @@ impl HTMLMediaElement {
          self.show_poster.get()
      }
  
@@ -612,6 +694,59 @@ index 52c2a3f..d4e88f9 100644
 +
 +    /// <https://w3c.github.io/media-source/#duration-change-algorithm>: the media element's
 +    /// duration set, `durationchange` queued; past the new end, the position goes to it.
++    /// The readyState an attached MediaSource's buffered ranges give at the current playback
++    /// position (MSE 3.5.10 / 3.5.8 step 6, with Firefox's and Chrome's measure of "enough"):
++    /// no data there: HAVE_METADATA; data there but not just ahead: HAVE_CURRENT_DATA; the
++    /// stream ended, or 10 s ahead buffered: HAVE_ENOUGH_DATA; else HAVE_FUTURE_DATA.
++    fn media_source_ready_state(&self, source: &MediaSource) -> ReadyState {
++        let position = self.current_playback_position.get();
++        let ranges = source.buffered();
++        // the stream ended and playback is at or past the end of all of it (frames already
++        // given to the player may run a little past a removal): the end of playback, not a stall
++        if source.is_ended() && ranges.last().is_none_or(|&(_, end)| position >= end - 1e-3) {
++            return ReadyState::HaveEnoughData;
++        }
++        let Some(&(_, end)) = ranges
++            .iter()
++            .find(|&&(start, end)| start - 0.25 <= position && position <= end + 1e-3)
++        else {
++            return ReadyState::HaveMetadata;
++        };
++        if source.is_ended() || end - position >= 10.0 {
++            ReadyState::HaveEnoughData
++        } else if end - position >= 0.15 {
++            ReadyState::HaveFutureData
++        } else {
++            ReadyState::HaveCurrentData
++        }
++    }
++
++    /// The buffered ranges or the position changed (an append, a removal, a seek, playback,
++    /// the end of the stream): readyState follows them, firing waiting, canplay and the rest.
++    pub(crate) fn media_source_buffered_changed(&self, cx: &mut JSContext) {
++        let Some(source) = self.media_source.get() else {
++            return;
++        };
++        let state = self.ready_state.get();
++        if state == ReadyState::HaveNothing || self.in_error_state() {
++            return;
++        }
++        let target = self.media_source_ready_state(&source);
++        if target != state {
++            self.change_ready_state(cx, target);
++        }
++    }
++
++    /// <https://w3c.github.io/media-source/#sourcebuffer-init-segment-received> step 7: HAVE_METADATA
++    /// from the initialization segments.
++    pub(crate) fn media_source_metadata(
++        &self,
++        cx: &mut JSContext,
++        metadata: &servo_media::player::metadata::Metadata,
++    ) {
++        self.playback_metadata_updated(cx, metadata);
++    }
++
 +    pub(crate) fn media_source_duration_changed(&self, duration: f64) {
 +        if self.duration.get() == duration || self.duration.get().is_nan() && duration.is_nan() {
 +            return;
@@ -642,7 +777,7 @@ index 52c2a3f..d4e88f9 100644
      pub(crate) fn current_src_url(&self) -> Option<ServoUrl> {
          ServoUrl::parse(&self.current_src.borrow()).ok()
      }
-@@ -3590,7 +3704,11 @@ impl HTMLMediaElementMethods<crate::DomTypeHolder> for HTMLMediaElement {
+@@ -3590,7 +3803,11 @@ impl HTMLMediaElementMethods<crate::DomTypeHolder> for HTMLMediaElement {
      /// <https://html.spec.whatwg.org/multipage/#dom-media-buffered>
      fn Buffered(&self, cx: &mut JSContext) -> DomRoot<TimeRanges> {
          let mut buffered = TimeRangesContainer::default();
@@ -655,7 +790,7 @@ index 52c2a3f..d4e88f9 100644
              let ranges = player.lock().unwrap().buffered();
              for range in ranges {
                  let _ = buffered.add(range.start, range.end);
-@@ -3867,6 +3985,8 @@ impl MicrotaskRunnable for MediaElementMicrotask {
+@@ -3867,6 +4084,8 @@ impl MicrotaskRunnable for MediaElementMicrotask {
  enum Resource {
      Object,
      Url(ServoUrl),
@@ -664,7 +799,7 @@ index 52c2a3f..d4e88f9 100644
  }
  
  #[derive(Debug, MallocSizeOf, PartialEq)]
-@@ -4408,6 +4528,21 @@ impl HTMLMediaElementEventHandler {
+@@ -4408,6 +4627,21 @@ impl HTMLMediaElementEventHandler {
              PlayerEvent::SeekDone(position) => element.playback_seek_done(cx, position),
              PlayerEvent::StateChanged(ref state) => element.playback_state_changed(cx, state),
              PlayerEvent::VideoFrameUpdated => element.playback_video_frame_updated(cx.no_gc()),
@@ -797,10 +932,10 @@ index 4bb54c1..a5ac325 100644
    USVString toJSON();
 diff --git a/components/media/backends/gstreamer/mse_source.rs b/components/media/backends/gstreamer/mse_source.rs
 new file mode 100644
-index 000000000..b143b4be7
+index 0000000..321beb3
 --- /dev/null
 +++ b/components/media/backends/gstreamer/mse_source.rs
-@@ -0,0 +1,430 @@
+@@ -0,0 +1,432 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -1194,6 +1329,8 @@ index 000000000..b143b4be7
 +    pub fn set_duration(&self, duration: Option<f64>) {
 +        let d = duration
 +            .filter(|d| d.is_finite() && *d >= 0.0)
++            // past what a ClockTime holds (u64::MAX ns is NONE, about 584 years): unknown
++            .filter(|d| d * 1e9 < (u64::MAX - 1) as f64)
 +            .map(|d| gstreamer::ClockTime::from_nseconds((d * 1e9) as u64));
 +        for t in self.imp().tracks.lock().unwrap().iter() {
 +            t.appsrc.set_duration(d);
@@ -1233,10 +1370,10 @@ index 000000000..b143b4be7
 +}
 diff --git a/components/script/dom/media/mediasource.rs b/components/script/dom/media/mediasource.rs
 new file mode 100644
-index 000000000..c24c47b56
+index 0000000..2dd41ca
 --- /dev/null
 +++ b/components/script/dom/media/mediasource.rs
-@@ -0,0 +1,646 @@
+@@ -0,0 +1,689 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -1489,8 +1626,45 @@ index 000000000..c24c47b56
 +            .iter()
 +            .all(|b| b.first_init_received());
 +        if all && self.feeds.borrow().is_empty() {
++            // Step 7: HAVE_NOTHING becomes HAVE_METADATA now, from the initialization segments
++            // (the player's own metadata comes only once frames are decoded).
++            self.metadata_from_tracks(cx);
 +            self.start_feeds(cx);
 +        }
++    }
++
++    fn metadata_from_tracks(&self, cx: &mut JSContext) {
++        let Some(element) = self.media_element.get() else {
++            return;
++        };
++        let mut metadata = servo_media::player::metadata::Metadata {
++            duration: None,
++            width: 0,
++            height: 0,
++            format: String::new(),
++            is_seekable: true,
++            video_tracks: Vec::new(),
++            audio_tracks: Vec::new(),
++            is_live: false,
++            title: None,
++        };
++        for b in self.source_buffers.buffers() {
++            for t in b.buffer().tracks.iter() {
++                let t = &t.track;
++                match t.kind {
++                    Kind::Video => {
++                        if metadata.video_tracks.is_empty() {
++                            metadata.width = t.width;
++                            metadata.height = t.height;
++                        }
++                        metadata.video_tracks.push(t.codec.name().to_owned());
++                    },
++                    Kind::Audio => metadata.audio_tracks.push(t.codec.name().to_owned()),
++                    _ => {},
++                }
++            }
++        }
++        element.media_source_metadata(cx, &metadata);
 +    }
 +
 +    fn start_feeds(&self, _cx: &mut JSContext) {
@@ -1660,21 +1834,29 @@ index 000000000..c24c47b56
 +                    .iter()
 +                    .filter_map(|b| b.buffer().highest_end())
 +                    .max();
-+                if let Some(h) = highest {
-+                    self.change_duration(seconds(h));
-+                }
++                // (0 when nothing is buffered)
++                self.change_duration(highest.map_or(0.0, seconds));
 +                // Every track of the player is told its end after its last frame (now, or
 +                // when it next asks for frames).
 +                let n = self.feeds.borrow().len();
 +                for i in 0..n {
 +                    self.pump(i);
 +                }
++                // what was waiting for more data has all of it now
++                self.buffered_changed(cx);
 +            },
 +            Some(e) => {
 +                if let Some(element) = self.media_element.get() {
 +                    element.media_source_error(cx, e == EndOfStreamError::Network);
 +                }
 +            },
++        }
++    }
++
++    /// The buffered ranges changed: the element's readyState follows them.
++    pub(crate) fn buffered_changed(&self, cx: &mut JSContext) {
++        if let Some(element) = self.media_element.get() {
++            element.media_source_buffered_changed(cx);
 +        }
 +    }
 +
@@ -1781,18 +1963,16 @@ index 000000000..c24c47b56
 +        if self.source_buffers.buffers().iter().any(|b| b.updating()) {
 +            return Err(Error::InvalidState(Some("a SourceBuffer is updating".to_owned())));
 +        }
-+        // The duration change algorithm: never below what is buffered.
-+        let highest = self
-+            .source_buffers
-+            .buffers()
-+            .iter()
-+            .filter_map(|b| b.buffer().highest_end())
-+            .max();
-+        if let Some(h) = highest {
++        // The duration change algorithm: never below the start of a buffered frame (an error),
++        // and raised to the end of the buffered ranges when set inside the last frames.
++        let buffers = self.source_buffers.buffers();
++        if let Some(h) = buffers.iter().filter_map(|b| b.buffer().highest_pts()).max() {
 +            if value < seconds(h) {
 +                return Err(Error::InvalidState(Some("the duration is below buffered frames".to_owned())));
 +            }
 +        }
++        let end = buffers.iter().filter_map(|b| b.buffer().highest_end()).max();
++        let value = end.map_or(value, |e| value.max(seconds(e)));
 +        self.change_duration(value);
 +        Ok(())
 +    }
@@ -1885,10 +2065,10 @@ index 000000000..c24c47b56
 +}
 diff --git a/components/script/dom/media/sourcebuffer.rs b/components/script/dom/media/sourcebuffer.rs
 new file mode 100644
-index 000000000..116dd5446
+index 0000000..8f94d5e
 --- /dev/null
 +++ b/components/script/dom/media/sourcebuffer.rs
-@@ -0,0 +1,443 @@
+@@ -0,0 +1,470 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -1935,10 +2115,16 @@ index 000000000..116dd5446
 +    buffer: RefCell<Buffer>,
 +    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-updating>
 +    updating: Cell<bool>,
++    /// The range removal algorithm is running (abort() may not stop it).
++    removing: Cell<bool>,
 +    /// The bytes of the append waiting for its task (the spec's input buffer).
 +    input: DomRefCell<Vec<u8>>,
 +    /// Bumped by abort() and removal, so a queued append or remove does nothing.
 +    generation: Cell<u64>,
++    /// The last `buffered` given out with the ranges it holds: the same object while they
++    /// stay the same (WPT mediasource-buffered.html, as Chrome and Firefox).
++    last_ranges: DomRefCell<Vec<(i64, i64)>>,
++    last_buffered: MutNullableDom<TimeRanges>,
 +}
 +
 +impl SourceBuffer {
@@ -1956,8 +2142,11 @@ index 000000000..116dd5446
 +                media_source: MutNullableDom::new(Some(media_source)),
 +                buffer: RefCell::new(Buffer::new(format, kind)),
 +                updating: Cell::new(false),
++                removing: Cell::new(false),
 +                input: DomRefCell::new(Vec::new()),
 +                generation: Cell::new(0),
++                last_ranges: DomRefCell::new(Vec::new()),
++                last_buffered: MutNullableDom::new(None),
 +            }),
 +            window,
 +        )
@@ -1984,6 +2173,7 @@ index 000000000..116dd5446
 +            self.queue_event(Atom::from("abort"));
 +            self.queue_event(Atom::from("updateend"));
 +        }
++        self.removing.set(false);
 +        self.media_source.set(None);
 +        self.input.borrow_mut().clear();
 +    }
@@ -2099,6 +2289,7 @@ index 000000000..116dd5446
 +                }
 +                if appended.added > 0 {
 +                    source.feeds_changed(self);
++                    source.buffered_changed(cx);
 +                }
 +            },
 +        }
@@ -2138,11 +2329,20 @@ index 000000000..116dd5446
 +    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-buffered>
 +    fn GetBuffered(&self, cx: &mut JSContext) -> Fallible<DomRoot<TimeRanges>> {
 +        let source = self.source()?;
++        let now = self.buffer.borrow().buffered(source.is_ended());
++        if let Some(last) = self.last_buffered.get() {
++            if *self.last_ranges.borrow() == now {
++                return Ok(last);
++            }
++        }
 +        let mut ranges = TimeRangesContainer::default();
-+        for (s, e) in self.buffer.borrow().buffered(source.is_ended()) {
++        for &(s, e) in &now {
 +            let _ = ranges.add(seconds(s), seconds(e));
 +        }
-+        Ok(TimeRanges::new(cx, self.global().as_window(), ranges))
++        let made = TimeRanges::new(cx, self.global().as_window(), ranges);
++        *self.last_ranges.borrow_mut() = now;
++        self.last_buffered.set(Some(&made));
++        Ok(made)
 +    }
 +
 +    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-timestampoffset>
@@ -2243,6 +2443,10 @@ index 000000000..116dd5446
 +        if !source.is_open() {
 +            return Err(Error::InvalidState(Some("the MediaSource is not open".to_owned())));
 +        }
++        // Step 3. If the range removal algorithm is running, throw an InvalidStateError.
++        if self.removing.get() {
++            return Err(Error::InvalidState(Some("a remove() is running".to_owned())));
++        }
 +        // Step 4. If the updating attribute equals true: abort the buffer append.
 +        if self.updating.get() {
 +            self.generation.set(self.generation.get() + 1);
@@ -2298,6 +2502,7 @@ index 000000000..116dd5446
 +        source.open_if_ended(cx);
 +        // The range removal algorithm.
 +        self.updating.set(true);
++        self.removing.set(true);
 +        self.queue_event(Atom::from("updatestart"));
 +        let this = Trusted::new(self);
 +        let generation = self.generation.get();
@@ -2305,14 +2510,16 @@ index 000000000..116dd5446
 +        self.global()
 +            .task_manager()
 +            .media_element_task_source()
-+            .queue(task!(source_buffer_remove: move |_cx| {
++            .queue(task!(source_buffer_remove: move |cx| {
 +                let this = this.root();
 +                if this.generation.get() != generation || !this.updating.get() {
 +                    return;
 +                }
++                this.removing.set(false);
 +                this.buffer.borrow_mut().remove(start, end);
 +                if let Some(source) = this.media_source.get() {
 +                    source.feeds_changed(&this);
++                    source.buffered_changed(cx);
 +                }
 +                this.updating.set(false);
 +                this.queue_event(Atom::from("update"));
@@ -2334,7 +2541,7 @@ index 000000000..116dd5446
 +}
 diff --git a/components/script/dom/media/sourcebufferlist.rs b/components/script/dom/media/sourcebufferlist.rs
 new file mode 100644
-index 000000000..ee7d823af
+index 0000000..ee7d823
 --- /dev/null
 +++ b/components/script/dom/media/sourcebufferlist.rs
 @@ -0,0 +1,111 @@
@@ -2451,7 +2658,7 @@ index 000000000..ee7d823af
 +}
 diff --git a/components/script_bindings/webidls/MediaSource.webidl b/components/script_bindings/webidls/MediaSource.webidl
 new file mode 100644
-index 000000000..1b5952f6e
+index 0000000..1b5952f
 --- /dev/null
 +++ b/components/script_bindings/webidls/MediaSource.webidl
 @@ -0,0 +1,28 @@
@@ -2485,7 +2692,7 @@ index 000000000..1b5952f6e
 +};
 diff --git a/components/script_bindings/webidls/SourceBuffer.webidl b/components/script_bindings/webidls/SourceBuffer.webidl
 new file mode 100644
-index 000000000..25b6c305c
+index 0000000..25b6c30
 --- /dev/null
 +++ b/components/script_bindings/webidls/SourceBuffer.webidl
 @@ -0,0 +1,26 @@
@@ -2517,7 +2724,7 @@ index 000000000..25b6c305c
 +};
 diff --git a/components/script_bindings/webidls/SourceBufferList.webidl b/components/script_bindings/webidls/SourceBufferList.webidl
 new file mode 100644
-index 000000000..2e1f805bf
+index 0000000..2e1f805
 --- /dev/null
 +++ b/components/script_bindings/webidls/SourceBufferList.webidl
 @@ -0,0 +1,13 @@

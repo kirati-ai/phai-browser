@@ -362,6 +362,14 @@ impl Buffer {
     /// 3.5.7: the first initialization segment makes the track buffers; later ones must have
     /// as many tracks of each kind, matched by kind when there is one of it, else by id.
     fn init(&mut self, init: &InitSegment) -> Result<(), AppendError> {
+        // 3.5.7: an audio or video codec the user agent cannot play is an append error.
+        if let Some(t) = init
+            .tracks
+            .iter()
+            .find(|t| t.kind != Kind::Text && matches!(t.codec, crate::Codec::Other(_)))
+        {
+            return Err(AppendError::Tracks(format!("a track of codec {}", t.codec.name())));
+        }
         if !self.first_init {
             self.tracks = init.tracks.iter().cloned().map(TrackBuffer::new).collect();
             self.first_init = true;
@@ -552,14 +560,22 @@ impl Buffer {
                 return true;
             }
         }
-        // after now: from the furthest group of pictures back, not the one playing next
+        // after now: only ranges past the one that plays now (or next, when now is in a gap),
+        // from the furthest back. What plays next and what the page has just appended there is
+        // never thrown away for new bytes: the append fails with QuotaExceededError instead,
+        // as Chrome does, and the page waits until playback frees room.
+        let ranges = self.buffered(false);
+        let keep_until = ranges
+            .iter()
+            .find(|r| r.1 > now)
+            .map_or(Time::MAX, |r| r.1);
         let last = self
             .tracks
             .iter()
             .filter_map(|b| b.highest_end.or_else(|| b.frames.values().map(|f| f.end()).max()))
             .max()
             .unwrap_or(0);
-        let after: Vec<Time> = keys.iter().rev().copied().filter(|&k| k > now.saturating_add(crate::SECOND)).collect();
+        let after: Vec<Time> = keys.iter().rev().copied().filter(|&k| k >= keep_until).collect();
         for k in after {
             self.remove(k, last.saturating_add(1));
             if self.bytes() + incoming <= self.quota {
@@ -599,6 +615,26 @@ impl Buffer {
     pub fn highest_end(&self) -> Option<Time> {
         self.tracks.iter().filter_map(|b| b.ranges.last().map(|r| r.1)).max()
     }
+
+    /// The highest presentation time of any frame (the duration may not be set below it).
+    pub fn highest_pts(&self) -> Option<Time> {
+        self.tracks.iter().filter_map(TrackBuffer::highest_pts).max()
+    }
+}
+
+impl TrackBuffer {
+    /// The highest presentation time of its frames. Frames are kept by decode time and a frame's
+    /// presentation time is at most `pts_after` past it, so only the last few are looked at.
+    pub fn highest_pts(&self) -> Option<Time> {
+        let mut best: Option<Time> = None;
+        for (&(dts, _), f) in self.frames.iter().rev() {
+            if best.is_some_and(|b| dts.saturating_add(self.pts_after) < b) {
+                break;
+            }
+            best = Some(best.map_or(f.pts, |b| b.max(f.pts)));
+        }
+        best
+    }
 }
 
 #[cfg(test)]
@@ -606,6 +642,17 @@ mod tests {
     use super::*;
     use crate::webm::write::*;
     use crate::{mp4, Codec, SECOND};
+
+    #[test]
+    fn highest_pts_is_the_last_frames_start() {
+        let mut b = webm();
+        assert_eq!(b.highest_pts(), None);
+        b.append(&init()).unwrap();
+        // video every 40 ms (the last at 960), audio every 20 ms (the last at 980)
+        b.append(&cluster(0, 1000, true)).unwrap();
+        assert_eq!(b.highest_pts(), Some(ms(980)));
+        assert_eq!(b.highest_end(), Some(ms(1000)));
+    }
 
     fn ms(t: Time) -> Time {
         t * 1_000_000
@@ -710,12 +757,23 @@ mod tests {
         // room for one more second: the oldest second goes
         assert!(b.evict(ms(10_500), size / 20));
         assert_eq!(b.buffered(false)[0].0, ms(1000));
-        // more than all that is before now: after it goes too, never [10, 11)
+        // all that is before now
         assert!(b.evict(ms(10_500), size / 2));
         let r = b.buffered(false);
-        assert!(r[0].0 <= ms(10_000) && r.last().unwrap().1 >= ms(11_000), "{r:?}");
-        // more than all of it
-        assert!(!b.evict(ms(10_500), size * 2));
+        assert_eq!(r, vec![(ms(10_000), ms(20_000))]);
+        // the range that plays now is never evicted: QuotaExceededError
+        let left = b.bytes();
+        assert!(!b.evict(ms(10_500), size));
+        assert_eq!(b.bytes(), left);
+        // a range after a gap goes, from the furthest back
+        b.append(&cluster(30_000, 1000, true)).unwrap();
+        b.append(&cluster(40_000, 1000, true)).unwrap();
+        b.quota = b.bytes();
+        assert!(b.evict(ms(10_500), size / 20));
+        assert_eq!(b.buffered(false), vec![(ms(10_000), ms(20_000)), (ms(30_000), ms(31_000))]);
+        // now in a gap: the range after it plays next and stays
+        assert!(!b.evict(ms(25_000), size));
+        assert_eq!(b.buffered(false)[1], (ms(30_000), ms(31_000)));
     }
 
     #[test]

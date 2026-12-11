@@ -1913,3 +1913,18 @@ markup carried as words; 20,000 history rows). 40 + 11 tests pass.
   volume, full screen).
 - Next: WPT `media-source/` against Chrome; a gap in the buffer (`waiting`); AV1/1080p (no dav1d: asks for a
   download); Thai captions; other MSE sites; emoji in a tab's title drawn as boxes.
+
+## 2026-12-11: WPT media-source against Chrome (the owner: "Run WPT next")
+
+- 114 of 326 subtests at first, 329 of 500 now (more files run to their end, so more subtests are counted). Each fix
+  was checked against Chrome's result for the same file (`--wpt-chrome`); the list is in docs/mse.md "Where it
+  stands". In Servo (patches/servo/0037, regenerated): attach stops delaying the load event; HAVE_METADATA from the
+  initialization segments; readyState follows the buffered ranges (`waiting`, `canplay`, `canplaythrough`); Servo's
+  `waiting` check was inverted (never fired, for every `<video>`); duration rules; failure detaches the MediaSource;
+  `abort()` during `remove()`; the same `buffered` object; GStreamer no longer panics on a huge duration or seek.
+  In crates/phai-media-source (now 25 + 5 tests, the last ones on WPT's own files when servo/ is there): types as
+  the registry says, unknown codecs and broken bytes are errors, the MP4 edit list, eviction keeps what plays.
+- Tried again after: tests/mse (two buffers, MP4, seek, replay) and YouTube (Big Buck Bunny 720p60, seek to 300 s)
+  play as before.
+- Next where Chrome passes: MSE in workers, `audio/mpeg` and ADTS byte streams, `activeSourceBuffers` by selected
+  track, Opus/FLAC in MP4, seeking past a lowered duration.
