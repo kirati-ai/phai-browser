@@ -284,6 +284,12 @@ fn main() {
                             phai_ui::drawn::drag(&mut b, (x1, y1), (x2, y2), 10, v.get(4) != Some(&"go"));
                         }
                     }
+                    // `--eval JS`: the script's answer in the looked-at tab, printed
+                    // ("phai-browser eval: ..."), then the wait as after every step
+                    "--eval" => {
+                        let answer = b.ask(&w[1], Duration::from_secs(10));
+                        println!("phai-browser eval: {}", answer.as_deref().unwrap_or("(no answer in 10 s)"));
+                    }
                     "--type" => {
                         for c in w[1].chars() {
                             phai_ui::drawn::key(&mut b, Key::Char(c), None);

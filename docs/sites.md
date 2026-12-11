@@ -27,10 +27,10 @@ profile, not signed in):
 
 | Site | 2026-12-11 |
 |---|---|
-| www.youtube.com | **the home page and search open, drawn right** (Thai menus, thumbnails, the filter chips). A video does not play: "เบราว์เซอร์ของคุณเล่นวิดีโอนี้ไม่ได้", because Servo has no Media Source Extensions (`MediaSource`, `SourceBuffer`), which YouTube feeds its videos through. Plan: docs/mse.md |
+| www.youtube.com | **the home page and search open, drawn right** (Thai menus, thumbnails, the filter chips). **Videos play** since MSE (docs/mse.md, the same day): VP9 + Opus with sound and YouTube's captions, seeking, the quality changed while playing (480p to 720p60), a 10-minute video played whole, the next video started by YouTube. A video's title with an emoji shows boxes in the tab (the tab's font) |
 | shopee.co.th | sent to its own `verify/traffic/error` page (choose a language): Shopee's traffic check does not take this browser as a person's. Its script probes Firefox's automation (`chrome://juggler/...` in a worker) since Servo says it is Firefox (`rv:153.0 Servo/... Firefox/153.0`). Not a page drawn wrong: what its check wants is Shopee's |
 | www.sanook.com | **opens**: menus, headlines and pictures in Thai, drawn right (one large picture left empty) |
 | www.gov.go.th | the name does not resolve at all today (curl: "Could not resolve host"): the site's, not the browser's |
 
-**2026-12-11 count:** 10 of 12 open (Sanook and YouTube's pages added); YouTube's videos need MSE; Shopee's check
+**2026-12-11 count:** 10 of 12 open (Sanook and YouTube's pages added); YouTube's videos play (MSE); Shopee's check
 and gov.go.th's name are on their side.

@@ -42,6 +42,24 @@ cut into pieces plays and seeks through a page of ours, and the playback tests o
 **ม4. YouTube.** A video plays with sound, seeks, changes quality, runs 10 minutes without memory growing
 (buffers evicted), the next video plays; Thai captions shown. Then the other sites that use MSE.
 
+## Where it stands (2026-12-11)
+
+- ม1-ม3 done and tried in the window (tests/mse: `play.html` with `?one=1`, `?mp4=1`, `?seek=N`, `?replay=1`,
+  `?sound=1`; `plain.html` the same file without MSE; `controls.html` the engine's own controls). The parsing is
+  Phai's own crate, not GStreamer's demuxers as ม2 first said: frames are kept by the SourceBuffer, as the spec's
+  track buffers are, and pushed to the player from there.
+- ม4 YouTube: a video plays with sound and captions to its end, the next one starts; seek; quality changed while
+  playing (VP9 244 at 480p to 302 at 720p60); Big Buck Bunny's 10 min 34 s at 720p60 played whole in real time.
+  Memory (both processes): 789 MB at the start, at most 1.1 GB, 950 MB on the next video. YouTube kept everything
+  it fetched (buffered 0 to 515 s), under the 150 MB a video buffer: eviction is tested in the crate (an hour of
+  appends under a 2 MB quota), not yet seen on YouTube (a longer or 1080p video will reach it).
+- Not yet: WPT's `media-source/` tests against Chrome; a gap in the buffer (`waiting` and readyState while the
+  player has nothing: today GStreamer waits silently); 1080p and above (AV1 has only the Intel GPU's decoder,
+  `d3d11av1dec`; no `dav1d` in Servo's GStreamer); Thai captions on a Thai video; other sites with MSE.
+- `PHAI_MSE_DEBUG=1`: every append (bytes, frames, ranges), removal, what each track is given, seeks, ends.
+- `--window ... --eval JS` (Phai Browser's test window): a script's answer printed, as used above to read
+  `<video>` and YouTube's `getStatsForNerds()`.
+
 ## How it is built (2026-12-11)
 
 - **`crates/phai-media-source`** (Phai's own, in git, tested on its own: `cargo test -p phai-media-source`):

@@ -1894,3 +1894,22 @@ markup carried as words; 20,000 history rows). 40 + 11 tests pass.
   user agent says Firefox 153. Not a page drawn wrong; making its check take us would mean dressing the browser up
   for one company's bot check, not a gap in the engine: told the owner, nothing changed.
 - Sanook now opens (Thai, pictures); gov.go.th's name does not resolve at all today (curl too). 10 of 12 open.
+
+## 2026-12-11: Media Source Extensions; YouTube's videos play (the owner: "เริ่ม เลย หมดทุก ย")
+
+- docs/mse.md "Where it stands" has it all. ม1-ม3: `MediaSource`, `SourceBuffer`, `SourceBufferList` in Servo
+  (patches/servo/0037), the byte streams, coded frame processing and eviction in `crates/phai-media-source`
+  (Phai's own, MIT, 25 tests), fed to GStreamer by `servomsesrc`. Tried with tests/mse's pages (WebM two buffers or
+  one, fragmented MP4 H.264/AAC: play, seek, end, play again).
+- Found on the way, in Servo for every `<video>`: `ended` never came (the last frame is before the duration), and
+  after it the position jumped to 0 (GstPlay seeks back when paused at its end); `update_media_state` paused a playing
+  player each time it ran (YouTube stopped at 4-7 s). All fixed in 0037. A seek reaching one pad of the MSE source
+  goes to every track (decodebin3 sends it to one).
+- ม4: YouTube plays (sound, captions, seek, 480p to 720p60, a 10-minute video whole, the next video). Memory 789 MB to
+  at most 1.1 GB over 10 minutes (both processes), YouTube keeping what it fetched under the 150 MB quota.
+- main.rs: `--eval JS` in the test window prints a script's answer (browser.rs `Browser::ask`).
+- docs/phai-video.md: for phai-os's `phai-video` (the owner: "เขียนบอกให้มันมา copy code ไปใช้เลย"): what of
+  phai-media-source it can take and how. `<video controls>` already has the engine's bar (play, seek, time, sound,
+  volume, full screen).
+- Next: WPT `media-source/` against Chrome; a gap in the buffer (`waiting`); AV1/1080p (no dav1d: asks for a
+  download); Thai captions; other MSE sites; emoji in a tab's title drawn as boxes.

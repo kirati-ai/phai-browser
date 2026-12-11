@@ -1263,6 +1263,21 @@ Do not send passwords or card numbers.")
         }
     }
 
+    /// `--eval JS` (tests): what a script gives in the looked-at tab, the browser working until it
+    /// answers or `limit` passes.
+    pub(crate) fn ask(&mut self, js: &str, limit: std::time::Duration) -> Option<String> {
+        let got: std::rc::Rc<std::cell::RefCell<Option<String>>> = Default::default();
+        let g = got.clone();
+        self.page.as_ref()?.eval(js, move |s| *g.borrow_mut() = Some(s));
+        let start = std::time::Instant::now();
+        while got.borrow().is_none() && start.elapsed() < limit {
+            phai_ui::drawn::Program::tick(self);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let answer = got.borrow_mut().take();
+        answer
+    }
+
     /// Looks for what is typed in the find bar: `step` 1 the next, -1 the one before, 0 from the
     /// start (the words changed).
     fn find(&mut self, step: i32) {

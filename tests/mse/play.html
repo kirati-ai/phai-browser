@@ -14,6 +14,7 @@
 // ?one=1: one SourceBuffer for a muxed file. ?seek=N: seek to N seconds once it plays.
 const q = new URLSearchParams(location.search);
 const v = document.getElementById("v");
+if (q.get("sound")) v.muted = false; // ?sound=1: heard, through the audio sink
 const log = document.getElementById("log");
 const lines = [];
 function say(s) { lines.push(s); log.textContent = lines.slice(-14).join("\n"); }
