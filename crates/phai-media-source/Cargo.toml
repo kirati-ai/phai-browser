@@ -1,0 +1,12 @@
+[package]
+name = "phai-media-source"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+description = "Media Source Extensions for Phai Browser's Servo, written from the W3C specifications: the WebM and ISO BMFF byte stream readers and the coded frame processing of a SourceBuffer (docs/mse.md)"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]

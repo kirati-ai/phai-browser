@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>plain</title>
+<!-- The same file played the ordinary way, without MediaSource: what Servo's player does at the end. -->
+<video id="v" width="480" muted src="test-vp9-opus.webm"></video>
+<pre id="log"></pre>
+<script>
+const v = document.getElementById("v"), lines = [];
+function say(s) { lines.push(s); document.getElementById("log").textContent = lines.slice(-16).join("\n"); }
+for (const e of ["playing", "seeking", "seeked", "ended", "pause"]) v.addEventListener(e, () => say(e + " t=" + v.currentTime.toFixed(2)));
+v.addEventListener("loadedmetadata", () => { v.currentTime = 7; v.play(); });
+setInterval(() => say("t=" + v.currentTime.toFixed(2) + " paused=" + v.paused + " ended=" + v.ended), 1000);
+// ?replay=1: played again 2 s after it ended (HTML: from the start)
+let replays = 0;
+v.addEventListener("ended", () => { if (new URLSearchParams(location.search).get("replay") && replays++ == 0) setTimeout(() => v.play().then(() => say("replay: play() ok t=" + v.currentTime.toFixed(2))), 2000); });
+</script>

@@ -4521,6 +4521,10 @@ name = "phai-json"
 version = "0.1.0"
 
 [[package]]
+name = "phai-media-source"
+version = "0.1.0"
+
+[[package]]
 name = "phai-pack"
 version = "0.2.25"
 dependencies = [
@@ -6760,6 +6764,7 @@ dependencies = [
  "num_cpus",
  "parking_lot",
  "percent-encoding",
+ "phai-media-source",
  "phf",
  "postcard",
  "rand 0.10.4",

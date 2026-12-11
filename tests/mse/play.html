@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>MSE: เล่นจาก MediaSource</title>
+<style>
+  body { font: 14px sans-serif; margin: 12px; background: #fff; }
+  video { width: 480px; height: 270px; background: #000; display: block; }
+  pre { font: 13px monospace; margin: 8px 0; white-space: pre-wrap; }
+</style>
+<video id="v" muted></video>
+<pre id="log"></pre>
+<script>
+// Phai Browser's MSE test (docs/mse.md ม3): a video and an audio SourceBuffer, as YouTube makes
+// them, each file appended in pieces of 64 KB, then endOfStream; the page plays and seeks.
+// ?one=1: one SourceBuffer for a muxed file. ?seek=N: seek to N seconds once it plays.
+const q = new URLSearchParams(location.search);
+const v = document.getElementById("v");
+const log = document.getElementById("log");
+const lines = [];
+function say(s) { lines.push(s); log.textContent = lines.slice(-14).join("\n"); }
+function ranges(r) { let o = []; for (let i = 0; i < r.length; i++) o.push(r.start(i).toFixed(2) + "-" + r.end(i).toFixed(2)); return o.join(" ") || "-"; }
+say("MediaSource: " + typeof MediaSource + ", isTypeSupported vp9,opus: " + (window.MediaSource && MediaSource.isTypeSupported('video/webm; codecs="vp9,opus"')));
+for (const t of ['video/webm; codecs="vp9,opus"', 'video/webm; codecs="vp9"', 'audio/webm; codecs="opus"', 'video/webm', 'video/mp4; codecs="avc1.4d401e"'])
+  say(t + ": canPlayType '" + v.canPlayType(t) + "', isTypeSupported " + MediaSource.isTypeSupported(t));
+const ms = new MediaSource();
+v.src = URL.createObjectURL(ms);
+ms.addEventListener("sourceopen", async () => {
+  say("sourceopen, readyState " + ms.readyState);
+  const jobs = q.get("mp4")
+    ? [["video/mp4; codecs=\"avc1.64001e,mp4a.40.2\"", "test-h264-aac.mp4"]]
+    : q.get("one")
+    ? [["video/webm; codecs=\"vp9,opus\"", "test-vp9-opus.webm"]]
+    : [["video/webm; codecs=\"vp9\"", "v.webm"], ["audio/webm; codecs=\"opus\"", "a.webm"]];
+  let buffers;
+  try { buffers = jobs.map(([t]) => ms.addSourceBuffer(t)); } catch (e) { say("addSourceBuffer: " + e); return; }
+  await Promise.all(jobs.map(async ([t, f], i) => {
+    const data = new Uint8Array(await (await fetch(f)).arrayBuffer());
+    const sb = buffers[i];
+    for (let at = 0; at < data.length; at += 65536) {
+      sb.appendBuffer(data.subarray(at, at + 65536));
+      await new Promise(r => sb.addEventListener("updateend", r, { once: true }));
+    }
+    say(f + ": " + data.length + " bytes, buffered " + ranges(sb.buffered));
+  }));
+  ms.endOfStream();
+  say("endOfStream: duration " + ms.duration.toFixed(2) + ", element buffered " + ranges(v.buffered));
+  v.play().then(() => say("play() ok"), e => say("play() " + e));
+});
+for (const e of ["loadedmetadata", "loadeddata", "canplay", "playing", "waiting", "seeking", "seeked", "ended", "error"])
+  v.addEventListener(e, () => say(e + " t=" + v.currentTime.toFixed(2) + " rs=" + v.readyState + (e == "error" ? " " + (v.error && v.error.code) : "")));
+let sought = false;
+v.addEventListener("timeupdate", () => {
+  document.title = "t=" + v.currentTime.toFixed(1);
+  if (q.get("seek") && !sought && v.currentTime > 1) { sought = true; v.currentTime = +q.get("seek"); }
+});
+setInterval(() => say("t=" + v.currentTime.toFixed(2) + " rs=" + v.readyState + " paused=" + v.paused + " " + v.videoWidth + "x" + v.videoHeight + " buffered " + ranges(v.buffered)), 1000);
+// ?replay=1: played again 2 s after it ended (HTML: from the start)
+let replays = 0;
+v.addEventListener("ended", () => { if (new URLSearchParams(location.search).get("replay") && replays++ == 0) setTimeout(() => v.play().then(() => say("replay: play() ok t=" + v.currentTime.toFixed(2))), 2000); });
+</script>

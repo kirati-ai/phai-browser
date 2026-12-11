@@ -1,0 +1,2482 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index b1243bc..cb93dd1 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -356,6 +356,7 @@ servo-constellation = { version = "=0.9.0", path = "components/constellation" }
+ servo-constellation-traits = { version = "=0.9.0", path = "components/shared/constellation" }
+ servo-default-resources = { version = "=0.9.0", path = "components/default-resources" }
+ servo-geometry = { version = "=0.9.0", path = "components/geometry" }
++phai-media-source = { path = "../crates/phai-media-source" }
+ servo-media = { version = "=0.9.0", path = "components/media/servo-media" }
+ servo-media-audio = { version = "=0.9.0", path = "components/media/audio" }
+ servo-media-auto = { version = "=0.9.0", path = "components/media/backends/auto" }
+diff --git a/components/media/backends/gstreamer/lib.rs b/components/media/backends/gstreamer/lib.rs
+index e72c84e..39a0253 100644
+--- a/components/media/backends/gstreamer/lib.rs
++++ b/components/media/backends/gstreamer/lib.rs
+@@ -10,6 +10,7 @@ mod device_monitor;
+ pub mod media_capture;
+ pub mod media_stream;
+ mod media_stream_source;
++mod mse_source;
+ pub mod player;
+ mod registry_scanner;
+ mod render;
+diff --git a/components/media/backends/gstreamer/player.rs b/components/media/backends/gstreamer/player.rs
+index ada73d5..56a1b57 100644
+--- a/components/media/backends/gstreamer/player.rs
++++ b/components/media/backends/gstreamer/player.rs
+@@ -25,7 +25,8 @@ use servo_media_player::context::PlayerGLContext;
+ use servo_media_player::metadata::Metadata;
+ use servo_media_player::video::VideoFrameRenderer;
+ use servo_media_player::{
+-    PlaybackState, Player, PlayerError, PlayerEvent, SeekLock, SeekLockMsg, StreamType,
++    PlaybackState, Player, PlayerError, PlayerEvent, SeekLock, SeekLockMsg, SourceFrame,
++    SourceTrack, StreamType,
+ };
+ use servo_media_streams::registry::{MediaStreamId, get_stream};
+ use servo_media_traits::{BackendMsg, ClientContextId, MediaInstance};
+@@ -33,6 +34,7 @@ use servo_media_traits::{BackendMsg, ClientContextId, MediaInstance};
+ use super::BACKEND_BASE_TIME;
+ use crate::media_stream::GStreamerMediaStream;
+ use crate::media_stream_source::{ServoMediaStreamSrc, register_servo_media_stream_src};
++use crate::mse_source::{ServoMseSrc, register_servo_mse_src};
+ use crate::render::GStreamerRender;
+ use crate::source::{ServoSrc, register_servo_src};
+ 
+@@ -122,6 +124,7 @@ impl AsRef<[f32]> for GStreamerAudioChunk {
+ enum PlayerSource {
+     Seekable(ServoSrc),
+     Stream(ServoMediaStreamSrc),
++    MediaSource(ServoMseSrc),
+ }
+ 
+ impl MallocSizeOf for PlayerSource {
+@@ -157,6 +160,14 @@ struct PlayerInner {
+     enough_data: Arc<AtomicBool>,
+     /// To allow teardown to free seek_data that is waiting for the script thread.
+     seek_lock: Option<SeekLock>,
++    /// Where a MediaSource's tracks tell what they need.
++    #[conditional_malloc_size_of]
++    observer: Arc<Mutex<GenericCallback<PlayerEvent>>>,
++    /// The pipeline reached its end and stopped. GstPlay, paused or played then, seeks back to
++    /// the start and reports position 0; HTML keeps an ended element at its end, and seeks to the
++    /// start itself when it is played again.
++    #[conditional_malloc_size_of]
++    ended: Arc<AtomicBool>,
+ }
+ 
+ impl PlayerInner {
+@@ -197,7 +208,7 @@ impl PlayerInner {
+     }
+ 
+     pub fn set_playback_rate(&mut self, playback_rate: f64) -> Result<(), PlayerError> {
+-        if self.stream_type != StreamType::Seekable {
++        if self.stream_type == StreamType::Stream {
+             return Err(PlayerError::NonSeekableStream);
+         }
+ 
+@@ -228,12 +239,14 @@ impl PlayerInner {
+ 
+         self.paused.set(false);
+         self.can_resume.set(false);
++        self.ended.store(false, Ordering::SeqCst);
+         self.player.play();
+         Ok(())
+     }
+ 
+     pub fn stop(&mut self) -> Result<(), PlayerError> {
+         self.player.stop();
++        self.ended.store(false, Ordering::SeqCst);
+         self.paused.set(true);
+         self.can_resume.set(false);
+         self.last_metadata = None;
+@@ -248,7 +261,9 @@ impl PlayerInner {
+ 
+         self.paused.set(true);
+         self.can_resume.set(true);
+-        self.player.pause();
++        if !self.ended.load(Ordering::SeqCst) {
++            self.player.pause();
++        }
+         Ok(())
+     }
+ 
+@@ -277,7 +292,7 @@ impl PlayerInner {
+     }
+ 
+     pub fn seek(&mut self, time: f64) -> Result<(), PlayerError> {
+-        if self.stream_type != StreamType::Seekable {
++        if self.stream_type == StreamType::Stream {
+             return Err(PlayerError::NonSeekableStream);
+         }
+         if let Some(ref metadata) = self.last_metadata &&
+@@ -289,6 +304,7 @@ impl PlayerInner {
+         }
+ 
+         let time = time * 1_000_000_000.;
++        self.ended.store(false, Ordering::SeqCst);
+         self.player
+             .seek(gstreamer::ClockTime::from_nseconds(time as u64));
+         Ok(())
+@@ -402,6 +418,45 @@ impl PlayerInner {
+             .map_err(|_| PlayerError::SetStreamFailed)
+     }
+ 
++    fn mse_source(&self) -> Result<&ServoMseSrc, PlayerError> {
++        match self.source {
++            Some(PlayerSource::MediaSource(ref src)) => Ok(src),
++            _ => Err(PlayerError::Backend("not a MediaSource player".to_owned())),
++        }
++    }
++
++    fn set_source_tracks(&mut self, tracks: Vec<SourceTrack>) -> Result<(), PlayerError> {
++        let observer = self.observer.clone();
++        let events: crate::mse_source::Events = Arc::new(move |event| {
++            let _ = observer.lock().unwrap().send(event);
++        });
++        self.mse_source()?
++            .set_tracks(tracks, events)
++            .map_err(PlayerError::Backend)
++    }
++
++    fn push_source_frames(
++        &mut self,
++        track: usize,
++        serial: u64,
++        frames: Vec<SourceFrame>,
++    ) -> Result<(), PlayerError> {
++        self.mse_source()?
++            .push(track, serial, frames)
++            .map_err(|_| PlayerError::BufferPushFailed)
++    }
++
++    fn end_source_track(&mut self, track: usize, serial: u64) -> Result<(), PlayerError> {
++        self.mse_source()?
++            .end(track, serial)
++            .map_err(|_| PlayerError::EOSFailed)
++    }
++
++    fn set_source_duration(&mut self, duration: Option<f64>) -> Result<(), PlayerError> {
++        self.mse_source()?.set_duration(duration);
++        Ok(())
++    }
++
+     fn set_audio_track(&mut self, stream_index: i32, enabled: bool) -> Result<(), PlayerError> {
+         self.player
+             .set_audio_track(stream_index)
+@@ -674,6 +729,12 @@ impl GStreamerPlayer {
+                 })?;
+                 "servosrc://".to_value()
+             },
++            StreamType::MediaSource => {
++                register_servo_mse_src().map_err(|error| {
++                    PlayerError::Backend(format!("servomsesrc registration error: {error:?}"))
++                })?;
++                "servomse://".to_value()
++            },
+         };
+         player.set_property("uri", &uri);
+ 
+@@ -682,6 +743,7 @@ impl GStreamerPlayer {
+             player.set_video_track_enabled(false);
+         }
+ 
++        let ended = Arc::new(AtomicBool::new(false));
+         *self.inner.borrow_mut() = Some(Arc::new(Mutex::new(PlayerInner {
+             player,
+             signal_adapter: signal_adapter.clone(),
+@@ -700,13 +762,17 @@ impl GStreamerPlayer {
+             cat: gstreamer::DebugCategory::get("servoplayer").unwrap(),
+             enough_data: Arc::new(AtomicBool::new(false)),
+             seek_lock: None,
++            observer: self.observer.clone(),
++            ended: ended.clone(),
+         })));
+ 
+         let inner = self.inner.borrow();
+         let inner = inner.as_ref().unwrap();
+         let observer = self.observer.clone();
+         // Handle `end-of-stream` signal.
++        let ended_at_end = ended.clone();
+         signal_adapter.connect_end_of_stream(move |_| {
++            ended_at_end.store(true, Ordering::SeqCst);
+             let _ = notify!(observer, PlayerEvent::EndOfStream);
+         });
+ 
+@@ -739,7 +805,11 @@ impl GStreamerPlayer {
+ 
+         let observer = self.observer.clone();
+         // Handle `position-update` signal.
++        let ended_position = ended.clone();
+         signal_adapter.connect_position_updated(move |_, position| {
++            if ended_position.load(Ordering::SeqCst) {
++                return;
++            }
+             if let Some(seconds) = position.map(|p| p.seconds_f64()) {
+                 let _ = notify!(observer, PlayerEvent::PositionChanged(seconds));
+             }
+@@ -995,6 +1065,16 @@ impl GStreamerPlayer {
+                         });
+                         PlayerSource::Stream(media_stream_src)
+                     },
++                    StreamType::MediaSource => {
++                        let mse_src = source
++                            .dynamic_cast::<ServoMseSrc>()
++                            .expect("Source element is expected to be a ServoMseSrc!");
++                        let sender_clone = sender.clone();
++                        is_ready_clone.call_once(|| {
++                            let _ = notify!(sender_clone, Ok(()));
++                        });
++                        PlayerSource::MediaSource(mse_src)
++                    },
+                 };
+ 
+                 inner.set_src(source);
+@@ -1087,6 +1167,21 @@ impl Player for GStreamerPlayer {
+     inner_player_proxy!(set_stream, stream, &MediaStreamId, only_stream, bool);
+     inner_player_proxy!(set_audio_track, stream_index, i32, enabled, bool);
+     inner_player_proxy!(set_video_track, stream_index, i32, enabled, bool);
++    inner_player_proxy!(set_source_tracks, tracks, Vec<SourceTrack>);
++    inner_player_proxy!(end_source_track, track, usize, serial, u64);
++    inner_player_proxy!(set_source_duration, duration, Option<f64>);
++
++    fn push_source_frames(
++        &self,
++        track: usize,
++        serial: u64,
++        frames: Vec<SourceFrame>,
++    ) -> Result<(), PlayerError> {
++        self.setup()?;
++        let inner = self.inner.borrow();
++        let mut inner = inner.as_ref().unwrap().lock().unwrap();
++        inner.push_source_frames(track, serial, frames)
++    }
+ 
+     fn set_download_buffering_enabled(&self, enable: bool) -> Result<(), PlayerError> {
+         // We can't use the default implementation because we need to set the
+diff --git a/components/media/backends/gstreamer/registry_scanner.rs b/components/media/backends/gstreamer/registry_scanner.rs
+index b9ac9c7..1d61909 100644
+--- a/components/media/backends/gstreamer/registry_scanner.rs
++++ b/components/media/backends/gstreamer/registry_scanner.rs
+@@ -74,10 +74,11 @@ impl GStreamerRegistryScanner {
+             self.supported_codecs.insert("mp4a*");
+         }
+ 
++        // Demuxers (Matroska, Ogg, MP4) and Media Source Extensions give whole Opus packets:
++        // the decoder needs no parser (opusparse is a plugin Servo does not ship).
+         let is_opus_supported =
+             has_element_for_media_type(&audio_decoder_factories, "audio/x-opus");
+-        if is_opus_supported && has_element_for_media_type(&audio_parser_factories, "audio/x-opus")
+-        {
++        if is_opus_supported {
+             self.supported_mime_types.insert("audio/opus");
+             self.supported_codecs.insert("opus");
+             self.supported_codecs.insert("x-opus");
+@@ -112,6 +113,8 @@ impl GStreamerRegistryScanner {
+                 self.supported_codecs.insert("vp9");
+                 self.supported_codecs.insert("x-vp9");
+                 self.supported_codecs.insert("vp9.0");
++                // RFC 6381 / the VP9 codec string of MSE pages (vp09.PP.LL.DD...)
++                self.supported_codecs.insert("vp09*");
+             }
+ 
+             if is_opus_supported {
+diff --git a/components/media/backends/ohos/lib.rs b/components/media/backends/ohos/lib.rs
+index 790c619..996914e 100644
+--- a/components/media/backends/ohos/lib.rs
++++ b/components/media/backends/ohos/lib.rs
+@@ -118,6 +118,9 @@ impl Backend for OhosBackend {
+             StreamType::Stream => {
+                 warn!("Stream Type currently not supported!");
+             },
++            StreamType::MediaSource => {
++                warn!("Media Source Extensions currently not supported!");
++            },
+             StreamType::Seekable => (),
+         }
+ 
+diff --git a/components/media/player/lib.rs b/components/media/player/lib.rs
+index 10eac64..0140323 100644
+--- a/components/media/player/lib.rs
++++ b/components/media/player/lib.rs
+@@ -88,6 +88,37 @@ pub enum PlayerEvent {
+     /// The player has performed a seek to the given time offset in seconds.
+     SeekDone(f64),
+     StateChanged(PlaybackState),
++    /// Media Source Extensions: the track (its index in `set_source_tracks`) can take frames.
++    SourceNeedData(usize),
++    /// Media Source Extensions: the track has enough frames queued for now.
++    SourceEnoughData(usize),
++    /// Media Source Extensions: the track was flushed for a seek to the time (seconds); its
++    /// frames are to be pushed again from there, with the new serial.
++    SourceSeek(usize, u64, f64),
++}
++
++/// A track of a MediaSource, as the player is to decode it.
++#[derive(Clone, Debug, Deserialize, Serialize)]
++pub struct SourceTrack {
++    pub video: bool,
++    /// "vp8", "vp9", "av1", "h264", "h265", "opus", "vorbis", "aac", "mp3"...
++    pub codec: String,
++    /// The decoder's setup as the container keeps it (CodecPrivate, avcC, an OpusHead...).
++    pub private: Vec<u8>,
++    pub width: u32,
++    pub height: u32,
++    pub rate: u32,
++    pub channels: u32,
++}
++
++/// A coded frame of a MediaSource's track, times in nanoseconds.
++#[derive(Clone, Debug, Deserialize, Serialize)]
++pub struct SourceFrame {
++    pub pts: i64,
++    pub dts: i64,
++    pub duration: i64,
++    pub key: bool,
++    pub data: Vec<u8>,
+ }
+ 
+ #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, MallocSizeOf)]
+@@ -96,6 +127,8 @@ pub enum StreamType {
+     Stream,
+     /// The stream is seekable.
+     Seekable,
++    /// Coded frames of a MediaSource's tracks (Media Source Extensions).
++    MediaSource,
+ }
+ 
+ pub trait Player: Send + MediaInstance + MallocSizeOf {
+@@ -133,4 +166,27 @@ pub trait Player: Send + MediaInstance + MallocSizeOf {
+     fn render_use_gl(&self) -> bool;
+     fn set_audio_track(&self, stream_index: i32, enabled: bool) -> Result<(), PlayerError>;
+     fn set_video_track(&self, stream_index: i32, enabled: bool) -> Result<(), PlayerError>;
++    /// Media Source Extensions: the tracks to play (a player made with StreamType::MediaSource);
++    /// once, when the first initialization segment of every SourceBuffer has come.
++    fn set_source_tracks(&self, _tracks: Vec<SourceTrack>) -> Result<(), PlayerError> {
++        Err(PlayerError::Backend("Media Source Extensions".to_owned()))
++    }
++    /// Media Source Extensions: coded frames for a track, in decode order; dropped when
++    /// `serial` is not the track's (a seek has flushed it since).
++    fn push_source_frames(
++        &self,
++        _track: usize,
++        _serial: u64,
++        _frames: Vec<SourceFrame>,
++    ) -> Result<(), PlayerError> {
++        Err(PlayerError::Backend("Media Source Extensions".to_owned()))
++    }
++    /// Media Source Extensions: the track has no frames after those pushed (endOfStream).
++    fn end_source_track(&self, _track: usize, _serial: u64) -> Result<(), PlayerError> {
++        Err(PlayerError::Backend("Media Source Extensions".to_owned()))
++    }
++    /// Media Source Extensions: the MediaSource's duration, in seconds (None: unknown).
++    fn set_source_duration(&self, _duration: Option<f64>) -> Result<(), PlayerError> {
++        Ok(())
++    }
+ }
+diff --git a/components/script/Cargo.toml b/components/script/Cargo.toml
+index 9c71e32..63cabc9 100644
+--- a/components/script/Cargo.toml
++++ b/components/script/Cargo.toml
+@@ -134,6 +134,7 @@ servo-canvas-traits = { workspace = true }
+ servo-config = { workspace = true }
+ servo-constellation-traits = { workspace = true }
+ servo-geometry = { workspace = true }
++phai-media-source = { workspace = true }
+ servo-media = { workspace = true }
+ servo-tracing = { workspace = true }
+ servo-url = { workspace = true }
+diff --git a/components/script/dom/html/embedded_content/htmlmediaelement.rs b/components/script/dom/html/embedded_content/htmlmediaelement.rs
+index 52c2a3f..845244c 100644
+--- a/components/script/dom/html/embedded_content/htmlmediaelement.rs
++++ b/components/script/dom/html/embedded_content/htmlmediaelement.rs
+@@ -86,6 +86,8 @@ use crate::dom::html::htmlvideoelement::HTMLVideoElement;
+ use crate::dom::mediaerror::MediaError;
+ use crate::dom::mediafragmentparser::MediaFragmentParser;
+ use crate::dom::medialist::MediaList;
++use crate::dom::bindings::codegen::UnionTypes::BlobOrMediaSource;
++use crate::dom::mediasource::MediaSource;
+ use crate::dom::mediastream::MediaStream;
+ use crate::dom::node::virtualmethods::VirtualMethods;
+ use crate::dom::node::{Node, NodeDamage, NodeTraits, UnbindContext};
+@@ -191,6 +193,8 @@ pub(crate) struct HTMLMediaElement {
+     /// <https://html.spec.whatwg.org/multipage/#dom-media-currentsrc>
+     #[no_trace]
+     current_src: AtomicRefCell<String>,
++    /// The MediaSource attached (Media Source Extensions), when the resource is one.
++    media_source: MutNullableDom<MediaSource>,
+     /// Incremented whenever tasks associated with this element are cancelled.
+     generation_id: Cell<u32>,
+     /// <https://html.spec.whatwg.org/multipage/#fire-loadeddata>
+@@ -407,6 +411,7 @@ impl HTMLMediaElement {
+             ready_state: Cell::new(ReadyState::HaveNothing),
+             src_object: Default::default(),
+             current_src: Default::default(),
++            media_source: Default::default(),
+             generation_id: Cell::new(0),
+             fired_loadeddata_event: Cell::new(false),
+             error: Default::default(),
+@@ -1618,6 +1623,19 @@ impl HTMLMediaElement {
+ 
+     /// <https://html.spec.whatwg.org/multipage/#concept-media-load-resource>
+     fn resource_fetch_algorithm(&self, cx: &JSContext, resource: Resource) {
++        // A MediaSource's object URL is not fetched: the MediaSource is attached
++        // (https://w3c.github.io/media-source/#mediasource-attach).
++        let resource = match resource {
++            Resource::Url(url) => match MediaSource::from_url(&url) {
++                Some(source) => {
++                    self.media_source.set(Some(&source));
++                    Resource::MediaSource
++                },
++                None => Resource::Url(url),
++            },
++            other => other,
++        };
++
+         if let Err(e) = self.create_media_player(&resource) {
+             error!("Create media player error {:?}", e);
+             self.resource_selection_algorithm_failure_steps(cx);
+@@ -1680,11 +1698,21 @@ impl HTMLMediaElement {
+                 // Steps 5.remote.2-5.remote.8
+                 self.fetch_request(cx, None, None);
+             },
++            Resource::MediaSource => {
++                let source = self.media_source.get();
++                if source.is_none_or(|s| s.attach(self).is_err()) {
++                    self.media_source.set(None);
++                    self.resource_selection_algorithm_failure_steps(cx);
++                }
++            },
+             Resource::Object => {
+                 if let Some(ref src_object) = *self.src_object.borrow() {
+                     match src_object {
+                         SrcObject::Blob(blob) => {
+-                            let blob_url = URL::CreateObjectURL(&self.global(), blob);
++                            let blob_url = URL::CreateObjectURL(
++                                &self.global(),
++                                BlobOrMediaSource::Blob(DomRoot::from_ref(&**blob)),
++                            );
+                             *self.blob_url.borrow_mut() =
+                                 Some(ServoUrl::parse(&blob_url.str()).expect("infallible"));
+                             self.fetch_request(cx, None, None);
+@@ -1861,8 +1889,11 @@ impl HTMLMediaElement {
+                 current_fetch_context.cancel(CancelReason::Abort);
+             }
+ 
+-            // TODO Step 7.3. If the media element's assigned media provider object is a MediaSource
++            // Step 7.3. If the media element's assigned media provider object is a MediaSource
+             // object, then detach it.
++            if let Some(source) = self.media_source.take() {
++                source.detach();
++            }
+ 
+             // Step 7.4. Forget the media element's media-resource-specific tracks.
+             self.AudioTracks(cx).clear();
+@@ -2245,6 +2276,7 @@ impl HTMLMediaElement {
+                     return Err(());
+                 }
+             },
++            Resource::MediaSource => StreamType::MediaSource,
+             _ => StreamType::Seekable,
+         };
+ 
+@@ -2505,6 +2537,17 @@ impl HTMLMediaElement {
+             return;
+         }
+ 
++        // The player's last position is its last frame's, a little before the duration (a
++        // MediaSource's is the highest end of its tracks, a file's its longest stream's): the
++        // player at its end is at the end of the media resource, so that it has ended playback.
++        if self.direction_of_playback() == PlaybackDirection::Forwards {
++            let duration = self.Duration();
++            if duration.is_finite() && self.current_playback_position.get() < duration {
++                self.current_playback_position.set(duration);
++                self.official_playback_position.set(duration);
++            }
++        }
++
+         match self.direction_of_playback() {
+             PlaybackDirection::Forwards => self.end_of_playback_in_forwards_direction(cx),
+             PlaybackDirection::Backwards => self.end_of_playback_in_backwards_direction(),
+@@ -2702,11 +2745,15 @@ impl HTMLMediaElement {
+         // in principle infinite), update the duration attribute to the value positive Infinity.
+         // Note: The user agent will queue a media element task given the media element to fire an
+         // event named durationchange at the element at this point.
+-        self.duration.set(
+-            metadata
+-                .duration
+-                .map_or(f64::INFINITY, |duration| duration.as_secs_f64()),
+-        );
++        // A MediaSource's duration is its own (https://w3c.github.io/media-source/#duration-change-algorithm).
++        match self.media_source.get() {
++            Some(source) => self.duration.set(source.duration()),
++            None => self.duration.set(
++                metadata
++                    .duration
++                    .map_or(f64::INFINITY, |duration| duration.as_secs_f64()),
++            ),
++        }
+         self.queue_media_element_task_to_fire_event(atom!("durationchange"));
+ 
+         // Step 5. For video elements, set the videoWidth and videoHeight attributes, and queue a
+@@ -2777,6 +2824,10 @@ impl HTMLMediaElement {
+     }
+ 
+     fn playback_duration_changed(&self, duration: Option<Duration>) {
++        // A MediaSource sets the duration itself.
++        if self.media_source.get().is_some() {
++            return;
++        }
+         let duration = duration.map_or(f64::INFINITY, |duration| duration.as_secs_f64());
+ 
+         if self.duration.get() == duration {
+@@ -2941,13 +2992,21 @@ impl HTMLMediaElement {
+         match *state {
+             PlaybackState::Paused => {
+                 media_session_playback_state = MediaSessionPlaybackState::Paused;
+-                if self.ready_state.get() == ReadyState::HaveMetadata {
++                // also from HaveCurrentData, where the end of playback leaves it
++                if matches!(
++                    self.ready_state.get(),
++                    ReadyState::HaveMetadata | ReadyState::HaveCurrentData
++                ) {
+                     self.change_ready_state(cx, ReadyState::HaveEnoughData);
+                 }
+             },
+             PlaybackState::Playing => {
+                 media_session_playback_state = MediaSessionPlaybackState::Playing;
+-                if self.ready_state.get() == ReadyState::HaveMetadata {
++                // also from HaveCurrentData, where the end of playback leaves it
++                if matches!(
++                    self.ready_state.get(),
++                    ReadyState::HaveMetadata | ReadyState::HaveCurrentData
++                ) {
+                     self.change_ready_state(cx, ReadyState::HaveEnoughData);
+                 }
+             },
+@@ -2971,6 +3030,12 @@ impl HTMLMediaElement {
+ 
+     fn seekable(&self) -> TimeRangesContainer {
+         let mut seekable = TimeRangesContainer::default();
++        if let Some(source) = self.media_source.get() {
++            for (start, end) in source.seekable() {
++                let _ = seekable.add(start, end);
++            }
++            return seekable;
++        }
+         if let Some(ref player) = *self.player.borrow() {
+             let ranges = player.lock().unwrap().seekable();
+             for range in ranges {
+@@ -3063,6 +3128,50 @@ impl HTMLMediaElement {
+         self.show_poster.get()
+     }
+ 
++    /// The player of a MediaSource attached to this element.
++    pub(crate) fn media_source_player(&self) -> Option<Arc<Mutex<dyn Player>>> {
++        self.media_source.get()?;
++        self.player.borrow().clone()
++    }
++
++    /// The current playback position, for a MediaSource's coded frame eviction.
++    pub(crate) fn media_source_current_time(&self) -> f64 {
++        self.current_playback_position.get()
++    }
++
++    pub(crate) fn media_source_has_error(&self) -> bool {
++        self.in_error_state()
++    }
++
++    /// <https://w3c.github.io/media-source/#duration-change-algorithm>: the media element's
++    /// duration set, `durationchange` queued; past the new end, the position goes to it.
++    pub(crate) fn media_source_duration_changed(&self, duration: f64) {
++        if self.duration.get() == duration || self.duration.get().is_nan() && duration.is_nan() {
++            return;
++        }
++        self.duration.set(duration);
++        if self.ready_state.get() != ReadyState::HaveNothing {
++            self.queue_media_element_task_to_fire_event(atom!("durationchange"));
++        }
++        if self.current_playback_position.get() > duration {
++            self.seek(duration, /* approximate_for_speed */ false);
++        }
++    }
++
++    /// <https://w3c.github.io/media-source/#end-of-stream-algorithm> with an error.
++    pub(crate) fn media_source_error(&self, cx: &mut JSContext, network: bool) {
++        if self.in_error_state() {
++            return;
++        }
++        if self.ready_state.get() == ReadyState::HaveNothing {
++            self.queue_dedicated_media_source_failure_steps();
++        } else if network {
++            self.media_data_processing_fatal_steps(cx, MEDIA_ERR_NETWORK);
++        } else {
++            self.media_data_processing_fatal_steps(cx, MEDIA_ERR_DECODE);
++        }
++    }
++
+     pub(crate) fn current_src_url(&self) -> Option<ServoUrl> {
+         ServoUrl::parse(&self.current_src.borrow()).ok()
+     }
+@@ -3590,7 +3699,11 @@ impl HTMLMediaElementMethods<crate::DomTypeHolder> for HTMLMediaElement {
+     /// <https://html.spec.whatwg.org/multipage/#dom-media-buffered>
+     fn Buffered(&self, cx: &mut JSContext) -> DomRoot<TimeRanges> {
+         let mut buffered = TimeRangesContainer::default();
+-        if let Some(ref player) = *self.player.borrow() {
++        if let Some(source) = self.media_source.get() {
++            for (start, end) in source.buffered() {
++                let _ = buffered.add(start, end);
++            }
++        } else if let Some(ref player) = *self.player.borrow() {
+             let ranges = player.lock().unwrap().buffered();
+             for range in ranges {
+                 let _ = buffered.add(range.start, range.end);
+@@ -3867,6 +3980,8 @@ impl MicrotaskRunnable for MediaElementMicrotask {
+ enum Resource {
+     Object,
+     Url(ServoUrl),
++    /// A MediaSource's object URL (Media Source Extensions).
++    MediaSource,
+ }
+ 
+ #[derive(Debug, MallocSizeOf, PartialEq)]
+@@ -4408,6 +4523,21 @@ impl HTMLMediaElementEventHandler {
+             PlayerEvent::SeekDone(position) => element.playback_seek_done(cx, position),
+             PlayerEvent::StateChanged(ref state) => element.playback_state_changed(cx, state),
+             PlayerEvent::VideoFrameUpdated => element.playback_video_frame_updated(cx.no_gc()),
++            PlayerEvent::SourceNeedData(track) => {
++                if let Some(source) = element.media_source.get() {
++                    source.need_data(track);
++                }
++            },
++            PlayerEvent::SourceEnoughData(track) => {
++                if let Some(source) = element.media_source.get() {
++                    source.enough_data(track);
++                }
++            },
++            PlayerEvent::SourceSeek(track, serial, time) => {
++                if let Some(source) = element.media_source.get() {
++                    source.seek_data(track, serial, time);
++                }
++            },
+         }
+     }
+ }
+diff --git a/components/script/dom/media/mod.rs b/components/script/dom/media/mod.rs
+index 2fde3a6..3be43b3 100644
+--- a/components/script/dom/media/mod.rs
++++ b/components/script/dom/media/mod.rs
+@@ -10,8 +10,11 @@ pub(crate) mod medialist;
+ pub(crate) mod mediametadata;
+ pub(crate) mod mediaquerylist;
+ pub(crate) mod mediaquerylistevent;
++pub(crate) mod mediasource;
+ pub(crate) mod mediasession;
+ pub(crate) mod mediastream;
+ pub(crate) mod mediastreamtrack;
++pub(crate) mod sourcebuffer;
++pub(crate) mod sourcebufferlist;
+ pub(crate) mod videotrack;
+ pub(crate) mod videotracklist;
+diff --git a/components/script/dom/url/url.rs b/components/script/dom/url/url.rs
+index 7af3ab6..2c36a51 100644
+--- a/components/script/dom/url/url.rs
++++ b/components/script/dom/url/url.rs
+@@ -22,12 +22,14 @@ use url::Url;
+ use uuid::Uuid;
+ 
+ use crate::dom::bindings::codegen::Bindings::URLBinding::URLMethods;
++use crate::dom::bindings::codegen::UnionTypes::BlobOrMediaSource;
+ use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
+ use crate::dom::bindings::reflector::DomGlobal;
+ use crate::dom::bindings::root::{DomRoot, MutNullableDom};
+ use crate::dom::bindings::str::{DOMString, USVString};
+ use crate::dom::blob::Blob;
+ use crate::dom::globalscope::GlobalScope;
++use crate::dom::mediasource::MediaSource;
+ use crate::dom::url::urlhelper::UrlHelper;
+ use crate::dom::url::urlsearchparams::URLSearchParams;
+ 
+@@ -193,18 +195,29 @@ impl URLMethods<crate::DomTypeHolder> for URL {
+     }
+ 
+     /// <https://w3c.github.io/FileAPI/#dfn-createObjectURL>
+-    fn CreateObjectURL(global: &GlobalScope, blob: &Blob) -> DOMString {
++    fn CreateObjectURL(global: &GlobalScope, obj: BlobOrMediaSource) -> DOMString {
+         // XXX: Second field is an unicode-serialized Origin, it is a temporary workaround
+         //      and should not be trusted. See issue https://github.com/servo/servo/issues/11722
+         let origin = global.origin();
+ 
+-        let id = blob.get_blob_url_id();
+-
+-        DOMString::from(URL::unicode_serialization_blob_url(origin.immutable(), &id))
++        match obj {
++            BlobOrMediaSource::Blob(blob) => {
++                let id = blob.get_blob_url_id();
++                DOMString::from(URL::unicode_serialization_blob_url(origin.immutable(), &id))
++            },
++            // https://w3c.github.io/media-source/#dom-url-createobjecturl: a blob: URL of its
++            // own, that a media element's src attaches instead of fetching.
++            BlobOrMediaSource::MediaSource(source) => {
++                let url = URL::unicode_serialization_blob_url(origin.immutable(), &Uuid::new_v4());
++                source.object_url(url.clone());
++                DOMString::from(url)
++            },
++        }
+     }
+ 
+     /// <https://w3c.github.io/FileAPI/#dfn-revokeObjectURL>
+     fn RevokeObjectURL(global: &GlobalScope, url: DOMString) {
++        MediaSource::revoke_url(&url.str());
+         // If the value provided for the url argument is not a Blob URL OR
+         // if the value provided for the url argument does not have an entry in the Blob URL Store,
+         // this method call does nothing. User agents may display a message on the error console.
+diff --git a/components/script_bindings/codegen/Bindings.conf b/components/script_bindings/codegen/Bindings.conf
+index c9abeb1..07f8a47 100644
+--- a/components/script_bindings/codegen/Bindings.conf
++++ b/components/script_bindings/codegen/Bindings.conf
+@@ -1180,6 +1180,10 @@ DOMInterfaces = {
+     'cx': ['GetMetadata'],
+ },
+ 
++'MediaSource': {
++    'cx': ['AddSourceBuffer', 'RemoveSourceBuffer', 'EndOfStream', 'SetDuration'],
++},
++
+ 'MediaStreamTrack': {
+     'cx': ['Clone'],
+ },
+@@ -1565,6 +1569,10 @@ DOMInterfaces = {
+     ],
+ },
+ 
++'SourceBuffer': {
++    'cx': ['AppendBuffer', 'Abort', 'ChangeType', 'Remove', 'GetBuffered', 'SetMode', 'SetTimestampOffset'],
++},
++
+ 'StaticRange': {
+     'weakReferenceable': True,
+ },
+diff --git a/components/script_bindings/webidls/URL.webidl b/components/script_bindings/webidls/URL.webidl
+index 4bb54c1..a5ac325 100644
+--- a/components/script_bindings/webidls/URL.webidl
++++ b/components/script_bindings/webidls/URL.webidl
+@@ -26,7 +26,8 @@ interface URL {
+            attribute USVString hash;
+ 
+   // https://w3c.github.io/FileAPI/#creating-revoking
+-  static DOMString createObjectURL(Blob blob);
++  // https://w3c.github.io/media-source/#dom-url-createobjecturl
++  static DOMString createObjectURL((Blob or MediaSource) obj);
+   static undefined revokeObjectURL(DOMString url);
+ 
+   USVString toJSON();
+diff --git a/components/media/backends/gstreamer/mse_source.rs b/components/media/backends/gstreamer/mse_source.rs
+new file mode 100644
+index 000000000..b143b4be7
+--- /dev/null
++++ b/components/media/backends/gstreamer/mse_source.rs
+@@ -0,0 +1,430 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! The source of a media element playing a MediaSource (Media Source Extensions): an `appsrc`
++//! a track, each given the track's caps and the coded frames the page appended, in decode
++//! order, pushed by the script thread as each asks for more (`need-data`). A seek flushes the
++//! appsrcs; each asks for its frames again from the seek's time (`seek-data`), and frames
++//! pushed before the script heard of it are dropped by their serial.
++
++use std::sync::atomic::{AtomicU64, Ordering};
++use std::sync::{Arc, Mutex};
++
++use glib::subclass::prelude::*;
++use gstreamer::prelude::*;
++use gstreamer::subclass::prelude::*;
++use servo_media_player::{PlayerEvent, SourceFrame, SourceTrack};
++use url::Url;
++
++pub type Events = Arc<dyn Fn(PlayerEvent) + Send + Sync>;
++
++struct Track {
++    appsrc: gstreamer_app::AppSrc,
++    serial: Arc<AtomicU64>,
++}
++
++mod imp {
++    use std::sync::LazyLock;
++
++    use super::*;
++
++    #[derive(Default)]
++    pub struct ServoMseSrc {
++        pub(super) tracks: Mutex<Vec<Track>>,
++        /// the last seek given to every track (decodebin3 sends a seek to one pad of a source)
++        pub(super) last_seek: Mutex<Option<gstreamer::Seqnum>>,
++    }
++
++    #[glib::object_subclass]
++    impl ObjectSubclass for ServoMseSrc {
++        const NAME: &'static str = "ServoMseSrc";
++        type Type = super::ServoMseSrc;
++        type ParentType = gstreamer::Bin;
++        type Interfaces = (gstreamer::URIHandler,);
++    }
++
++    impl ObjectImpl for ServoMseSrc {
++        fn constructed(&self) {
++            self.parent_constructed();
++            self.obj().set_element_flags(gstreamer::ElementFlags::SOURCE);
++        }
++    }
++
++    impl GstObjectImpl for ServoMseSrc {}
++
++    impl ElementImpl for ServoMseSrc {
++        fn metadata() -> Option<&'static gstreamer::subclass::ElementMetadata> {
++            static META: LazyLock<gstreamer::subclass::ElementMetadata> = LazyLock::new(|| {
++                gstreamer::subclass::ElementMetadata::new(
++                    "Servo MediaSource Source",
++                    "Source/Audio/Video",
++                    "Feeds the player with the coded frames of a MediaSource",
++                    "Servo developers",
++                )
++            });
++            Some(&*META)
++        }
++
++        fn pad_templates() -> &'static [gstreamer::PadTemplate] {
++            static TEMPLATES: LazyLock<Vec<gstreamer::PadTemplate>> = LazyLock::new(|| {
++                vec![
++                    gstreamer::PadTemplate::new(
++                        "src_%u",
++                        gstreamer::PadDirection::Src,
++                        gstreamer::PadPresence::Sometimes,
++                        &gstreamer::Caps::new_any(),
++                    )
++                    .unwrap(),
++                ]
++            });
++            TEMPLATES.as_ref()
++        }
++    }
++
++    impl BinImpl for ServoMseSrc {}
++
++    impl URIHandlerImpl for ServoMseSrc {
++        const URI_TYPE: gstreamer::URIType = gstreamer::URIType::Src;
++
++        fn protocols() -> &'static [&'static str] {
++            &["servomse"]
++        }
++
++        fn uri(&self) -> Option<String> {
++            Some("servomse://".to_string())
++        }
++
++        fn set_uri(&self, uri: &str) -> Result<(), glib::Error> {
++            if Url::parse(uri).is_ok_and(|u| u.scheme() == "servomse") {
++                return Ok(());
++            }
++            Err(glib::Error::new(
++                gstreamer::URIError::BadUri,
++                &format!("Invalid URI '{uri}'"),
++            ))
++        }
++    }
++}
++
++glib::wrapper! {
++    pub struct ServoMseSrc(ObjectSubclass<imp::ServoMseSrc>)
++        @extends gstreamer::Bin, gstreamer::Element, gstreamer::Object, @implements gstreamer::URIHandler;
++}
++
++unsafe impl Send for ServoMseSrc {}
++unsafe impl Sync for ServoMseSrc {}
++
++/// The caps a track's frames are pushed with, from its codec and the container's setup.
++pub fn caps_for(t: &SourceTrack) -> Option<gstreamer::Caps> {
++    let buffer = |b: &[u8]| gstreamer::Buffer::from_slice(b.to_vec());
++    let video = |name: &str| {
++        let mut c = gstreamer::Caps::builder(name);
++        if t.width > 0 && t.height > 0 {
++            c = c.field("width", t.width as i32).field("height", t.height as i32);
++        }
++        c
++    };
++    let audio = |name: &str| {
++        let mut c = gstreamer::Caps::builder(name);
++        if t.rate > 0 {
++            c = c.field("rate", t.rate as i32);
++        }
++        if t.channels > 0 {
++            c = c.field("channels", t.channels as i32);
++        }
++        c
++    };
++    Some(match t.codec.as_str() {
++        "vp8" => video("video/x-vp8").build(),
++        "vp9" => video("video/x-vp9").build(),
++        "av1" => {
++            let mut c = video("video/x-av1")
++                .field("stream-format", "obu-stream")
++                .field("alignment", "tu");
++            if !t.private.is_empty() {
++                c = c.field("codec_data", buffer(&t.private));
++            }
++            c.build()
++        },
++        "h264" => {
++            if t.private.is_empty() {
++                video("video/x-h264")
++                    .field("stream-format", "byte-stream")
++                    .build()
++            } else {
++                video("video/x-h264")
++                    .field("stream-format", "avc")
++                    .field("alignment", "au")
++                    .field("codec_data", buffer(&t.private))
++                    .build()
++            }
++        },
++        "h265" => {
++            if t.private.is_empty() {
++                video("video/x-h265")
++                    .field("stream-format", "byte-stream")
++                    .build()
++            } else {
++                video("video/x-h265")
++                    .field("stream-format", "hvc1")
++                    .field("alignment", "au")
++                    .field("codec_data", buffer(&t.private))
++                    .build()
++            }
++        },
++        "opus" => {
++            // RFC 7845: the OpusHead and an empty OpusTags as the stream's headers
++            let head = &t.private;
++            if head.len() >= 19 && head.starts_with(b"OpusHead") {
++                let channels = head[9] as i32;
++                let rate = u32::from_le_bytes([head[12], head[13], head[14], head[15]]);
++                let family = head[18] as i32;
++                let mut tags = b"OpusTags".to_vec();
++                tags.extend(0u32.to_le_bytes());
++                tags.extend(0u32.to_le_bytes());
++                let headers =
++                    gstreamer::Array::new([buffer(head).to_send_value(), buffer(&tags).to_send_value()]);
++                gstreamer::Caps::builder("audio/x-opus")
++                    .field("channel-mapping-family", family)
++                    .field("channels", channels)
++                    .field("rate", if rate > 0 { rate as i32 } else { 48000 })
++                    .field("streamheader", headers)
++                    .build()
++            } else {
++                gstreamer::Caps::builder("audio/x-opus")
++                    .field("channel-mapping-family", 0i32)
++                    .field("channels", t.channels.max(1) as i32)
++                    .field("rate", 48000i32)
++                    .build()
++            }
++        },
++        "vorbis" => {
++            let headers = xiph(&t.private)?;
++            audio("audio/x-vorbis")
++                .field(
++                    "streamheader",
++                    gstreamer::Array::new(headers.iter().map(|h| buffer(h).to_send_value())),
++                )
++                .build()
++        },
++        "aac" => {
++            let mut c = audio("audio/mpeg")
++                .field("mpegversion", 4i32)
++                .field("stream-format", "raw");
++            if !t.private.is_empty() {
++                c = c.field("codec_data", buffer(&t.private));
++            }
++            c.build()
++        },
++        "mp3" => audio("audio/mpeg")
++            .field("mpegversion", 1i32)
++            .field("layer", 3i32)
++            .build(),
++        _ => return None,
++    })
++}
++
++/// Matroska's Xiph-laced CodecPrivate (Vorbis): the three headers.
++fn xiph(p: &[u8]) -> Option<Vec<Vec<u8>>> {
++    let (&count, mut rest) = p.split_first()?;
++    let mut sizes = Vec::new();
++    for _ in 0..count {
++        let mut size = 0usize;
++        loop {
++            let (&x, r) = rest.split_first()?;
++            rest = r;
++            size += x as usize;
++            if x != 255 {
++                break;
++            }
++        }
++        sizes.push(size);
++    }
++    let mut out = Vec::new();
++    for s in sizes {
++        if s > rest.len() {
++            return None;
++        }
++        out.push(rest[..s].to_vec());
++        rest = &rest[s..];
++    }
++    out.push(rest.to_vec());
++    Some(out)
++}
++
++impl ServoMseSrc {
++    /// Makes an appsrc and a pad a track; the player's decodebin takes them from there.
++    pub fn set_tracks(&self, tracks: Vec<SourceTrack>, events: Events) -> Result<(), String> {
++        let mut made = self.imp().tracks.lock().unwrap();
++        if !made.is_empty() {
++            return Err("the tracks are set once".to_owned());
++        }
++        for (i, t) in tracks.iter().enumerate() {
++            let caps = caps_for(t).ok_or_else(|| format!("no caps for {}", t.codec))?;
++            let appsrc = gstreamer_app::AppSrc::builder()
++                .name(format!("mse{i}"))
++                .caps(&caps)
++                .format(gstreamer::Format::Time)
++                .stream_type(gstreamer_app::AppStreamType::Seekable)
++                .is_live(false)
++                .block(false)
++                .max_bytes(if t.video { 16 << 20 } else { 2 << 20 })
++                .min_percent(50)
++                .build();
++            let serial = Arc::new(AtomicU64::new(0));
++            let (need, enough, seek) = (events.clone(), events.clone(), events.clone());
++            let seek_serial = serial.clone();
++            appsrc.set_callbacks(
++                gstreamer_app::AppSrcCallbacks::builder()
++                    .need_data(move |_, _| need(PlayerEvent::SourceNeedData(i)))
++                    .enough_data(move |_| enough(PlayerEvent::SourceEnoughData(i)))
++                    .seek_data(move |_, offset| {
++                        let s = seek_serial.fetch_add(1, Ordering::SeqCst) + 1;
++                        if debug() {
++                            eprintln!("servomsesrc: track {i} seek to {offset} ns, serial {s}");
++                        }
++                        seek(PlayerEvent::SourceSeek(i, s, offset as f64 / 1e9));
++                        true
++                    })
++                    .build(),
++            );
++            self.add(&appsrc).map_err(|e| e.to_string())?;
++            let target = appsrc.static_pad("src").ok_or("appsrc without a pad")?;
++            let pad = gstreamer::GhostPad::builder_with_target(&target)
++                .map_err(|e| e.to_string())?
++                .name(format!("src_{i}"))
++                .event_function(|pad, parent, event| {
++                    if let gstreamer::EventView::Seek(_) = event.view() {
++                        if let Some(me) = parent.and_then(|p| p.downcast_ref::<ServoMseSrc>()) {
++                            return me.seek_every_track(event);
++                        }
++                    }
++                    gstreamer::Pad::event_default(pad, parent, event)
++                })
++                .build();
++            pad.set_active(true).map_err(|e| e.to_string())?;
++            // linked downstream first (pad-added), then started
++            self.add_pad(&pad).map_err(|e| e.to_string())?;
++            appsrc.sync_state_with_parent().map_err(|e| e.to_string())?;
++            made.push(Track { appsrc, serial });
++        }
++        drop(made);
++        self.no_more_pads();
++        Ok(())
++    }
++
++    pub fn push(&self, track: usize, serial: u64, frames: Vec<SourceFrame>) -> Result<(), String> {
++        let tracks = self.imp().tracks.lock().unwrap();
++        let t = tracks.get(track).ok_or("no such track")?;
++        if debug() {
++            eprintln!(
++                "servomsesrc: track {track} serial {serial} (now {}): {} frames from {:?} ns",
++                t.serial.load(Ordering::SeqCst),
++                frames.len(),
++                frames.first().map(|f| f.pts)
++            );
++        }
++        if t.serial.load(Ordering::SeqCst) != serial {
++            return Ok(());
++        }
++        for f in frames {
++            let mut b = gstreamer::Buffer::from_mut_slice(f.data);
++            {
++                let b = b.get_mut().unwrap();
++                b.set_pts(gstreamer::ClockTime::from_nseconds(f.pts.max(0) as u64));
++                b.set_dts(gstreamer::ClockTime::from_nseconds(f.dts.max(0) as u64));
++                b.set_duration(gstreamer::ClockTime::from_nseconds(f.duration.max(0) as u64));
++                if !f.key {
++                    b.set_flags(gstreamer::BufferFlags::DELTA_UNIT);
++                }
++            }
++            match t.appsrc.push_buffer(b) {
++                Ok(_) | Err(gstreamer::FlowError::Flushing) | Err(gstreamer::FlowError::Eos) => {},
++                Err(e) => return Err(format!("{e:?}")),
++            }
++        }
++        Ok(())
++    }
++
++    /// A seek reaching one of the source's pads is for all of it, as a demuxer's would be:
++    /// every track is flushed and asks for its data again (`seek-data`), once per seek.
++    fn seek_every_track(&self, event: gstreamer::Event) -> bool {
++        {
++            let mut last = self.imp().last_seek.lock().unwrap();
++            if *last == Some(event.seqnum()) {
++                return true;
++            }
++            *last = Some(event.seqnum());
++        }
++        let pads: Vec<gstreamer::Pad> = self
++            .imp()
++            .tracks
++            .lock()
++            .unwrap()
++            .iter()
++            .filter_map(|t| t.appsrc.static_pad("src"))
++            .collect();
++        let mut ok = true;
++        for pad in pads {
++            ok &= pad.send_event(event.clone());
++        }
++        ok
++    }
++
++    pub fn end(&self, track: usize, serial: u64) -> Result<(), String> {
++        let tracks = self.imp().tracks.lock().unwrap();
++        let t = tracks.get(track).ok_or("no such track")?;
++        if t.serial.load(Ordering::SeqCst) != serial {
++            if debug() {
++                eprintln!("servomsesrc: track {track} end of serial {serial} dropped");
++            }
++            return Ok(());
++        }
++        let result = t.appsrc.end_of_stream();
++        if debug() {
++            eprintln!("servomsesrc: track {track} ended ({result:?})");
++        }
++        Ok(())
++    }
++
++    pub fn set_duration(&self, duration: Option<f64>) {
++        let d = duration
++            .filter(|d| d.is_finite() && *d >= 0.0)
++            .map(|d| gstreamer::ClockTime::from_nseconds((d * 1e9) as u64));
++        for t in self.imp().tracks.lock().unwrap().iter() {
++            t.appsrc.set_duration(d);
++        }
++    }
++}
++
++/// PHAI_MSE_DEBUG: what each track is given, on stderr
++fn debug() -> bool {
++    static DEBUG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *DEBUG.get_or_init(|| std::env::var_os("PHAI_MSE_DEBUG").is_some())
++}
++
++pub fn register_servo_mse_src() -> Result<(), glib::BoolError> {
++    gstreamer::Element::register(
++        None,
++        "servomsesrc",
++        gstreamer::Rank::NONE,
++        ServoMseSrc::static_type(),
++    )
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn xiph_headers_are_split() {
++        let mut p = vec![2u8, 3, 255, 1];
++        p.extend([1, 1, 1]);
++        p.extend(vec![2; 256]);
++        p.extend([3, 3]);
++        let h = xiph(&p).unwrap();
++        assert_eq!(h.iter().map(|x| x.len()).collect::<Vec<_>>(), vec![3, 256, 2]);
++        assert!(xiph(&[2, 50]).is_none());
++    }
++}
+diff --git a/components/script/dom/media/mediasource.rs b/components/script/dom/media/mediasource.rs
+new file mode 100644
+index 000000000..c24c47b56
+--- /dev/null
++++ b/components/script/dom/media/mediasource.rs
+@@ -0,0 +1,646 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! <https://w3c.github.io/media-source/#mediasource>
++//!
++//! A MediaSource attached to a media element (through `URL.createObjectURL`) gives the element's
++//! player its SourceBuffers' tracks, once every SourceBuffer has had its first initialization
++//! segment, and then their coded frames in decode order, as the player asks for them
++//! (`SourceNeedData`), again from a seek's time after a seek (`SourceSeek`).
++
++use std::cell::{Cell, RefCell};
++use std::collections::HashMap;
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++use phai_media_source::buffer::Place;
++use phai_media_source::{Format, Kind, Time, codec_of, parse_type, seconds, time};
++use script_bindings::cell::DomRefCell;
++use script_bindings::reflector::reflect_dom_object_with_proto;
++use servo_media::ServoMedia;
++use servo_media::player::{SourceFrame, SourceTrack};
++use servo_media::SupportsMediaType;
++use servo_url::ServoUrl;
++use stylo_atoms::Atom;
++
++use crate::dom::bindings::codegen::Bindings::MediaSourceBinding::{
++    EndOfStreamError, MediaSourceMethods, MediaSourceReadyState,
++};
++use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::refcounted::Trusted;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::{Dom, DomRoot, MutNullableDom};
++use crate::dom::bindings::str::DOMString;
++use crate::dom::eventtarget::EventTarget;
++use crate::dom::bindings::num::Finite;
++use crate::dom::window::Window;
++use crate::dom::html::htmlmediaelement::HTMLMediaElement;
++use crate::dom::sourcebuffer::SourceBuffer;
++use crate::dom::sourcebufferlist::SourceBufferList;
++
++/// Frames pushed to a track at once at most, in bytes (the player's queue holds more).
++const PUSH_BYTES: usize = 4 << 20;
++
++thread_local! {
++    /// The MediaSource object URLs of this script thread (`createObjectURL`), alive until
++    /// revoked, as the File API's blob URL store keeps a Blob.
++    static OBJECT_URLS: RefCell<HashMap<String, Trusted<MediaSource>>> = RefCell::new(HashMap::new());
++}
++
++/// What a track of the player has been given.
++#[derive(Default)]
++struct FeedState {
++    /// The last frame pushed (None: none yet, start from the first).
++    cursor: Option<Place>,
++    serial: u64,
++    /// The player asked for frames and has not said it has enough.
++    wants: bool,
++    /// A seek's time whose frames have not come yet.
++    seek_to: Option<Time>,
++    /// The end of the stream was told for this serial.
++    ended: bool,
++}
++
++/// A track of the player: which SourceBuffer's which track buffer.
++#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
++#[derive(JSTraceable, MallocSizeOf)]
++struct Feed {
++    buffer: Dom<SourceBuffer>,
++    track: usize,
++    #[no_trace]
++    #[ignore_malloc_size_of = "plain"]
++    state: RefCell<FeedState>,
++}
++
++#[dom_struct]
++pub(crate) struct MediaSource {
++    eventtarget: EventTarget,
++    source_buffers: Dom<SourceBufferList>,
++    active_source_buffers: Dom<SourceBufferList>,
++    ready_state: Cell<MediaSourceReadyState>,
++    duration: Cell<f64>,
++    media_element: MutNullableDom<HTMLMediaElement>,
++    live_seekable: Cell<Option<(f64, f64)>>,
++    feeds: DomRefCell<Vec<Feed>>,
++}
++
++impl MediaSource {
++    /// Whether a type can make a SourceBuffer here: a byte stream format read here, and
++    /// codecs the reader knows and the media backend decodes.
++    pub(crate) fn supported(mime: &str) -> Option<(Format, Kind, Vec<String>)> {
++        let (format, kind, codecs) = parse_type(mime)?;
++        if codecs.iter().any(|c| codec_of(c).is_none_or(|c| c.name() == "flac")) {
++            return None;
++        }
++        if ServoMedia::get().can_play_type(mime) == SupportsMediaType::No {
++            return None;
++        }
++        Some((format, kind, codecs))
++    }
++
++    /// The MediaSource an object URL names, if it is one of this thread's.
++    pub(crate) fn from_url(url: &ServoUrl) -> Option<DomRoot<MediaSource>> {
++        let key = url.as_str().to_owned();
++        OBJECT_URLS.with(|m| m.borrow().get(&key).map(|t| t.root()))
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-url-createobjecturl>
++    pub(crate) fn object_url(&self, url: String) {
++        OBJECT_URLS.with(|m| m.borrow_mut().insert(url, Trusted::new(self)));
++    }
++
++    /// `revokeObjectURL` of a MediaSource's URL.
++    pub(crate) fn revoke_url(url: &str) {
++        OBJECT_URLS.with(|m| m.borrow_mut().remove(url));
++    }
++
++    pub(crate) fn duration(&self) -> f64 {
++        self.duration.get()
++    }
++
++    pub(crate) fn is_open(&self) -> bool {
++        self.ready_state.get() == MediaSourceReadyState::Open
++    }
++
++    pub(crate) fn is_ended(&self) -> bool {
++        self.ready_state.get() == MediaSourceReadyState::Ended
++    }
++
++    pub(crate) fn current_time(&self) -> f64 {
++        self.media_element
++            .get()
++            .map_or(0.0, |e| e.media_source_current_time())
++    }
++
++    pub(crate) fn element_has_error(&self) -> bool {
++        self.media_element
++            .get()
++            .is_some_and(|e| e.media_source_has_error())
++    }
++
++    fn queue_event(&self, name: &'static str) {
++        let this = Trusted::new(self);
++        self.global()
++            .task_manager()
++            .media_element_task_source()
++            .queue(task!(media_source_event: move |cx| {
++                let this = this.root();
++                this.upcast::<EventTarget>().fire_event(cx, Atom::from(name));
++            }));
++    }
++
++    /// An ended MediaSource opened again by an append, a removal or an attribute set
++    /// (3.5.4 step 4 and the like).
++    pub(crate) fn open_if_ended(&self, _cx: &mut JSContext) {
++        if self.is_ended() {
++            self.ready_state.set(MediaSourceReadyState::Open);
++            self.queue_event("sourceopen");
++            // A track the player was told had ended takes nothing more until it is flushed:
++            // a seek to where it plays flushes every track, and they are fed again from there.
++            let mut reopen = false;
++            for f in self.feeds.borrow().iter() {
++                let mut state = f.state.borrow_mut();
++                reopen |= state.ended;
++                state.ended = false;
++            }
++            if reopen {
++                if let Some(player) = self.media_element.get().and_then(|e| e.media_source_player()) {
++                    let _ = player.lock().unwrap().seek(self.current_time());
++                }
++            }
++        }
++    }
++
++    /// <https://w3c.github.io/media-source/#mediasource-attach>: Ok when attached, Err when
++    /// the media element is to run its dedicated media source failure steps.
++    pub(crate) fn attach(&self, element: &HTMLMediaElement) -> Result<(), ()> {
++        if self.ready_state.get() != MediaSourceReadyState::Closed {
++            return Err(());
++        }
++        self.media_element.set(Some(element));
++        self.ready_state.set(MediaSourceReadyState::Open);
++        self.queue_event("sourceopen");
++        Ok(())
++    }
++
++    /// <https://w3c.github.io/media-source/#mediasource-detach>
++    pub(crate) fn detach(&self) {
++        self.media_element.set(None);
++        self.ready_state.set(MediaSourceReadyState::Closed);
++        self.duration.set(f64::NAN);
++        self.live_seekable.set(None);
++        self.feeds.borrow_mut().clear();
++        for b in self.active_source_buffers.buffers() {
++            self.active_source_buffers.remove(&b);
++        }
++        for b in self.source_buffers.buffers() {
++            self.source_buffers.remove(&b);
++            b.detach();
++        }
++        self.queue_event("sourceclose");
++    }
++
++    /// <https://w3c.github.io/media-source/#duration-change-algorithm>
++    fn change_duration(&self, duration: f64) {
++        if self.duration.get() == duration {
++            return;
++        }
++        self.duration.set(duration);
++        if let Some(element) = self.media_element.get() {
++            element.media_source_duration_changed(duration);
++            if let Some(player) = element.media_source_player() {
++                let d = duration.is_finite().then_some(duration);
++                let _ = player.lock().unwrap().set_source_duration(d);
++            }
++        }
++    }
++
++    /// Coded frames past the duration make it longer (3.5.8 step 5).
++    pub(crate) fn grow_duration(&self, _cx: &mut JSContext, end: f64) {
++        let d = self.duration.get();
++        if d.is_nan() || end > d && d != f64::INFINITY {
++            self.change_duration(end);
++        }
++    }
++
++    /// <https://w3c.github.io/media-source/#sourcebuffer-init-segment-received>
++    pub(crate) fn init_segment_received(
++        &self,
++        cx: &mut JSContext,
++        buffer: &SourceBuffer,
++        duration: Option<Time>,
++        first: bool,
++    ) {
++        // Step 1. Update the duration attribute if it currently equals NaN.
++        if self.duration.get().is_nan() {
++            self.change_duration(duration.map_or(f64::INFINITY, seconds));
++        }
++        if !first {
++            return;
++        }
++        // Step 5.4: the SourceBuffer is active now that it has tracks.
++        self.active_source_buffers.add(buffer);
++        // Step 6-7: once every SourceBuffer has its tracks, the player gets them all.
++        let all = self
++            .source_buffers
++            .buffers()
++            .iter()
++            .all(|b| b.first_init_received());
++        if all && self.feeds.borrow().is_empty() {
++            self.start_feeds(cx);
++        }
++    }
++
++    fn start_feeds(&self, _cx: &mut JSContext) {
++        let Some(element) = self.media_element.get() else {
++            return;
++        };
++        let Some(player) = element.media_source_player() else {
++            return;
++        };
++        let mut tracks = Vec::new();
++        let mut feeds = Vec::new();
++        for b in self.source_buffers.buffers() {
++            for (i, t) in b.buffer().tracks.iter().enumerate() {
++                let t = &t.track;
++                if t.kind == Kind::Text {
++                    continue;
++                }
++                tracks.push(SourceTrack {
++                    video: t.kind == Kind::Video,
++                    codec: t.codec.name().to_owned(),
++                    private: t.private.clone(),
++                    width: t.width,
++                    height: t.height,
++                    rate: t.rate,
++                    channels: t.channels,
++                });
++                feeds.push(Feed {
++                    buffer: Dom::from_ref(&*b),
++                    track: i,
++                    state: RefCell::new(FeedState::default()),
++                });
++            }
++        }
++        if tracks.is_empty() {
++            return;
++        }
++        let player = player.lock().unwrap();
++        if let Err(error) = player.set_source_tracks(tracks) {
++            warn!("MediaSource: the player took no tracks: {error:?}");
++            return;
++        }
++        let d = self.duration.get();
++        let _ = player.set_source_duration(d.is_finite().then_some(d));
++        drop(player);
++        *self.feeds.borrow_mut() = feeds;
++    }
++
++    /// Frames came to (or went from) a SourceBuffer: the tracks of it that want frames get them.
++    pub(crate) fn feeds_changed(&self, buffer: &SourceBuffer) {
++        let n = self.feeds.borrow().len();
++        for i in 0..n {
++            let mine = &*self.feeds.borrow()[i].buffer == buffer;
++            if mine {
++                self.pump(i);
++            }
++        }
++    }
++
++    /// Pushes the frames a track of the player has not had yet, while it wants them.
++    fn pump(&self, i: usize) {
++        let Some(element) = self.media_element.get() else {
++            return;
++        };
++        let Some(player) = element.media_source_player() else {
++            return;
++        };
++        let feeds = self.feeds.borrow();
++        let Some(feed) = feeds.get(i) else {
++            return;
++        };
++        let mut state = feed.state.borrow_mut();
++        if !state.wants {
++            return;
++        }
++        let buffer = feed.buffer.buffer();
++        let Some(track) = buffer.tracks.get(feed.track) else {
++            return;
++        };
++        if let Some(t) = state.seek_to {
++            match track.start_at(t) {
++                Some(cursor) => {
++                    state.cursor = cursor;
++                    state.seek_to = None;
++                },
++                None => return,
++            }
++        }
++        let mut frames = Vec::new();
++        let mut bytes = 0;
++        let mut last = state.cursor;
++        for (place, f) in track.frames_after(state.cursor) {
++            if bytes >= PUSH_BYTES {
++                break;
++            }
++            bytes += f.data.len();
++            last = Some(place);
++            frames.push(SourceFrame {
++                pts: f.pts,
++                dts: f.dts,
++                duration: f.duration,
++                key: f.key,
++                data: f.data.to_vec(),
++            });
++        }
++        let player = player.lock().unwrap();
++        if !frames.is_empty() {
++            state.cursor = last;
++            if let Err(error) = player.push_source_frames(i, state.serial, frames) {
++                warn!("MediaSource: frames not pushed: {error:?}");
++            }
++        }
++        // the end goes with the last frames: the player may not ask again before its queue runs dry
++        let all_pushed = track.frames_after(state.cursor).next().is_none();
++        if all_pushed && self.is_ended() && !state.ended {
++            state.ended = true;
++            let _ = player.end_source_track(i, state.serial);
++        }
++    }
++
++    /// The player's track `i` can take frames.
++    pub(crate) fn need_data(&self, i: usize) {
++        if let Some(f) = self.feeds.borrow().get(i) {
++            f.state.borrow_mut().wants = true;
++        } else {
++            return;
++        }
++        self.pump(i);
++    }
++
++    /// The player's track `i` has enough for now.
++    pub(crate) fn enough_data(&self, i: usize) {
++        if let Some(f) = self.feeds.borrow().get(i) {
++            f.state.borrow_mut().wants = false;
++        }
++    }
++
++    /// The player's track `i` was flushed for a seek to `at` seconds.
++    pub(crate) fn seek_data(&self, i: usize, serial: u64, at: f64) {
++        if let Some(f) = self.feeds.borrow().get(i) {
++            let mut s = f.state.borrow_mut();
++            s.serial = serial;
++            s.cursor = None;
++            s.seek_to = Some(time(at));
++            s.ended = false;
++            s.wants = true;
++        } else {
++            return;
++        }
++        self.pump(i);
++    }
++
++    /// An append failed (3.5.3 append error): the end of stream with a decode error.
++    pub(crate) fn end_with_error(&self, cx: &mut JSContext, decode: bool) {
++        self.end_of_stream(cx, Some(if decode { EndOfStreamError::Decode } else { EndOfStreamError::Network }));
++    }
++
++    /// <https://w3c.github.io/media-source/#end-of-stream-algorithm>
++    fn end_of_stream(&self, cx: &mut JSContext, error: Option<EndOfStreamError>) {
++        self.ready_state.set(MediaSourceReadyState::Ended);
++        self.queue_event("sourceended");
++        match error {
++            None => {
++                // The duration becomes the highest end time of all the buffers.
++                let highest = self
++                    .source_buffers
++                    .buffers()
++                    .iter()
++                    .filter_map(|b| b.buffer().highest_end())
++                    .max();
++                if let Some(h) = highest {
++                    self.change_duration(seconds(h));
++                }
++                // Every track of the player is told its end after its last frame (now, or
++                // when it next asks for frames).
++                let n = self.feeds.borrow().len();
++                for i in 0..n {
++                    self.pump(i);
++                }
++            },
++            Some(e) => {
++                if let Some(element) = self.media_element.get() {
++                    element.media_source_error(cx, e == EndOfStreamError::Network);
++                }
++            },
++        }
++    }
++
++    /// The element's buffered attribute (MSE 2.4.3 "HTMLMediaElement.buffered").
++    pub(crate) fn buffered(&self) -> Vec<(f64, f64)> {
++        let active = self.active_source_buffers.buffers();
++        if active.is_empty() {
++            return Vec::new();
++        }
++        let ended = self.is_ended();
++        let lists: Vec<Vec<(Time, Time)>> = active.iter().map(|b| b.buffer().buffered(ended)).collect();
++        let highest = lists.iter().filter_map(|l| l.last().map(|r| r.1)).max().unwrap_or(0);
++        let mut lists = lists;
++        if ended {
++            for l in &mut lists {
++                if let Some(last) = l.last_mut() {
++                    last.1 = last.1.max(highest);
++                }
++            }
++        }
++        let refs: Vec<&[(Time, Time)]> = lists.iter().map(|l| l.as_slice()).collect();
++        phai_media_source::buffer::intersect(&refs)
++            .into_iter()
++            .map(|(s, e)| (seconds(s), seconds(e)))
++            .collect()
++    }
++
++    /// The element's seekable attribute (MSE 2.4.3 "HTMLMediaElement.seekable").
++    pub(crate) fn seekable(&self) -> Vec<(f64, f64)> {
++        let d = self.duration.get();
++        if d.is_nan() {
++            return Vec::new();
++        }
++        if d == f64::INFINITY {
++            let buffered = self.buffered();
++            return match (self.live_seekable.get(), buffered.last()) {
++                (Some((s, e)), Some(last)) => vec![(s.min(buffered[0].0), e.max(last.1))],
++                (Some(r), None) => vec![r],
++                (None, Some(last)) => vec![(0.0, last.1)],
++                (None, None) => Vec::new(),
++            };
++        }
++        vec![(0.0, d)]
++    }
++}
++
++impl MediaSourceMethods<crate::DomTypeHolder> for MediaSource {
++    /// <https://w3c.github.io/media-source/#dom-mediasource-constructor>
++    fn Constructor(
++        cx: &mut JSContext,
++        window: &Window,
++        proto: Option<HandleObject>,
++    ) -> DomRoot<MediaSource> {
++        let source_buffers = SourceBufferList::new(cx, window);
++        let active_source_buffers = SourceBufferList::new(cx, window);
++        reflect_dom_object_with_proto(
++            cx,
++            Box::new(MediaSource {
++                eventtarget: EventTarget::new_inherited(),
++                source_buffers: Dom::from_ref(&*source_buffers),
++                active_source_buffers: Dom::from_ref(&*active_source_buffers),
++                ready_state: Cell::new(MediaSourceReadyState::Closed),
++                duration: Cell::new(f64::NAN),
++                media_element: MutNullableDom::new(None),
++                live_seekable: Cell::new(None),
++                feeds: DomRefCell::new(Vec::new()),
++            }),
++            window,
++            proto,
++        )
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-mediasource-sourcebuffers>
++    fn SourceBuffers(&self) -> DomRoot<SourceBufferList> {
++        DomRoot::from_ref(&*self.source_buffers)
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-mediasource-activesourcebuffers>
++    fn ActiveSourceBuffers(&self) -> DomRoot<SourceBufferList> {
++        DomRoot::from_ref(&*self.active_source_buffers)
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-mediasource-readystate>
++    fn ReadyState(&self) -> MediaSourceReadyState {
++        self.ready_state.get()
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-mediasource-duration>
++    fn Duration(&self) -> f64 {
++        if self.ready_state.get() == MediaSourceReadyState::Closed {
++            return f64::NAN;
++        }
++        self.duration.get()
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-mediasource-duration>
++    fn SetDuration(&self, _cx: &mut JSContext, value: f64) -> ErrorResult {
++        if value.is_nan() || value < 0.0 {
++            return Err(Error::Type(c"duration must be a number, not negative".to_owned()));
++        }
++        if !self.is_open() {
++            return Err(Error::InvalidState(Some("the MediaSource is not open".to_owned())));
++        }
++        if self.source_buffers.buffers().iter().any(|b| b.updating()) {
++            return Err(Error::InvalidState(Some("a SourceBuffer is updating".to_owned())));
++        }
++        // The duration change algorithm: never below what is buffered.
++        let highest = self
++            .source_buffers
++            .buffers()
++            .iter()
++            .filter_map(|b| b.buffer().highest_end())
++            .max();
++        if let Some(h) = highest {
++            if value < seconds(h) {
++                return Err(Error::InvalidState(Some("the duration is below buffered frames".to_owned())));
++            }
++        }
++        self.change_duration(value);
++        Ok(())
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-mediasource-canconstructindedicatedworker>
++    fn CanConstructInDedicatedWorker(_window: &Window) -> bool {
++        false
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-mediasource-addsourcebuffer>
++    fn AddSourceBuffer(&self, cx: &mut JSContext, type_: DOMString) -> Fallible<DomRoot<SourceBuffer>> {
++        let mime = type_.to_string();
++        if mime.is_empty() {
++            return Err(Error::Type(c"addSourceBuffer with an empty type".to_owned()));
++        }
++        let Some((format, kind, _)) = MediaSource::supported(&mime) else {
++            return Err(Error::NotSupported(Some(format!("{mime} is not supported"))));
++        };
++        // The player's tracks are set once: no SourceBuffer after it plays.
++        if !self.feeds.borrow().is_empty() || self.source_buffers.len() >= 8 {
++            return Err(Error::QuotaExceeded {
++                quota: None,
++                requested: None,
++            });
++        }
++        if !self.is_open() {
++            return Err(Error::InvalidState(Some("the MediaSource is not open".to_owned())));
++        }
++        let buffer = SourceBuffer::new(cx, self.global().as_window(), self, format, kind);
++        self.source_buffers.add(&buffer);
++        Ok(buffer)
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-mediasource-removesourcebuffer>
++    fn RemoveSourceBuffer(&self, _cx: &mut JSContext, buffer: &SourceBuffer) -> ErrorResult {
++        if !self.source_buffers.contains(buffer) {
++            return Err(Error::NotFound(Some("not a SourceBuffer of this MediaSource".to_owned())));
++        }
++        buffer.detach();
++        self.active_source_buffers.remove(buffer);
++        self.source_buffers.remove(buffer);
++        Ok(())
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-mediasource-endofstream>
++    fn EndOfStream(&self, cx: &mut JSContext, error: Option<EndOfStreamError>) -> ErrorResult {
++        if !self.is_open() {
++            return Err(Error::InvalidState(Some("the MediaSource is not open".to_owned())));
++        }
++        if self.source_buffers.buffers().iter().any(|b| b.updating()) {
++            return Err(Error::InvalidState(Some("a SourceBuffer is updating".to_owned())));
++        }
++        self.end_of_stream(cx, error);
++        Ok(())
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-mediasource-setliveseekablerange>
++    fn SetLiveSeekableRange(&self, start: Finite<f64>, end: Finite<f64>) -> ErrorResult {
++        let (start, end) = (*start, *end);
++        if !self.is_open() {
++            return Err(Error::InvalidState(Some("the MediaSource is not open".to_owned())));
++        }
++        if start < 0.0 || start > end {
++            return Err(Error::Type(c"live seekable range out of order".to_owned()));
++        }
++        self.live_seekable.set(Some((start, end)));
++        Ok(())
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-mediasource-clearliveseekablerange>
++    fn ClearLiveSeekableRange(&self) -> ErrorResult {
++        if !self.is_open() {
++            return Err(Error::InvalidState(Some("the MediaSource is not open".to_owned())));
++        }
++        self.live_seekable.set(None);
++        Ok(())
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-mediasource-istypesupported>
++    fn IsTypeSupported(_window: &Window, type_: DOMString) -> bool {
++        MediaSource::supported(&type_.to_string()).is_some()
++    }
++
++    // https://w3c.github.io/media-source/#dom-mediasource-onsourceopen
++    event_handler!(sourceopen, GetOnsourceopen, SetOnsourceopen);
++    // https://w3c.github.io/media-source/#dom-mediasource-onsourceended
++    event_handler!(sourceended, GetOnsourceended, SetOnsourceended);
++    // https://w3c.github.io/media-source/#dom-mediasource-onsourceclose
++    event_handler!(sourceclose, GetOnsourceclose, SetOnsourceclose);
++}
+diff --git a/components/script/dom/media/sourcebuffer.rs b/components/script/dom/media/sourcebuffer.rs
+new file mode 100644
+index 000000000..1570018fa
+--- /dev/null
++++ b/components/script/dom/media/sourcebuffer.rs
+@@ -0,0 +1,412 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! <https://w3c.github.io/media-source/#sourcebuffer>
++//!
++//! The byte stream readers, the track buffers and the coded frame processing are Phai's
++//! `phai-media-source` crate (tested there on its own); this is the DOM around them.
++
++use std::cell::{Cell, RefCell};
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use phai_media_source::buffer::{AppendError, Buffer, Mode};
++use phai_media_source::{Format, Kind, seconds, time};
++use script_bindings::cell::DomRefCell;
++use script_bindings::reflector::reflect_dom_object;
++use stylo_atoms::Atom;
++
++use crate::dom::bindings::buffer_source::get_buffer_source_copy;
++use crate::dom::bindings::codegen::Bindings::SourceBufferBinding::{
++    AppendMode, SourceBufferMethods,
++};
++use crate::dom::bindings::codegen::UnionTypes::ArrayBufferViewOrArrayBuffer;
++use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::num::Finite;
++use crate::dom::bindings::refcounted::Trusted;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::{DomRoot, MutNullableDom};
++use crate::dom::bindings::str::DOMString;
++use crate::dom::eventtarget::EventTarget;
++use crate::dom::mediasource::MediaSource;
++use crate::dom::timeranges::{TimeRanges, TimeRangesContainer};
++use crate::dom::window::Window;
++
++#[dom_struct]
++pub(crate) struct SourceBuffer {
++    eventtarget: EventTarget,
++    /// The parent media source; None once removed from it.
++    media_source: MutNullableDom<MediaSource>,
++    #[no_trace]
++    #[ignore_malloc_size_of = "phai-media-source"]
++    buffer: RefCell<Buffer>,
++    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-updating>
++    updating: Cell<bool>,
++    /// The bytes of the append waiting for its task (the spec's input buffer).
++    input: DomRefCell<Vec<u8>>,
++    /// Bumped by abort() and removal, so a queued append or remove does nothing.
++    generation: Cell<u64>,
++}
++
++impl SourceBuffer {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        window: &Window,
++        media_source: &MediaSource,
++        format: Format,
++        kind: Kind,
++    ) -> DomRoot<SourceBuffer> {
++        reflect_dom_object(
++            cx,
++            Box::new(SourceBuffer {
++                eventtarget: EventTarget::new_inherited(),
++                media_source: MutNullableDom::new(Some(media_source)),
++                buffer: RefCell::new(Buffer::new(format, kind)),
++                updating: Cell::new(false),
++                input: DomRefCell::new(Vec::new()),
++                generation: Cell::new(0),
++            }),
++            window,
++        )
++    }
++
++    pub(crate) fn buffer(&self) -> std::cell::Ref<'_, Buffer> {
++        self.buffer.borrow()
++    }
++
++    pub(crate) fn updating(&self) -> bool {
++        self.updating.get()
++    }
++
++    pub(crate) fn first_init_received(&self) -> bool {
++        self.buffer.borrow().first_init_received()
++    }
++
++    /// Removed from its MediaSource (removeSourceBuffer, or the source closed): what was
++    /// running stops (3.1 removeSourceBuffer step 3, detaching).
++    pub(crate) fn detach(&self) {
++        if self.updating.get() {
++            self.generation.set(self.generation.get() + 1);
++            self.updating.set(false);
++            self.queue_event(Atom::from("abort"));
++            self.queue_event(Atom::from("updateend"));
++        }
++        self.media_source.set(None);
++        self.input.borrow_mut().clear();
++    }
++
++    fn queue_event(&self, name: Atom) {
++        let this = Trusted::new(self);
++        self.global()
++            .task_manager()
++            .media_element_task_source()
++            .queue(task!(source_buffer_event: move |cx| {
++                let this = this.root();
++                this.upcast::<EventTarget>().fire_event(cx, name);
++            }));
++    }
++
++    /// The parent media source, or InvalidStateError when removed from it.
++    fn source(&self) -> Fallible<DomRoot<MediaSource>> {
++        self.media_source.get().ok_or(Error::InvalidState(Some(
++            "the SourceBuffer was removed from its MediaSource".to_owned(),
++        )))
++    }
++
++    /// Checks of an attribute set while the buffer is attached and idle; an ended source is
++    /// opened again.
++    fn may_change(&self, cx: &mut JSContext) -> Fallible<DomRoot<MediaSource>> {
++        let source = self.source()?;
++        if self.updating.get() {
++            return Err(Error::InvalidState(Some("the SourceBuffer is updating".to_owned())));
++        }
++        source.open_if_ended(cx);
++        Ok(source)
++    }
++
++    /// <https://w3c.github.io/media-source/#sourcebuffer-prepare-append>
++    fn prepare_append(&self, cx: &mut JSContext, incoming: usize) -> ErrorResult {
++        // Step 1-2. Removed from the parent media source, or updating.
++        let source = self.source()?;
++        if self.updating.get() {
++            return Err(Error::InvalidState(Some("the SourceBuffer is updating".to_owned())));
++        }
++        // Step 3. The media element's error.
++        if source.element_has_error() {
++            return Err(Error::InvalidState(Some("the media element has an error".to_owned())));
++        }
++        // Step 4. If the readyState of the parent media source is "ended": open it again.
++        source.open_if_ended(cx);
++        // Step 5. Coded frame eviction; Step 6. buffer full: QuotaExceededError.
++        let now = time(source.current_time());
++        if !self.buffer.borrow_mut().evict(now, incoming) {
++            source.feeds_changed(self);
++            return Err(Error::QuotaExceeded {
++                quota: None,
++                requested: None,
++            });
++        }
++        source.feeds_changed(self);
++        Ok(())
++    }
++
++    /// <https://w3c.github.io/media-source/#sourcebuffer-buffer-append>
++    fn buffer_append(&self, cx: &mut JSContext) {
++        let Some(source) = self.media_source.get() else {
++            return;
++        };
++        let data = std::mem::take(&mut *self.input.borrow_mut());
++        let result = self.buffer.borrow_mut().append(&data);
++        match result {
++            Err(error) => {
++                // The append error algorithm: reset the parser, update ends with error.
++                warn!("MediaSource append error: {error:?}");
++                self.buffer.borrow_mut().reset_parser();
++                self.updating.set(false);
++                self.queue_event(Atom::from("error"));
++                self.queue_event(Atom::from("updateend"));
++                source.end_with_error(cx, matches!(error, AppendError::Parse(_) | AppendError::Tracks(_)));
++                return;
++            },
++            Ok(appended) => {
++                for (init, first) in appended.inits {
++                    source.init_segment_received(cx, self, init.duration, first);
++                }
++                // Data past the duration grows it (3.5.8 step 5).
++                if let Some(end) = self.buffer.borrow().highest_end() {
++                    source.grow_duration(cx, seconds(end));
++                }
++                if appended.added > 0 {
++                    source.feeds_changed(self);
++                }
++            },
++        }
++        self.updating.set(false);
++        self.queue_event(Atom::from("update"));
++        self.queue_event(Atom::from("updateend"));
++    }
++}
++
++impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
++    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-mode>
++    fn Mode(&self) -> AppendMode {
++        match self.buffer.borrow().mode {
++            Mode::Segments => AppendMode::Segments,
++            Mode::Sequence => AppendMode::Sequence,
++        }
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-mode>
++    fn SetMode(&self, cx: &mut JSContext, value: AppendMode) -> ErrorResult {
++        self.may_change(cx)?;
++        if self.buffer.borrow().in_media_segment() {
++            return Err(Error::InvalidState(Some("in the middle of a media segment".to_owned())));
++        }
++        self.buffer.borrow_mut().set_mode(match value {
++            AppendMode::Segments => Mode::Segments,
++            AppendMode::Sequence => Mode::Sequence,
++        });
++        Ok(())
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-updating>
++    fn Updating(&self) -> bool {
++        self.updating.get()
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-buffered>
++    fn GetBuffered(&self, cx: &mut JSContext) -> Fallible<DomRoot<TimeRanges>> {
++        let source = self.source()?;
++        let mut ranges = TimeRangesContainer::default();
++        for (s, e) in self.buffer.borrow().buffered(source.is_ended()) {
++            let _ = ranges.add(seconds(s), seconds(e));
++        }
++        Ok(TimeRanges::new(cx, self.global().as_window(), ranges))
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-timestampoffset>
++    fn TimestampOffset(&self) -> Finite<f64> {
++        Finite::wrap(seconds(self.buffer.borrow().offset))
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-timestampoffset>
++    fn SetTimestampOffset(&self, cx: &mut JSContext, value: Finite<f64>) -> ErrorResult {
++        self.may_change(cx)?;
++        if self.buffer.borrow().in_media_segment() {
++            return Err(Error::InvalidState(Some("in the middle of a media segment".to_owned())));
++        }
++        self.buffer.borrow_mut().set_offset(time(*value));
++        Ok(())
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-appendwindowstart>
++    fn AppendWindowStart(&self) -> Finite<f64> {
++        Finite::wrap(seconds(self.buffer.borrow().window_start))
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-appendwindowstart>
++    fn SetAppendWindowStart(&self, value: Finite<f64>) -> ErrorResult {
++        self.source()?;
++        if self.updating.get() {
++            return Err(Error::InvalidState(Some("the SourceBuffer is updating".to_owned())));
++        }
++        let start = time(*value);
++        if *value < 0.0 || start >= self.buffer.borrow().window_end {
++            return Err(Error::Type(c"appendWindowStart out of range".to_owned()));
++        }
++        self.buffer.borrow_mut().window_start = start;
++        Ok(())
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-appendwindowend>
++    fn AppendWindowEnd(&self) -> f64 {
++        let end = self.buffer.borrow().window_end;
++        if end == i64::MAX { f64::INFINITY } else { seconds(end) }
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-appendwindowend>
++    fn SetAppendWindowEnd(&self, value: f64) -> ErrorResult {
++        self.source()?;
++        if self.updating.get() {
++            return Err(Error::InvalidState(Some("the SourceBuffer is updating".to_owned())));
++        }
++        if value.is_nan() {
++            return Err(Error::Type(c"appendWindowEnd is NaN".to_owned()));
++        }
++        let end = if value == f64::INFINITY { i64::MAX } else { time(value) };
++        if end <= self.buffer.borrow().window_start {
++            return Err(Error::Type(c"appendWindowEnd before appendWindowStart".to_owned()));
++        }
++        self.buffer.borrow_mut().window_end = end;
++        Ok(())
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-appendbuffer>
++    fn AppendBuffer(&self, cx: &mut JSContext, data: ArrayBufferViewOrArrayBuffer) -> ErrorResult {
++        let bytes = match data {
++            ArrayBufferViewOrArrayBuffer::ArrayBufferView(view) => {
++                get_buffer_source_copy((&view).into())
++            },
++            ArrayBufferViewOrArrayBuffer::ArrayBuffer(buffer) => {
++                get_buffer_source_copy((&buffer).into())
++            },
++        };
++        // Step 1. Prepare append.
++        self.prepare_append(cx, bytes.len())?;
++        // Step 2. Add data to the end of the input buffer.
++        self.input.borrow_mut().extend_from_slice(&bytes);
++        // Step 3. Set the updating attribute to true.
++        self.updating.set(true);
++        // Step 4. Queue a task to fire an event named updatestart.
++        self.queue_event(Atom::from("updatestart"));
++        // Step 5. Asynchronously run the buffer append algorithm.
++        let this = Trusted::new(self);
++        let generation = self.generation.get();
++        self.global()
++            .task_manager()
++            .media_element_task_source()
++            .queue(task!(source_buffer_append: move |cx| {
++                let this = this.root();
++                if this.generation.get() != generation || !this.updating.get() {
++                    return;
++                }
++                this.buffer_append(cx);
++            }));
++        Ok(())
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-abort>
++    fn Abort(&self, _cx: &mut JSContext) -> ErrorResult {
++        // Step 1-2. Removed, or the parent media source is not open.
++        let source = self.source()?;
++        if !source.is_open() {
++            return Err(Error::InvalidState(Some("the MediaSource is not open".to_owned())));
++        }
++        // Step 4. If the updating attribute equals true: abort the buffer append.
++        if self.updating.get() {
++            self.generation.set(self.generation.get() + 1);
++            self.input.borrow_mut().clear();
++            self.updating.set(false);
++            self.queue_event(Atom::from("abort"));
++            self.queue_event(Atom::from("updateend"));
++        }
++        // Step 5-7. Reset parser state; the append window back to its defaults.
++        let mut b = self.buffer.borrow_mut();
++        b.reset_parser();
++        b.window_start = 0;
++        b.window_end = i64::MAX;
++        Ok(())
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-changetype>
++    fn ChangeType(&self, cx: &mut JSContext, type_: DOMString) -> ErrorResult {
++        let mime = type_.to_string();
++        if mime.is_empty() {
++            return Err(Error::Type(c"changeType with an empty type".to_owned()));
++        }
++        self.may_change(cx)?;
++        let Some((format, _, _)) = MediaSource::supported(&mime) else {
++            return Err(Error::NotSupported(Some(format!("{mime} is not supported"))));
++        };
++        if self.buffer.borrow().in_media_segment() {
++            return Err(Error::InvalidState(Some("in the middle of a media segment".to_owned())));
++        }
++        self.buffer.borrow_mut().change_type(format);
++        Ok(())
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-remove>
++    fn Remove(&self, cx: &mut JSContext, start: Finite<f64>, end: f64) -> ErrorResult {
++        let source = self.source()?;
++        if self.updating.get() {
++            return Err(Error::InvalidState(Some("the SourceBuffer is updating".to_owned())));
++        }
++        let duration = source.duration();
++        if duration.is_nan() {
++            return Err(Error::Type(c"the MediaSource has no duration".to_owned()));
++        }
++        if *start < 0.0 || *start > duration {
++            return Err(Error::Type(c"remove() start out of range".to_owned()));
++        }
++        if end.is_nan() || end <= *start {
++            return Err(Error::Type(c"remove() end out of range".to_owned()));
++        }
++        source.open_if_ended(cx);
++        // The range removal algorithm.
++        self.updating.set(true);
++        self.queue_event(Atom::from("updatestart"));
++        let this = Trusted::new(self);
++        let generation = self.generation.get();
++        let (start, end) = (time(*start), if end == f64::INFINITY { i64::MAX } else { time(end) });
++        self.global()
++            .task_manager()
++            .media_element_task_source()
++            .queue(task!(source_buffer_remove: move |_cx| {
++                let this = this.root();
++                if this.generation.get() != generation || !this.updating.get() {
++                    return;
++                }
++                this.buffer.borrow_mut().remove(start, end);
++                if let Some(source) = this.media_source.get() {
++                    source.feeds_changed(&this);
++                }
++                this.updating.set(false);
++                this.queue_event(Atom::from("update"));
++                this.queue_event(Atom::from("updateend"));
++            }));
++        Ok(())
++    }
++
++    // https://w3c.github.io/media-source/#dom-sourcebuffer-onupdatestart
++    event_handler!(updatestart, GetOnupdatestart, SetOnupdatestart);
++    // https://w3c.github.io/media-source/#dom-sourcebuffer-onupdate
++    event_handler!(update, GetOnupdate, SetOnupdate);
++    // https://w3c.github.io/media-source/#dom-sourcebuffer-onupdateend
++    event_handler!(updateend, GetOnupdateend, SetOnupdateend);
++    // https://w3c.github.io/media-source/#dom-sourcebuffer-onerror
++    event_handler!(error, GetOnerror, SetOnerror);
++    // https://w3c.github.io/media-source/#dom-sourcebuffer-onabort
++    event_handler!(abort, GetOnabort, SetOnabort);
++}
+diff --git a/components/script/dom/media/sourcebufferlist.rs b/components/script/dom/media/sourcebufferlist.rs
+new file mode 100644
+index 000000000..ee7d823af
+--- /dev/null
++++ b/components/script/dom/media/sourcebufferlist.rs
+@@ -0,0 +1,111 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! <https://w3c.github.io/media-source/#sourcebufferlist>
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::cell::DomRefCell;
++use script_bindings::reflector::reflect_dom_object;
++use stylo_atoms::Atom;
++
++use crate::dom::bindings::codegen::Bindings::SourceBufferListBinding::SourceBufferListMethods;
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::refcounted::Trusted;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::eventtarget::EventTarget;
++use crate::dom::sourcebuffer::SourceBuffer;
++use crate::dom::window::Window;
++
++#[dom_struct]
++pub(crate) struct SourceBufferList {
++    eventtarget: EventTarget,
++    buffers: DomRefCell<Vec<Dom<SourceBuffer>>>,
++}
++
++impl SourceBufferList {
++    pub(crate) fn new(cx: &mut JSContext, window: &Window) -> DomRoot<SourceBufferList> {
++        reflect_dom_object(
++            cx,
++            Box::new(SourceBufferList {
++                eventtarget: EventTarget::new_inherited(),
++                buffers: DomRefCell::new(Vec::new()),
++            }),
++            window,
++        )
++    }
++
++    pub(crate) fn buffers(&self) -> Vec<DomRoot<SourceBuffer>> {
++        self.buffers
++            .borrow()
++            .iter()
++            .map(|b| DomRoot::from_ref(&**b))
++            .collect()
++    }
++
++    pub(crate) fn contains(&self, buffer: &SourceBuffer) -> bool {
++        self.buffers.borrow().iter().any(|b| &**b == buffer)
++    }
++
++    pub(crate) fn len(&self) -> usize {
++        self.buffers.borrow().len()
++    }
++
++    /// Adds a SourceBuffer and queues `addsourcebuffer`.
++    pub(crate) fn add(&self, buffer: &SourceBuffer) {
++        if self.contains(buffer) {
++            return;
++        }
++        self.buffers.borrow_mut().push(Dom::from_ref(buffer));
++        self.queue_event(Atom::from("addsourcebuffer"));
++    }
++
++    /// Takes a SourceBuffer away and queues `removesourcebuffer`; whether it was there.
++    pub(crate) fn remove(&self, buffer: &SourceBuffer) -> bool {
++        let at = self.buffers.borrow().iter().position(|b| &**b == buffer);
++        let Some(at) = at else {
++            return false;
++        };
++        self.buffers.borrow_mut().remove(at);
++        self.queue_event(Atom::from("removesourcebuffer"));
++        true
++    }
++
++    fn queue_event(&self, name: Atom) {
++        let this = Trusted::new(self);
++        self.global()
++            .task_manager()
++            .media_element_task_source()
++            .queue(task!(source_buffer_list_event: move |cx| {
++                let this = this.root();
++                this.upcast::<EventTarget>().fire_event(cx, name);
++            }));
++    }
++}
++
++impl SourceBufferListMethods<crate::DomTypeHolder> for SourceBufferList {
++    /// <https://w3c.github.io/media-source/#dom-sourcebufferlist-length>
++    fn Length(&self) -> u32 {
++        self.buffers.borrow().len() as u32
++    }
++
++    /// <https://w3c.github.io/media-source/#dfn-sourcebufferlist-getter>
++    fn IndexedGetter(&self, index: u32) -> Option<DomRoot<SourceBuffer>> {
++        self.buffers
++            .borrow()
++            .get(index as usize)
++            .map(|b| DomRoot::from_ref(&**b))
++    }
++
++    // https://w3c.github.io/media-source/#dom-sourcebufferlist-onaddsourcebuffer
++    event_handler!(addsourcebuffer, GetOnaddsourcebuffer, SetOnaddsourcebuffer);
++
++    // https://w3c.github.io/media-source/#dom-sourcebufferlist-onremovesourcebuffer
++    event_handler!(
++        removesourcebuffer,
++        GetOnremovesourcebuffer,
++        SetOnremovesourcebuffer
++    );
++}
+diff --git a/components/script_bindings/webidls/MediaSource.webidl b/components/script_bindings/webidls/MediaSource.webidl
+new file mode 100644
+index 000000000..1b5952f6e
+--- /dev/null
++++ b/components/script_bindings/webidls/MediaSource.webidl
+@@ -0,0 +1,28 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://w3c.github.io/media-source/#mediasource
++
++enum MediaSourceReadyState { "closed", "open", "ended" };
++
++enum EndOfStreamError { "network", "decode" };
++
++[Exposed=Window]
++interface MediaSource : EventTarget {
++  constructor();
++  readonly attribute SourceBufferList sourceBuffers;
++  readonly attribute SourceBufferList activeSourceBuffers;
++  readonly attribute MediaSourceReadyState readyState;
++  [SetterThrows] attribute unrestricted double duration;
++  attribute EventHandler onsourceopen;
++  attribute EventHandler onsourceended;
++  attribute EventHandler onsourceclose;
++  static readonly attribute boolean canConstructInDedicatedWorker;
++  [Throws] SourceBuffer addSourceBuffer(DOMString type);
++  [Throws] undefined removeSourceBuffer(SourceBuffer sourceBuffer);
++  [Throws] undefined endOfStream(optional EndOfStreamError error);
++  [Throws] undefined setLiveSeekableRange(double start, double end);
++  [Throws] undefined clearLiveSeekableRange();
++  static boolean isTypeSupported(DOMString type);
++};
+diff --git a/components/script_bindings/webidls/SourceBuffer.webidl b/components/script_bindings/webidls/SourceBuffer.webidl
+new file mode 100644
+index 000000000..25b6c305c
+--- /dev/null
++++ b/components/script_bindings/webidls/SourceBuffer.webidl
+@@ -0,0 +1,26 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://w3c.github.io/media-source/#sourcebuffer
++
++enum AppendMode { "segments", "sequence" };
++
++[Exposed=Window]
++interface SourceBuffer : EventTarget {
++  [SetterThrows] attribute AppendMode mode;
++  readonly attribute boolean updating;
++  [Throws] readonly attribute TimeRanges buffered;
++  [SetterThrows] attribute double timestampOffset;
++  [SetterThrows] attribute double appendWindowStart;
++  [SetterThrows] attribute unrestricted double appendWindowEnd;
++  attribute EventHandler onupdatestart;
++  attribute EventHandler onupdate;
++  attribute EventHandler onupdateend;
++  attribute EventHandler onerror;
++  attribute EventHandler onabort;
++  [Throws] undefined appendBuffer(BufferSource data);
++  [Throws] undefined abort();
++  [Throws] undefined changeType(DOMString type);
++  [Throws] undefined remove(double start, unrestricted double end);
++};
+diff --git a/components/script_bindings/webidls/SourceBufferList.webidl b/components/script_bindings/webidls/SourceBufferList.webidl
+new file mode 100644
+index 000000000..2e1f805bf
+--- /dev/null
++++ b/components/script_bindings/webidls/SourceBufferList.webidl
+@@ -0,0 +1,13 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://w3c.github.io/media-source/#sourcebufferlist
++
++[Exposed=Window]
++interface SourceBufferList : EventTarget {
++  readonly attribute unsigned long length;
++  attribute EventHandler onaddsourcebuffer;
++  attribute EventHandler onremovesourcebuffer;
++  getter SourceBuffer (unsigned long index);
++};

@@ -42,6 +42,32 @@ cut into pieces plays and seeks through a page of ours, and the playback tests o
 **ม4. YouTube.** A video plays with sound, seeks, changes quality, runs 10 minutes without memory growing
 (buffers evicted), the next video plays; Thai captions shown. Then the other sites that use MSE.
 
+## How it is built (2026-12-11)
+
+- **`crates/phai-media-source`** (Phai's own, in git, tested on its own: `cargo test -p phai-media-source`):
+  - `webm.rs`: the WebM byte stream (EBML, RFC 8794 / Matroska RFC 9559): EBML header, Segment, Info,
+    Tracks, Clusters of known or unknown size, SimpleBlock and BlockGroup, the three lacings; a frame's
+    length from BlockDuration, DefaultDuration or the next frame of its track (estimated at a Cluster's end).
+  - `mp4.rs`: the ISO BMFF byte stream (14496-12/14/15): `moov` (tkhd, mdhd, hdlr, stsd with avcC, hvcC,
+    vpcC, av1C, esds, dOps as an OpusHead, dfLa; trex), `moof` + `mdat` (tfhd, tfdt, trun with every
+    flag), boxes not needed dropped as they come.
+  - `buffer.rs`: a SourceBuffer's track buffers (a B-tree by decode time), the spec's init segment checks,
+    coded frame processing (timestampOffset, sequence mode, the append window, overlaps and the frames
+    that need them), removal to the next key frame, eviction (before now first, then furthest after,
+    150 MB video / 12 MB audio as Chrome's), buffered ranges and their intersection.
+  - Tests: 23 of the spec's cases, broken bytes (5,000 mutated streams: an error, never a panic), an hour
+    of appends kept under its quota, and files from GStreamer's own muxers (tests/mse, made on this
+    machine) appended in pieces of 17 bytes to the whole.
+- **Servo** (patch `patches/servo/0037-media-source-extensions.patch`):
+  - script: `MediaSource`, `SourceBuffer`, `SourceBufferList` (WebIDL from the spec), `URL.createObjectURL`
+    of a MediaSource (a blob: URL of its own, kept until revoked), the media element's attach and detach,
+    its duration, `buffered` and `seekable` from the MediaSource.
+  - media: `StreamType::MediaSource`; the player's `set_source_tracks`, `push_source_frames`,
+    `end_source_track`, `set_source_duration`; events `SourceNeedData`, `SourceEnoughData`, `SourceSeek`.
+  - GStreamer: `servomsesrc` (mse_source.rs), an `appsrc` a track with the track's caps, in playbin3
+    (`servomse://`); a seek flushes each appsrc, the script pushes again from the key frame at or before
+    the seek's time; frames pushed before the script heard of the seek are dropped by their serial.
+
 ## What if
 
 - A page appends faster than it plays, or for hours: eviction keeps each buffer under its limit; nothing grows
