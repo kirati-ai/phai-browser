@@ -274,6 +274,16 @@ fn main() {
                             b.pointer(Pointer::Up(x2, y2, 0x110));
                         }
                     }
+                    // `--hold X1,Y1,X2,Y2[,go]`: as a person drags through the window's controls (a chip
+                    // on the bookmarks bar): pressed at the first point, moved to the second, held
+                    // there (the picture shows the drag), or let go with `,go`
+                    "--hold" => {
+                        let v: Vec<&str> = w[1].split(',').collect();
+                        let n: Vec<i32> = v.iter().take(4).filter_map(|v| v.trim().parse().ok()).collect();
+                        if let [x1, y1, x2, y2] = n[..] {
+                            phai_ui::drawn::drag(&mut b, (x1, y1), (x2, y2), 10, v.get(4) != Some(&"go"));
+                        }
+                    }
                     "--type" => {
                         for c in w[1].chars() {
                             phai_ui::drawn::key(&mut b, Key::Char(c), None);

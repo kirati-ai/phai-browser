@@ -391,10 +391,10 @@ impl Browser {
             .iter()
             .map(|b| {
                 if b.is_folder() {
-                    return Chip { id: b.id.clone(), words: b.title.clone(), picture: Vec::new(), icon: "folder".into() };
+                    return Chip { id: b.id.clone(), words: b.title.clone(), picture: Vec::new(), icon: "folder".into(), holds: true };
                 }
                 let words = if b.title.trim().is_empty() { page::readable(&b.url) } else { b.title.clone() };
-                Chip { id: b.id.clone(), words, picture: places::icon_of(&b.url), icon: "web".into() }
+                Chip { id: b.id.clone(), words, picture: places::icon_of(&b.url), icon: "web".into(), holds: false }
             })
             .collect();
         self.bar_ids = marks.iter().map(|m| m.id.clone()).collect();
@@ -2088,6 +2088,35 @@ impl Program for Browser {
         let id = index.and_then(|i| self.bar_ids.get(i)).cloned();
         self.bar_menu(id.as_deref());
         true
+    }
+
+    /// A chip on the bar dragged and let go (Studio's chip drag): before another bookmark, at the
+    /// end, or into a folder, as Chrome's bar. Found by the ids the bar was filled with, never by
+    /// places alone (another window may have changed the file since); one step of undo.
+    fn chip_moved(&mut self, _id: &str, from: usize, to: phai_surface::ChipDrop) {
+        use phai_surface::ChipDrop;
+        let mut all = crate::marks::load();
+        let Some(moved) = self.bar_ids.get(from).filter(|i| crate::marks::get(&all, i).is_some()).cloned() else { return };
+        let before = all.clone();
+        let done = match to {
+            ChipDrop::Into(i) => match self.bar_ids.get(i) {
+                Some(folder) if *folder != moved => crate::marks::move_to(&mut all, &moved, folder, usize::MAX),
+                _ => false,
+            },
+            ChipDrop::Before(i) => {
+                // its place among the bar's others: before that bookmark if it is still there,
+                // else at the end
+                let next = self.bar_ids.get(i).filter(|n| **n != moved);
+                let at = next
+                    .and_then(|n| crate::marks::children(&all, crate::marks::BAR).iter().filter(|m| m.id != moved).position(|m| m.id == *n))
+                    .unwrap_or(usize::MAX);
+                crate::marks::move_to(&mut all, &moved, crate::marks::BAR, at)
+            }
+        };
+        if done && all != before {
+            let words = self.w("ย้ายแล้ว", "Moved").to_string();
+            self.bm_changed(before, words, &all);
+        }
     }
 
     fn chip(&mut self, id: &str, index: usize, middle: bool) {

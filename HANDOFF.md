@@ -1855,4 +1855,22 @@ markup carried as words; 20,000 history rows). 40 + 11 tests pass.
   trailing white space, which the line's end trims. A glyph of no character now goes with the one before it. Tried
   in the window at 11-30 px, in every alignment, pre-wrap, after tone marks; the manager's undo note reads เลิกทำ.
   Its test is in glyph.rs for Servo's own tree (this workspace cannot run Servo's crate tests).
-- Not done: dragging chips on the bar itself (needs Studio: chips that can be dragged, and phai-ui passing the drag).
+- Dragging chips on the bar itself: done the next day (below).
+
+## 2026-12-11: chips dragged on the bookmarks bar (Studio made able to)
+
+- The owner chose it from the list of what is left ("ลากชิปบนแถบ"). Studio first (children changing the mother,
+  phai-studio's HANDOFF of the same day): `phai_surface::chips` drags (ChipDrag, ChipDrop, `Chip::holds`), phai-ui
+  holds a pressed chip and tells `Program::chip_moved`; a click on a chip is now told when it is let go (Chrome's
+  bar opens a bookmark on the button's release too), the middle button still at once.
+- The browser (browser.rs `chip_moved`): a bookmark or folder dragged before another, to the end, or into a folder
+  (folders' chips `holds`); found by the ids the bar was filled with and their places in the file as it is now (another
+  window may have changed it), never into itself (marks::move_to refuses a folder into one inside it); kept with one step
+  of undo, as the manager's moves.
+- main.rs `--hold X1,Y1,X2,Y2[,go]`: a drag through the window's controls as a person's (held: the picture shows it).
+- Tried with a profile of its own (PHAI_BROWSER_HOME in the scratchpad; Example, a folder งาน, วิกิพีเดีย, ไทยรัฐ): held,
+  the accent line between วิกิพีเดีย and ไทยรัฐ, the folder lit with its line under it; let go: Example after วิกิพีเดีย,
+  ไทยรัฐ into งาน (its parent f1 in bookmarks.txt), Example to the end; a press that shook 2 px opened nothing new; let go
+  on the page: nothing changed. Tests: browser 45 (2 ignored), phai-surface 269, phai-ui drawn 39.
+- Still unlike Chrome: a chip dragged off the bar onto the page or into another window (Chrome opens it there), and a
+  link or a tab dragged onto the bar to keep it; Ctrl+Z after a drag on the bar (Chrome has it only in the manager too).
