@@ -1928,3 +1928,22 @@ markup carried as words; 20,000 history rows). 40 + 11 tests pass.
   play as before.
 - Next where Chrome passes: MSE in workers, `audio/mpeg` and ADTS byte streams, `activeSourceBuffers` by selected
   track, Opus/FLAC in MP4, seeking past a lowered duration.
+
+## 2026-12-11: MSE in dedicated workers (the owner: "MSE in workers")
+
+- A worker makes the MediaSource and appends; the window's `<video>` plays it: `MediaSource.handle` posted to the
+  window and set as `srcObject`. How the two threads meet (the `CrossLink`), what a handle may and may not do, and
+  what is kept and freed: docs/mse.md "Where it stands". Servo: patches/servo/0037 regenerated (now also
+  `mediasourcehandle.rs`, `MediaSourceHandle.webidl`, the transferable's place in structured clone, `TimeRanges` and
+  the media element's `srcObject` taking a MediaSource or a handle); `SourceBuffer`, `SourceBufferList` and
+  `TimeRanges` take a GlobalScope, not a Window.
+- patches/servo/0038 (new, to offer back): a MessagePort's waiting messages are delivered by a task when it starts,
+  not at once inside `onmessage = ...`; and `messageerror` clears the exception a failed deserialization left. Found
+  by WPT's handle-to-a-shared-worker test (Servo's shared workers run in their own process).
+- WPT `media-source/`: 329 to **397 of 508**; `dedicated-worker/` 72 of 74 (the two left need service workers, which
+  Servo does not have; Chrome run the same way passes 62). `webmessaging/`: only the failures Servo's own meta expects, and those of our runner
+  (`.sub.` files, cross-origin hosts).
+- Tried again after: tests/mse (two buffers, MP4, seek) and YouTube (Big Buck Bunny, 45 s at 720p, rs4) play as
+  before.
+- Next where Chrome passes: `audio/mpeg` and ADTS byte streams, `activeSourceBuffers` by selected track, Opus/FLAC
+  in MP4, seeking past a lowered duration.

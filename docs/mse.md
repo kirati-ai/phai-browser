@@ -73,8 +73,26 @@ cut into pieces plays and seeks through a page of ours, and the playback tests o
   - eviction keeps the range that plays now and the one after a gap: QuotaExceededError instead of throwing away
     what was just appended; `abort()` during `remove()` throws; the dedicated media source failure detaches the
     MediaSource (sourceclose); `SourceBuffer.buffered` is the same object while the ranges hold.
-  Left where Chrome passes and we do not: MSE in dedicated workers (`MediaSourceHandle`, about 60 subtests),
-  `audio/mpeg` and `audio/aac` byte streams (MP3 and ADTS, about 10), Opus and FLAC in MP4 for `isTypeSupported`
+- MSE in dedicated workers (2026-12-11): `MediaSource`, `SourceBuffer`, `SourceBufferList` and `TimeRanges` are
+  exposed in dedicated workers (`MediaSource.canConstructInDedicatedWorker` is true); `MediaSource.handle` gives a
+  `MediaSourceHandle` that the worker posts (transfers) to the window, whose `<video>` takes it as `srcObject`
+  (also a `MediaSource` itself now, as the spec allows). The two threads never touch each other's objects: a
+  `CrossLink` (`script/dom/media/mediasourcehandle.rs`) holds what each side writes for the other (the
+  MediaSource its duration, state, buffered and seekable; the element its position, error and player) and queues
+  tasks on the other's thread (sourceopen and the player's need/enough/seek on the worker; durationchange,
+  metadata, readyState and errors on the element, dropped if the element was attached again since). The worker
+  pushes frames into the element's player directly (the player is `Send`). A handle transfers once, never after
+  it was a `srcObject`, and only to a window or a dedicated worker (a shared or service worker gets
+  `messageerror`); one element attaches it. The link holds the MediaSource only from the handle's transfer on, and
+  the MediaSource holds the link weakly: when no handle or element holds it, both go. A handle in a message that is
+  never read stays in the process's in-flight table (one key each; a key read in another process is not found
+  there, and the message is a `messageerror`). WPT `dedicated-worker/`: every test passes but the service worker's
+  two (Servo has no service workers): 72 of 74 subtests (Chrome, run the same way: 62; it misses one handle
+  transfer, ten of play-terminate and the play test). All of `media-source/`: **397 of 508**.
+  On the way, MessagePort: starting a port (setting `onmessage`) delivered the messages waiting for it at once,
+  before the next line of the script ran, so `onmessageerror` set after `onmessage` never saw its event: now a
+  task delivers them, in order (patches/servo/0038; WPT `webmessaging/` fails only what Servo's own list expects).
+  Left where Chrome passes and we do not: `audio/mpeg` and `audio/aac` byte streams (MP3 and ADTS, about 10), Opus and FLAC in MP4 for `isTypeSupported`
   (4), `activeSourceBuffers` following the selected tracks (2), seeks beyond a lowered duration (3).
   Chrome fails them too: ManagedMediaSource, `appendEncodedChunks`, the frame-exact tests (they need
   `createMediaElementSource`), `video/mp4` without codecs for the abort tests.

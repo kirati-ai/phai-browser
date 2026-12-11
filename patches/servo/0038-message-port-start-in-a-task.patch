@@ -1,0 +1,64 @@
+diff --git a/components/script/dom/globalscope/globalscope.rs b/components/script/dom/globalscope/globalscope.rs
+index 5a2e90c..bd24d9e 100644
+--- a/components/script/dom/globalscope/globalscope.rs
++++ b/components/script/dom/globalscope/globalscope.rs
+@@ -891,18 +891,32 @@ impl GlobalScope {
+     }
+ 
+     /// <https://html.spec.whatwg.org/multipage/#dom-messageport-start>
+-    pub(crate) fn start_message_port(&self, cx: &mut JSContext, port_id: &MessagePortId) {
++    /// <https://html.spec.whatwg.org/multipage/#dom-messageport-start>: the port message queue
++    /// is enabled, and what it holds is delivered by a task, never while the script that started
++    /// it runs (one setting `onmessage` and then `onmessageerror` gets both events). Messages
++    /// arriving before that task stay buffered behind the others, in order.
++    pub(crate) fn start_message_port(&self, _cx: &mut JSContext, port_id: &MessagePortId) {
++        let global = Trusted::new(self);
++        let id = *port_id;
++        self.task_manager()
++            .port_message_queue()
++            .queue(task!(start_message_port: move |cx| {
++                global.root().start_message_port_now(cx, &id);
++            }));
++    }
++
++    fn start_message_port_now(&self, cx: &mut JSContext, port_id: &MessagePortId) {
+         let (message_buffer, dom_port) = if let MessagePortState::Managed(_id, message_ports) =
+             &mut *self.message_port_state.borrow_mut()
+         {
+             let (message_buffer, dom_port) = match message_ports.get_mut(port_id) {
+-                None => panic!("start_message_port called on a unknown port."),
++                // closed or transferred away before the task ran
++                None => return,
+                 Some(managed_port) => {
+-                    if let Some(port_impl) = managed_port.port_impl.as_mut() {
+-                        (port_impl.start(), managed_port.dom_port.as_rooted())
+-                    } else {
+-                        panic!("managed-port has no port-impl.");
+-                    }
++                    let Some(port_impl) = managed_port.port_impl.as_mut() else {
++                        return;
++                    };
++                    (port_impl.start(), managed_port.dom_port.as_rooted())
+                 },
+             };
+             (message_buffer, dom_port)
+diff --git a/components/script/dom/event/messageevent.rs b/components/script/dom/event/messageevent.rs
+index c5ebd33..739bfda 100644
+--- a/components/script/dom/event/messageevent.rs
++++ b/components/script/dom/event/messageevent.rs
+@@ -224,7 +224,15 @@ impl MessageEvent {
+         messageevent.upcast::<Event>().fire(cx, target);
+     }
+ 
++    #[expect(unsafe_code)]
+     pub(crate) fn dispatch_error(cx: &mut JSContext, target: &EventTarget, scope: &GlobalScope) {
++        // "If this throws an exception, catch it": a deserialization that failed may leave
++        // one pending, and the handlers would not run under it.
++        unsafe {
++            if script_bindings::js::JS_IsExceptionPending(cx) {
++                js::rust::wrappers2::JS_ClearPendingException(cx);
++            }
++        }
+         let init = MessageEventInit::empty();
+         let messageevent = MessageEvent::new(
+             cx,

@@ -394,36 +394,76 @@ index 9c71e32..63cabc9 100644
  servo-tracing = { workspace = true }
  servo-url = { workspace = true }
 diff --git a/components/script/dom/html/embedded_content/htmlmediaelement.rs b/components/script/dom/html/embedded_content/htmlmediaelement.rs
-index 52c2a3f..15f79c3 100644
+index 52c2a3f..11dfe67 100644
 --- a/components/script/dom/html/embedded_content/htmlmediaelement.rs
 +++ b/components/script/dom/html/embedded_content/htmlmediaelement.rs
-@@ -86,6 +86,8 @@ use crate::dom::html::htmlvideoelement::HTMLVideoElement;
+@@ -58,7 +58,7 @@ use crate::dom::bindings::codegen::Bindings::TextTrackCueBinding::TextTrackCueMe
+ use crate::dom::bindings::codegen::Bindings::URLBinding::URLMethods;
+ use crate::dom::bindings::codegen::Bindings::WindowBinding::Window_Binding::WindowMethods;
+ use crate::dom::bindings::codegen::UnionTypes::{
+-    MediaStreamOrBlob, VideoTrackOrAudioTrackOrTextTrack,
++    MediaStreamOrMediaSourceOrBlobOrMediaSourceHandle, VideoTrackOrAudioTrackOrTextTrack,
+ };
+ use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
+ use crate::dom::bindings::inheritance::Castable;
+@@ -86,6 +86,9 @@ use crate::dom::html::htmlvideoelement::HTMLVideoElement;
  use crate::dom::mediaerror::MediaError;
  use crate::dom::mediafragmentparser::MediaFragmentParser;
  use crate::dom::medialist::MediaList;
 +use crate::dom::bindings::codegen::UnionTypes::BlobOrMediaSource;
 +use crate::dom::mediasource::MediaSource;
++use crate::dom::mediasourcehandle::{AttachedSource, CrossLink, MediaSourceHandle};
  use crate::dom::mediastream::MediaStream;
  use crate::dom::node::virtualmethods::VirtualMethods;
  use crate::dom::node::{Node, NodeDamage, NodeTraits, UnbindContext};
-@@ -191,6 +193,8 @@ pub(crate) struct HTMLMediaElement {
+@@ -129,13 +132,20 @@ const SEEK_POSITION_THRESHOLD: f64 = 0.5;
+ enum SrcObject {
+     MediaStream(Dom<MediaStream>),
+     Blob(Dom<Blob>),
++    /// <https://w3c.github.io/media-source/#htmlmediaelement-extensions>
++    MediaSource(Dom<MediaSource>),
++    MediaSourceHandle(Dom<MediaSourceHandle>),
+ }
+ 
+-impl From<MediaStreamOrBlob> for SrcObject {
+-    fn from(src_object: MediaStreamOrBlob) -> SrcObject {
++impl From<MediaStreamOrMediaSourceOrBlobOrMediaSourceHandle> for SrcObject {
++    fn from(src_object: MediaStreamOrMediaSourceOrBlobOrMediaSourceHandle) -> SrcObject {
+         match src_object {
+-            MediaStreamOrBlob::Blob(blob) => SrcObject::Blob(Dom::from_ref(&*blob)),
+-            MediaStreamOrBlob::MediaStream(stream) => {
++            MediaStreamOrMediaSourceOrBlobOrMediaSourceHandle::Blob(blob) => SrcObject::Blob(Dom::from_ref(&*blob)),
++            MediaStreamOrMediaSourceOrBlobOrMediaSourceHandle::MediaSource(source) => SrcObject::MediaSource(Dom::from_ref(&*source)),
++            MediaStreamOrMediaSourceOrBlobOrMediaSourceHandle::MediaSourceHandle(handle) => {
++                SrcObject::MediaSourceHandle(Dom::from_ref(&*handle))
++            },
++            MediaStreamOrMediaSourceOrBlobOrMediaSourceHandle::MediaStream(stream) => {
+                 SrcObject::MediaStream(Dom::from_ref(&*stream))
+             },
+         }
+@@ -191,6 +201,12 @@ pub(crate) struct HTMLMediaElement {
      /// <https://html.spec.whatwg.org/multipage/#dom-media-currentsrc>
      #[no_trace]
      current_src: AtomicRefCell<String>,
 +    /// The MediaSource attached (Media Source Extensions), when the resource is one.
 +    media_source: MutNullableDom<MediaSource>,
++    /// A MediaSource of a dedicated worker, attached through its handle.
++    #[no_trace]
++    #[ignore_malloc_size_of = "Arc"]
++    media_source_link: DomRefCell<Option<Arc<CrossLink>>>,
      /// Incremented whenever tasks associated with this element are cancelled.
      generation_id: Cell<u32>,
      /// <https://html.spec.whatwg.org/multipage/#fire-loadeddata>
-@@ -407,6 +411,7 @@ impl HTMLMediaElement {
+@@ -407,6 +423,8 @@ impl HTMLMediaElement {
              ready_state: Cell::new(ReadyState::HaveNothing),
              src_object: Default::default(),
              current_src: Default::default(),
 +            media_source: Default::default(),
++            media_source_link: Default::default(),
              generation_id: Cell::new(0),
              fired_loadeddata_event: Cell::new(false),
              error: Default::default(),
-@@ -478,7 +483,11 @@ impl HTMLMediaElement {
+@@ -478,7 +496,11 @@ impl HTMLMediaElement {
              .as_ref()
              .is_some_and(|player| !player.lock().unwrap().paused());
  
@@ -436,7 +476,7 @@ index 52c2a3f..15f79c3 100644
              if let Some(ref player) = *self.player.borrow() {
                  let player = player.lock().unwrap();
  
-@@ -492,7 +501,8 @@ impl HTMLMediaElement {
+@@ -492,7 +514,8 @@ impl HTMLMediaElement {
                      error!("Could not play media: {error:?}");
                  }
              }
@@ -446,7 +486,7 @@ index 52c2a3f..15f79c3 100644
              let Some(ref player) = *self.player.borrow() &&
              let Err(error) = player.lock().unwrap().pause()
          {
-@@ -1075,7 +1085,7 @@ impl HTMLMediaElement {
+@@ -1075,7 +1098,7 @@ impl HTMLMediaElement {
                  // > to fire an event named waiting at the element.
                  if was_potentially_playing &&
                      !self.ended_playback(LoopCondition::Included) &&
@@ -455,7 +495,7 @@ index 52c2a3f..15f79c3 100644
                      !self.is_paused_for_user_interaction() &&
                      !self.is_paused_for_in_band_content()
                  {
-@@ -1618,6 +1628,19 @@ impl HTMLMediaElement {
+@@ -1618,6 +1641,32 @@ impl HTMLMediaElement {
  
      /// <https://html.spec.whatwg.org/multipage/#concept-media-load-resource>
      fn resource_fetch_algorithm(&self, cx: &JSContext, resource: Resource) {
@@ -469,20 +509,46 @@ index 52c2a3f..15f79c3 100644
 +                },
 +                None => Resource::Url(url),
 +            },
++            // srcObject = a MediaSource, or a worker's MediaSourceHandle (a detached handle
++            // attaches nothing: the load fails)
++            Resource::Object => match &*self.src_object.borrow() {
++                Some(SrcObject::MediaSource(source)) => {
++                    self.media_source.set(Some(source));
++                    Resource::MediaSource
++                },
++                Some(SrcObject::MediaSourceHandle(handle)) => {
++                    *self.media_source_link.borrow_mut() = handle.link();
++                    Resource::MediaSource
++                },
++                _ => Resource::Object,
++            },
 +            other => other,
 +        };
 +
          if let Err(e) = self.create_media_player(&resource) {
              error!("Create media player error {:?}", e);
              self.resource_selection_algorithm_failure_steps(cx);
-@@ -1680,11 +1703,39 @@ impl HTMLMediaElement {
+@@ -1680,11 +1729,52 @@ impl HTMLMediaElement {
                  // Steps 5.remote.2-5.remote.8
                  self.fetch_request(cx, None, None);
              },
 +            Resource::MediaSource => {
-+                let source = self.media_source.get();
-+                if source.is_none_or(|s| s.attach(self).is_err()) {
++                let link = self.media_source_link.borrow().clone();
++                let attached = match (self.media_source.get(), link) {
++                    (Some(source), _) => source.attach(self).is_ok(),
++                    (None, Some(link)) => {
++                        let queue = self.owner_global().task_manager().media_element_task_source().to_sendable();
++                        let attached = link.attach_element(self, queue, self.player.borrow().clone());
++                        if attached {
++                            link.element_state(self.current_playback_position.get(), false);
++                        }
++                        attached
++                    },
++                    (None, None) => false,
++                };
++                if !attached {
 +                    self.media_source.set(None);
++                    *self.media_source_link.borrow_mut() = None;
 +                    self.resource_selection_algorithm_failure_steps(cx);
 +                } else {
 +                    // <https://w3c.github.io/media-source/#mediasource-attach>: the element stops
@@ -516,39 +582,45 @@ index 52c2a3f..15f79c3 100644
                              *self.blob_url.borrow_mut() =
                                  Some(ServoUrl::parse(&blob_url.str()).expect("infallible"));
                              self.fetch_request(cx, None, None);
-@@ -1762,6 +1813,12 @@ impl HTMLMediaElement {
+@@ -1706,6 +1796,8 @@ impl HTMLMediaElement {
+                                 }
+                             }
+                         },
++                        // attached above, as Resource::MediaSource
++                        SrcObject::MediaSource(_) | SrcObject::MediaSourceHandle(_) => {},
+                     }
+                 }
+             },
+@@ -1762,6 +1854,10 @@ impl HTMLMediaElement {
                      // Done after running this closure in `fulfill_in_flight_play_promises`.
                  });
  
 +                // An attached MediaSource is detached (it closes and its SourceBuffers go, as
 +                // Chrome and Firefox do and WPT media-source/mediasource-errors.html expects).
-+                if let Some(source) = this.media_source.take() {
-+                    source.detach();
-+                }
++                this.detach_media_source();
 +
                  // Step 7. Set the element's delaying-the-load-event flag to false. This stops
                  // delaying the load event.
                  this.delay_load_event(cx, false);
-@@ -1861,8 +1918,11 @@ impl HTMLMediaElement {
+@@ -1861,8 +1957,9 @@ impl HTMLMediaElement {
                  current_fetch_context.cancel(CancelReason::Abort);
              }
  
 -            // TODO Step 7.3. If the media element's assigned media provider object is a MediaSource
 +            // Step 7.3. If the media element's assigned media provider object is a MediaSource
              // object, then detach it.
-+            if let Some(source) = self.media_source.take() {
-+                source.detach();
-+            }
++            self.detach_media_source();
  
              // Step 7.4. Forget the media element's media-resource-specific tracks.
              self.AudioTracks(cx).clear();
-@@ -2184,6 +2244,23 @@ impl HTMLMediaElement {
+@@ -2184,6 +2281,24 @@ impl HTMLMediaElement {
  
          self.current_seek_position.set(time);
  
 +        // MSE "Seeking": readyState follows the data at the new position (none: HAVE_METADATA,
 +        // waiting fires, until an append brings it; media_source_buffered_changed).
-+        if self.media_source.get().is_some() {
++        if self.attached_source().is_some() {
++            self.publish_to_media_source_link();
 +            let this = Trusted::new(self);
 +            let generation_id = self.generation_id.get();
 +            self.owner_global()
@@ -566,7 +638,7 @@ index 52c2a3f..15f79c3 100644
          // Step 12. Wait until the user agent has established whether or not the media data for the
          // new playback position is available, and, if it is, until it has decoded enough data to
          // play back that position.
-@@ -2245,6 +2322,7 @@ impl HTMLMediaElement {
+@@ -2245,6 +2360,7 @@ impl HTMLMediaElement {
                      return Err(());
                  }
              },
@@ -574,7 +646,7 @@ index 52c2a3f..15f79c3 100644
              _ => StreamType::Seekable,
          };
  
-@@ -2505,6 +2583,17 @@ impl HTMLMediaElement {
+@@ -2505,6 +2621,17 @@ impl HTMLMediaElement {
              return;
          }
  
@@ -592,7 +664,7 @@ index 52c2a3f..15f79c3 100644
          match self.direction_of_playback() {
              PlaybackDirection::Forwards => self.end_of_playback_in_forwards_direction(cx),
              PlaybackDirection::Backwards => self.end_of_playback_in_backwards_direction(),
-@@ -2702,11 +2791,15 @@ impl HTMLMediaElement {
+@@ -2702,11 +2829,15 @@ impl HTMLMediaElement {
          // in principle infinite), update the duration attribute to the value positive Infinity.
          // Note: The user agent will queue a media element task given the media element to fire an
          // event named durationchange at the element at this point.
@@ -602,7 +674,7 @@ index 52c2a3f..15f79c3 100644
 -                .map_or(f64::INFINITY, |duration| duration.as_secs_f64()),
 -        );
 +        // A MediaSource's duration is its own (https://w3c.github.io/media-source/#duration-change-algorithm).
-+        match self.media_source.get() {
++        match self.attached_source() {
 +            Some(source) => self.duration.set(source.duration()),
 +            None => self.duration.set(
 +                metadata
@@ -613,18 +685,18 @@ index 52c2a3f..15f79c3 100644
          self.queue_media_element_task_to_fire_event(atom!("durationchange"));
  
          // Step 5. For video elements, set the videoWidth and videoHeight attributes, and queue a
-@@ -2777,6 +2870,10 @@ impl HTMLMediaElement {
+@@ -2777,6 +2908,10 @@ impl HTMLMediaElement {
      }
  
      fn playback_duration_changed(&self, duration: Option<Duration>) {
 +        // A MediaSource sets the duration itself.
-+        if self.media_source.get().is_some() {
++        if self.attached_source().is_some() {
 +            return;
 +        }
          let duration = duration.map_or(f64::INFINITY, |duration| duration.as_secs_f64());
  
          if self.duration.get() == duration {
-@@ -2894,6 +2991,9 @@ impl HTMLMediaElement {
+@@ -2894,6 +3029,9 @@ impl HTMLMediaElement {
              .add(self.current_playback_position.get(), position);
          self.current_playback_position.set(position);
          self.official_playback_position.set(position);
@@ -634,7 +706,7 @@ index 52c2a3f..15f79c3 100644
          // https://html.spec.whatwg.org/multipage/#playing-the-media-resource
          // > When the current playback position of a media element changes (e.g. due to playback or seeking),
          // > the user agent must run the time marches on steps.
-@@ -2941,13 +3041,23 @@ impl HTMLMediaElement {
+@@ -2941,13 +3079,23 @@ impl HTMLMediaElement {
          match *state {
              PlaybackState::Paused => {
                  media_session_playback_state = MediaSessionPlaybackState::Paused;
@@ -643,7 +715,7 @@ index 52c2a3f..15f79c3 100644
 +                if matches!(
 +                    self.ready_state.get(),
 +                    ReadyState::HaveMetadata | ReadyState::HaveCurrentData
-+                ) && self.media_source.get().is_none()
++                ) && self.attached_source().is_none()
 +                {
                      self.change_ready_state(cx, ReadyState::HaveEnoughData);
                  }
@@ -655,16 +727,16 @@ index 52c2a3f..15f79c3 100644
 +                if matches!(
 +                    self.ready_state.get(),
 +                    ReadyState::HaveMetadata | ReadyState::HaveCurrentData
-+                ) && self.media_source.get().is_none()
++                ) && self.attached_source().is_none()
 +                {
                      self.change_ready_state(cx, ReadyState::HaveEnoughData);
                  }
              },
-@@ -2971,6 +3081,12 @@ impl HTMLMediaElement {
+@@ -2971,6 +3119,12 @@ impl HTMLMediaElement {
  
      fn seekable(&self) -> TimeRangesContainer {
          let mut seekable = TimeRangesContainer::default();
-+        if let Some(source) = self.media_source.get() {
++        if let Some(source) = self.attached_source() {
 +            for (start, end) in source.seekable() {
 +                let _ = seekable.add(start, end);
 +            }
@@ -673,7 +745,7 @@ index 52c2a3f..15f79c3 100644
          if let Some(ref player) = *self.player.borrow() {
              let ranges = player.lock().unwrap().seekable();
              for range in ranges {
-@@ -3063,6 +3179,103 @@ impl HTMLMediaElement {
+@@ -3063,6 +3217,136 @@ impl HTMLMediaElement {
          self.show_poster.get()
      }
  
@@ -681,6 +753,38 @@ index 52c2a3f..15f79c3 100644
 +    pub(crate) fn media_source_player(&self) -> Option<Arc<Mutex<dyn Player>>> {
 +        self.media_source.get()?;
 +        self.player.borrow().clone()
++    }
++
++    /// The MediaSource attached: of this thread, or of a worker.
++    fn attached_source(&self) -> Option<AttachedSource> {
++        if let Some(source) = self.media_source.get() {
++            return Some(AttachedSource::Here(source));
++        }
++        self.media_source_link.borrow().clone().map(AttachedSource::Worker)
++    }
++
++    /// Whether this element is attached through `link` (its address) in that attachment.
++    pub(crate) fn media_source_link_is(&self, link: usize, attachment: u64) -> bool {
++        self.media_source_link.borrow().as_ref().is_some_and(|l| {
++            Arc::as_ptr(l) as usize == link && l.attachment() == attachment
++        })
++    }
++
++    /// What a worker's MediaSource reads of this element: its position and error.
++    fn publish_to_media_source_link(&self) {
++        if let Some(link) = self.media_source_link.borrow().as_ref() {
++            link.element_state(self.current_playback_position.get(), self.in_error_state());
++        }
++    }
++
++    /// <https://w3c.github.io/media-source/#mediasource-detach>
++    fn detach_media_source(&self) {
++        if let Some(source) = self.media_source.take() {
++            source.detach();
++        }
++        if let Some(link) = self.media_source_link.borrow_mut().take() {
++            link.detach_element();
++        }
 +    }
 +
 +    /// The current playback position, for a MediaSource's coded frame eviction.
@@ -698,7 +802,7 @@ index 52c2a3f..15f79c3 100644
 +    /// position (MSE 3.5.10 / 3.5.8 step 6, with Firefox's and Chrome's measure of "enough"):
 +    /// no data there: HAVE_METADATA; data there but not just ahead: HAVE_CURRENT_DATA; the
 +    /// stream ended, or 10 s ahead buffered: HAVE_ENOUGH_DATA; else HAVE_FUTURE_DATA.
-+    fn media_source_ready_state(&self, source: &MediaSource) -> ReadyState {
++    fn media_source_ready_state(&self, source: &AttachedSource) -> ReadyState {
 +        let position = self.current_playback_position.get();
 +        let ranges = source.buffered();
 +        // the stream ended and playback is at or past the end of all of it (frames already
@@ -724,9 +828,10 @@ index 52c2a3f..15f79c3 100644
 +    /// The buffered ranges or the position changed (an append, a removal, a seek, playback,
 +    /// the end of the stream): readyState follows them, firing waiting, canplay and the rest.
 +    pub(crate) fn media_source_buffered_changed(&self, cx: &mut JSContext) {
-+        let Some(source) = self.media_source.get() else {
++        let Some(source) = self.attached_source() else {
 +            return;
 +        };
++        self.publish_to_media_source_link();
 +        let state = self.ready_state.get();
 +        if state == ReadyState::HaveNothing || self.in_error_state() {
 +            return;
@@ -777,12 +882,57 @@ index 52c2a3f..15f79c3 100644
      pub(crate) fn current_src_url(&self) -> Option<ServoUrl> {
          ServoUrl::parse(&self.current_src.borrow()).ok()
      }
-@@ -3590,7 +3803,11 @@ impl HTMLMediaElementMethods<crate::DomTypeHolder> for HTMLMediaElement {
+@@ -3354,19 +3638,27 @@ impl HTMLMediaElementMethods<crate::DomTypeHolder> for HTMLMediaElement {
+     }
+ 
+     /// <https://html.spec.whatwg.org/multipage/#dom-media-srcobject>
+-    fn GetSrcObject(&self) -> Option<MediaStreamOrBlob> {
++    fn GetSrcObject(&self) -> Option<MediaStreamOrMediaSourceOrBlobOrMediaSourceHandle> {
+         (*self.src_object.borrow())
+             .as_ref()
+             .map(|src_object| match src_object {
+-                SrcObject::Blob(blob) => MediaStreamOrBlob::Blob(DomRoot::from_ref(blob)),
++                SrcObject::Blob(blob) => MediaStreamOrMediaSourceOrBlobOrMediaSourceHandle::Blob(DomRoot::from_ref(blob)),
++                SrcObject::MediaSource(source) => MediaStreamOrMediaSourceOrBlobOrMediaSourceHandle::MediaSource(DomRoot::from_ref(source)),
++                SrcObject::MediaSourceHandle(handle) => {
++                    MediaStreamOrMediaSourceOrBlobOrMediaSourceHandle::MediaSourceHandle(DomRoot::from_ref(handle))
++                },
+                 SrcObject::MediaStream(stream) => {
+-                    MediaStreamOrBlob::MediaStream(DomRoot::from_ref(stream))
++                    MediaStreamOrMediaSourceOrBlobOrMediaSourceHandle::MediaStream(DomRoot::from_ref(stream))
+                 },
+             })
+     }
+ 
+     /// <https://html.spec.whatwg.org/multipage/#dom-media-srcobject>
+-    fn SetSrcObject(&self, cx: &mut JSContext, value: Option<MediaStreamOrBlob>) {
++    fn SetSrcObject(&self, cx: &mut JSContext, value: Option<MediaStreamOrMediaSourceOrBlobOrMediaSourceHandle>) {
++        // <https://w3c.github.io/media-source/#dfn-has-ever-been-assigned-as-srcobject>
++        if let Some(MediaStreamOrMediaSourceOrBlobOrMediaSourceHandle::MediaSourceHandle(ref handle)) = value {
++            handle.set_assigned();
++        }
+         *self.src_object.borrow_mut() = value.map(|value| value.into());
+         self.media_element_load_algorithm(cx);
+     }
+@@ -3579,24 +3871,28 @@ impl HTMLMediaElementMethods<crate::DomTypeHolder> for HTMLMediaElement {
+ 
+     /// <https://html.spec.whatwg.org/multipage/#dom-media-played>
+     fn Played(&self, cx: &mut JSContext) -> DomRoot<TimeRanges> {
+-        TimeRanges::new(cx, self.global().as_window(), self.played.borrow().clone())
++        TimeRanges::new(cx, &self.global(), self.played.borrow().clone())
+     }
+ 
+     /// <https://html.spec.whatwg.org/multipage/#dom-media-seekable>
+     fn Seekable(&self, cx: &mut JSContext) -> DomRoot<TimeRanges> {
+-        TimeRanges::new(cx, self.global().as_window(), self.seekable())
++        TimeRanges::new(cx, &self.global(), self.seekable())
+     }
+ 
      /// <https://html.spec.whatwg.org/multipage/#dom-media-buffered>
      fn Buffered(&self, cx: &mut JSContext) -> DomRoot<TimeRanges> {
          let mut buffered = TimeRangesContainer::default();
 -        if let Some(ref player) = *self.player.borrow() {
-+        if let Some(source) = self.media_source.get() {
++        if let Some(source) = self.attached_source() {
 +            for (start, end) in source.buffered() {
 +                let _ = buffered.add(start, end);
 +            }
@@ -790,7 +940,14 @@ index 52c2a3f..15f79c3 100644
              let ranges = player.lock().unwrap().buffered();
              for range in ranges {
                  let _ = buffered.add(range.start, range.end);
-@@ -3867,6 +4084,8 @@ impl MicrotaskRunnable for MediaElementMicrotask {
+             }
+         }
+-        TimeRanges::new(cx, self.global().as_window(), buffered)
++        TimeRanges::new(cx, &self.global(), buffered)
+     }
+ 
+     /// <https://html.spec.whatwg.org/multipage/#dom-media-audiotracks>
+@@ -3867,6 +4163,8 @@ impl MicrotaskRunnable for MediaElementMicrotask {
  enum Resource {
      Object,
      Url(ServoUrl),
@@ -799,22 +956,22 @@ index 52c2a3f..15f79c3 100644
  }
  
  #[derive(Debug, MallocSizeOf, PartialEq)]
-@@ -4408,6 +4627,21 @@ impl HTMLMediaElementEventHandler {
+@@ -4408,6 +4706,21 @@ impl HTMLMediaElementEventHandler {
              PlayerEvent::SeekDone(position) => element.playback_seek_done(cx, position),
              PlayerEvent::StateChanged(ref state) => element.playback_state_changed(cx, state),
              PlayerEvent::VideoFrameUpdated => element.playback_video_frame_updated(cx.no_gc()),
 +            PlayerEvent::SourceNeedData(track) => {
-+                if let Some(source) = element.media_source.get() {
++                if let Some(source) = element.attached_source() {
 +                    source.need_data(track);
 +                }
 +            },
 +            PlayerEvent::SourceEnoughData(track) => {
-+                if let Some(source) = element.media_source.get() {
++                if let Some(source) = element.attached_source() {
 +                    source.enough_data(track);
 +                }
 +            },
 +            PlayerEvent::SourceSeek(track, serial, time) => {
-+                if let Some(source) = element.media_source.get() {
++                if let Some(source) = element.attached_source() {
 +                    source.seek_data(track, serial, time);
 +                }
 +            },
@@ -822,14 +979,15 @@ index 52c2a3f..15f79c3 100644
      }
  }
 diff --git a/components/script/dom/media/mod.rs b/components/script/dom/media/mod.rs
-index 2fde3a6..3be43b3 100644
+index 2fde3a6..10969eb 100644
 --- a/components/script/dom/media/mod.rs
 +++ b/components/script/dom/media/mod.rs
-@@ -10,8 +10,11 @@ pub(crate) mod medialist;
+@@ -10,8 +10,12 @@ pub(crate) mod medialist;
  pub(crate) mod mediametadata;
  pub(crate) mod mediaquerylist;
  pub(crate) mod mediaquerylistevent;
 +pub(crate) mod mediasource;
++pub(crate) mod mediasourcehandle;
  pub(crate) mod mediasession;
  pub(crate) mod mediastream;
  pub(crate) mod mediastreamtrack;
@@ -891,7 +1049,7 @@ index 7af3ab6..2c36a51 100644
          // if the value provided for the url argument does not have an entry in the Blob URL Store,
          // this method call does nothing. User agents may display a message on the error console.
 diff --git a/components/script_bindings/codegen/Bindings.conf b/components/script_bindings/codegen/Bindings.conf
-index c9abeb1..07f8a47 100644
+index c9abeb1..0982310 100644
 --- a/components/script_bindings/codegen/Bindings.conf
 +++ b/components/script_bindings/codegen/Bindings.conf
 @@ -1180,6 +1180,10 @@ DOMInterfaces = {
@@ -899,7 +1057,7 @@ index c9abeb1..07f8a47 100644
  },
  
 +'MediaSource': {
-+    'cx': ['AddSourceBuffer', 'RemoveSourceBuffer', 'EndOfStream', 'SetDuration'],
++    'cx': ['AddSourceBuffer', 'RemoveSourceBuffer', 'EndOfStream', 'SetDuration', 'Handle'],
 +},
 +
  'MediaStreamTrack': {
@@ -1370,10 +1528,10 @@ index 0000000..321beb3
 +}
 diff --git a/components/script/dom/media/mediasource.rs b/components/script/dom/media/mediasource.rs
 new file mode 100644
-index 0000000..2dd41ca
+index 0000000..def51b3
 --- /dev/null
 +++ b/components/script/dom/media/mediasource.rs
-@@ -0,0 +1,689 @@
+@@ -0,0 +1,763 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -1387,6 +1545,7 @@ index 0000000..2dd41ca
 +
 +use std::cell::{Cell, RefCell};
 +use std::collections::HashMap;
++use std::sync::{Arc, Mutex, Weak};
 +
 +use dom_struct::dom_struct;
 +use js::context::JSContext;
@@ -1396,7 +1555,7 @@ index 0000000..2dd41ca
 +use script_bindings::cell::DomRefCell;
 +use script_bindings::reflector::reflect_dom_object_with_proto;
 +use servo_media::ServoMedia;
-+use servo_media::player::{SourceFrame, SourceTrack};
++use servo_media::player::{Player, SourceFrame, SourceTrack};
 +use servo_media::SupportsMediaType;
 +use servo_url::ServoUrl;
 +use stylo_atoms::Atom;
@@ -1412,8 +1571,9 @@ index 0000000..2dd41ca
 +use crate::dom::bindings::str::DOMString;
 +use crate::dom::eventtarget::EventTarget;
 +use crate::dom::bindings::num::Finite;
-+use crate::dom::window::Window;
++use crate::dom::globalscope::GlobalScope;
 +use crate::dom::html::htmlmediaelement::HTMLMediaElement;
++use crate::dom::mediasourcehandle::{CrossLink, MediaSourceHandle};
 +use crate::dom::sourcebuffer::SourceBuffer;
 +use crate::dom::sourcebufferlist::SourceBufferList;
 +
@@ -1461,6 +1621,13 @@ index 0000000..2dd41ca
 +    media_element: MutNullableDom<HTMLMediaElement>,
 +    live_seekable: Cell<Option<(f64, f64)>>,
 +    feeds: DomRefCell<Vec<Feed>>,
++    /// In a dedicated worker: its handle (made when first asked for)...
++    handle: MutNullableDom<MediaSourceHandle>,
++    /// ...and the link to the element it is attached to on another thread, held weakly (the
++    /// handle and the element hold it).
++    #[no_trace]
++    #[ignore_malloc_size_of = "Weak"]
++    link: RefCell<Option<Weak<CrossLink>>>,
 +}
 +
 +impl MediaSource {
@@ -1505,16 +1672,54 @@ index 0000000..2dd41ca
 +        self.ready_state.get() == MediaSourceReadyState::Ended
 +    }
 +
++    /// The link to an element on another thread, while one holds it.
++    fn remote(&self) -> Option<Arc<CrossLink>> {
++        self.link.borrow().as_ref()?.upgrade()
++    }
++
++    /// Attached to an element (of this thread, or of another through the link).
++    fn has_element(&self) -> bool {
++        self.media_element.get().is_some() || self.remote().is_some_and(|l| l.has_element())
++    }
++
 +    pub(crate) fn current_time(&self) -> f64 {
-+        self.media_element
-+            .get()
-+            .map_or(0.0, |e| e.media_source_current_time())
++        if let Some(e) = self.media_element.get() {
++            return e.media_source_current_time();
++        }
++        self.remote().map_or(0.0, |l| l.current_time())
 +    }
 +
 +    pub(crate) fn element_has_error(&self) -> bool {
-+        self.media_element
-+            .get()
-+            .is_some_and(|e| e.media_source_has_error())
++        if let Some(e) = self.media_element.get() {
++            return e.media_source_has_error();
++        }
++        self.remote().is_some_and(|l| l.element_has_error())
++    }
++
++    /// The element's player.
++    fn player(&self) -> Option<Arc<Mutex<dyn Player>>> {
++        if let Some(e) = self.media_element.get() {
++            return e.media_source_player();
++        }
++        self.remote()?.player()
++    }
++
++    /// What an element on another thread reads of this MediaSource, after each change.
++    fn publish(&self) {
++        if let Some(l) = self.remote() {
++            l.publish(self.duration.get(), self.is_ended(), self.buffered(), self.seekable());
++        }
++    }
++
++    /// <https://w3c.github.io/media-source/#mediasource-attach>, asked by an element of
++    /// another thread through the handle (the link refused it if attached already).
++    pub(crate) fn attached_from_another_thread(&self) {
++        if self.ready_state.get() != MediaSourceReadyState::Closed {
++            return;
++        }
++        self.ready_state.set(MediaSourceReadyState::Open);
++        self.queue_event("sourceopen");
++        self.publish();
 +    }
 +
 +    fn queue_event(&self, name: &'static str) {
@@ -1543,10 +1748,11 @@ index 0000000..2dd41ca
 +                state.ended = false;
 +            }
 +            if reopen {
-+                if let Some(player) = self.media_element.get().and_then(|e| e.media_source_player()) {
++                if let Some(player) = self.player() {
 +                    let _ = player.lock().unwrap().seek(self.current_time());
 +                }
 +            }
++            self.publish();
 +        }
 +    }
 +
@@ -1577,6 +1783,7 @@ index 0000000..2dd41ca
 +            b.detach();
 +        }
 +        self.queue_event("sourceclose");
++        self.publish();
 +    }
 +
 +    /// <https://w3c.github.io/media-source/#duration-change-algorithm>
@@ -1587,10 +1794,13 @@ index 0000000..2dd41ca
 +        self.duration.set(duration);
 +        if let Some(element) = self.media_element.get() {
 +            element.media_source_duration_changed(duration);
-+            if let Some(player) = element.media_source_player() {
-+                let d = duration.is_finite().then_some(duration);
-+                let _ = player.lock().unwrap().set_source_duration(d);
-+            }
++        } else if let Some(l) = self.remote() {
++            self.publish();
++            l.to_element(Box::new(move |e, _| e.media_source_duration_changed(duration)));
++        }
++        if let Some(player) = self.player() {
++            let d = duration.is_finite().then_some(duration);
++            let _ = player.lock().unwrap().set_source_duration(d);
 +        }
 +    }
 +
@@ -1634,9 +1844,9 @@ index 0000000..2dd41ca
 +    }
 +
 +    fn metadata_from_tracks(&self, cx: &mut JSContext) {
-+        let Some(element) = self.media_element.get() else {
++        if !self.has_element() {
 +            return;
-+        };
++        }
 +        let mut metadata = servo_media::player::metadata::Metadata {
 +            duration: None,
 +            width: 0,
@@ -1664,14 +1874,16 @@ index 0000000..2dd41ca
 +                }
 +            }
 +        }
-+        element.media_source_metadata(cx, &metadata);
++        if let Some(element) = self.media_element.get() {
++            element.media_source_metadata(cx, &metadata);
++        } else if let Some(l) = self.remote() {
++            self.publish();
++            l.to_element(Box::new(move |e, cx| e.media_source_metadata(cx, &metadata)));
++        }
 +    }
 +
 +    fn start_feeds(&self, _cx: &mut JSContext) {
-+        let Some(element) = self.media_element.get() else {
-+            return;
-+        };
-+        let Some(player) = element.media_source_player() else {
++        let Some(player) = self.player() else {
 +            return;
 +        };
 +        let mut tracks = Vec::new();
@@ -1725,10 +1937,7 @@ index 0000000..2dd41ca
 +
 +    /// Pushes the frames a track of the player has not had yet, while it wants them.
 +    fn pump(&self, i: usize) {
-+        let Some(element) = self.media_element.get() else {
-+            return;
-+        };
-+        let Some(player) = element.media_source_player() else {
++        let Some(player) = self.player() else {
 +            return;
 +        };
 +        let feeds = self.feeds.borrow();
@@ -1825,6 +2034,7 @@ index 0000000..2dd41ca
 +    fn end_of_stream(&self, cx: &mut JSContext, error: Option<EndOfStreamError>) {
 +        self.ready_state.set(MediaSourceReadyState::Ended);
 +        self.queue_event("sourceended");
++        self.publish();
 +        match error {
 +            None => {
 +                // The duration becomes the highest end time of all the buffers.
@@ -1846,8 +2056,12 @@ index 0000000..2dd41ca
 +                self.buffered_changed(cx);
 +            },
 +            Some(e) => {
++                let network = e == EndOfStreamError::Network;
 +                if let Some(element) = self.media_element.get() {
-+                    element.media_source_error(cx, e == EndOfStreamError::Network);
++                    element.media_source_error(cx, network);
++                } else if let Some(l) = self.remote() {
++                    self.publish();
++                    l.to_element(Box::new(move |e, cx| e.media_source_error(cx, network)));
 +                }
 +            },
 +        }
@@ -1857,6 +2071,9 @@ index 0000000..2dd41ca
 +    pub(crate) fn buffered_changed(&self, cx: &mut JSContext) {
 +        if let Some(element) = self.media_element.get() {
 +            element.media_source_buffered_changed(cx);
++        } else if let Some(l) = self.remote() {
++            self.publish();
++            l.to_element(Box::new(|e, cx| e.media_source_buffered_changed(cx)));
 +        }
 +    }
 +
@@ -1907,11 +2124,11 @@ index 0000000..2dd41ca
 +    /// <https://w3c.github.io/media-source/#dom-mediasource-constructor>
 +    fn Constructor(
 +        cx: &mut JSContext,
-+        window: &Window,
++        global: &GlobalScope,
 +        proto: Option<HandleObject>,
 +    ) -> DomRoot<MediaSource> {
-+        let source_buffers = SourceBufferList::new(cx, window);
-+        let active_source_buffers = SourceBufferList::new(cx, window);
++        let source_buffers = SourceBufferList::new(cx, global);
++        let active_source_buffers = SourceBufferList::new(cx, global);
 +        reflect_dom_object_with_proto(
 +            cx,
 +            Box::new(MediaSource {
@@ -1923,10 +2140,25 @@ index 0000000..2dd41ca
 +                media_element: MutNullableDom::new(None),
 +                live_seekable: Cell::new(None),
 +                feeds: DomRefCell::new(Vec::new()),
++                handle: MutNullableDom::new(None),
++                link: RefCell::new(None),
 +            }),
-+            window,
++            global,
 +            proto,
 +        )
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-mediasource-handle>: the same object each time;
++    /// a worker posts it to the window, whose media element takes it as its srcObject.
++    fn Handle(&self, cx: &mut JSContext) -> DomRoot<MediaSourceHandle> {
++        if let Some(h) = self.handle.get() {
++            return h;
++        }
++        let link = CrossLink::new();
++        *self.link.borrow_mut() = Some(Arc::downgrade(&link));
++        let handle = MediaSourceHandle::new(cx, &self.global(), Some(link), Some(self));
++        self.handle.set(Some(&handle));
++        handle
 +    }
 +
 +    /// <https://w3c.github.io/media-source/#dom-mediasource-sourcebuffers>
@@ -1978,8 +2210,8 @@ index 0000000..2dd41ca
 +    }
 +
 +    /// <https://w3c.github.io/media-source/#dom-mediasource-canconstructindedicatedworker>
-+    fn CanConstructInDedicatedWorker(_window: &Window) -> bool {
-+        false
++    fn CanConstructInDedicatedWorker(_global: &GlobalScope) -> bool {
++        true
 +    }
 +
 +    /// <https://w3c.github.io/media-source/#dom-mediasource-addsourcebuffer>
@@ -2001,7 +2233,7 @@ index 0000000..2dd41ca
 +        if !self.is_open() {
 +            return Err(Error::InvalidState(Some("the MediaSource is not open".to_owned())));
 +        }
-+        let buffer = SourceBuffer::new(cx, self.global().as_window(), self, format, kind);
++        let buffer = SourceBuffer::new(cx, &self.global(), self, format, kind);
 +        self.source_buffers.add(&buffer);
 +        Ok(buffer)
 +    }
@@ -2052,7 +2284,7 @@ index 0000000..2dd41ca
 +    }
 +
 +    /// <https://w3c.github.io/media-source/#dom-mediasource-istypesupported>
-+    fn IsTypeSupported(_window: &Window, type_: DOMString) -> bool {
++    fn IsTypeSupported(_global: &GlobalScope, type_: DOMString) -> bool {
 +        MediaSource::supported(&type_.to_string()).is_some()
 +    }
 +
@@ -2065,7 +2297,7 @@ index 0000000..2dd41ca
 +}
 diff --git a/components/script/dom/media/sourcebuffer.rs b/components/script/dom/media/sourcebuffer.rs
 new file mode 100644
-index 0000000..8f94d5e
+index 0000000..77f76a3
 --- /dev/null
 +++ b/components/script/dom/media/sourcebuffer.rs
 @@ -0,0 +1,470 @@
@@ -2103,7 +2335,7 @@ index 0000000..8f94d5e
 +use crate::dom::eventtarget::EventTarget;
 +use crate::dom::mediasource::MediaSource;
 +use crate::dom::timeranges::{TimeRanges, TimeRangesContainer};
-+use crate::dom::window::Window;
++use crate::dom::globalscope::GlobalScope;
 +
 +#[dom_struct]
 +pub(crate) struct SourceBuffer {
@@ -2130,7 +2362,7 @@ index 0000000..8f94d5e
 +impl SourceBuffer {
 +    pub(crate) fn new(
 +        cx: &mut JSContext,
-+        window: &Window,
++        global: &GlobalScope,
 +        media_source: &MediaSource,
 +        format: Format,
 +        kind: Kind,
@@ -2148,7 +2380,7 @@ index 0000000..8f94d5e
 +                last_ranges: DomRefCell::new(Vec::new()),
 +                last_buffered: MutNullableDom::new(None),
 +            }),
-+            window,
++            global,
 +        )
 +    }
 +
@@ -2339,7 +2571,7 @@ index 0000000..8f94d5e
 +        for &(s, e) in &now {
 +            let _ = ranges.add(seconds(s), seconds(e));
 +        }
-+        let made = TimeRanges::new(cx, self.global().as_window(), ranges);
++        let made = TimeRanges::new(cx, &self.global(), ranges);
 +        *self.last_ranges.borrow_mut() = now;
 +        self.last_buffered.set(Some(&made));
 +        Ok(made)
@@ -2541,7 +2773,7 @@ index 0000000..8f94d5e
 +}
 diff --git a/components/script/dom/media/sourcebufferlist.rs b/components/script/dom/media/sourcebufferlist.rs
 new file mode 100644
-index 0000000..ee7d823
+index 0000000..53beb9e
 --- /dev/null
 +++ b/components/script/dom/media/sourcebufferlist.rs
 @@ -0,0 +1,111 @@
@@ -2564,7 +2796,7 @@ index 0000000..ee7d823
 +use crate::dom::bindings::root::{Dom, DomRoot};
 +use crate::dom::eventtarget::EventTarget;
 +use crate::dom::sourcebuffer::SourceBuffer;
-+use crate::dom::window::Window;
++use crate::dom::globalscope::GlobalScope;
 +
 +#[dom_struct]
 +pub(crate) struct SourceBufferList {
@@ -2573,14 +2805,14 @@ index 0000000..ee7d823
 +}
 +
 +impl SourceBufferList {
-+    pub(crate) fn new(cx: &mut JSContext, window: &Window) -> DomRoot<SourceBufferList> {
++    pub(crate) fn new(cx: &mut JSContext, global: &GlobalScope) -> DomRoot<SourceBufferList> {
 +        reflect_dom_object(
 +            cx,
 +            Box::new(SourceBufferList {
 +                eventtarget: EventTarget::new_inherited(),
 +                buffers: DomRefCell::new(Vec::new()),
 +            }),
-+            window,
++            global,
 +        )
 +    }
 +
@@ -2658,10 +2890,10 @@ index 0000000..ee7d823
 +}
 diff --git a/components/script_bindings/webidls/MediaSource.webidl b/components/script_bindings/webidls/MediaSource.webidl
 new file mode 100644
-index 0000000..1b5952f
+index 0000000..7aae0e4
 --- /dev/null
 +++ b/components/script_bindings/webidls/MediaSource.webidl
-@@ -0,0 +1,28 @@
+@@ -0,0 +1,29 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -2672,9 +2904,10 @@ index 0000000..1b5952f
 +
 +enum EndOfStreamError { "network", "decode" };
 +
-+[Exposed=Window]
++[Exposed=(Window,DedicatedWorker)]
 +interface MediaSource : EventTarget {
 +  constructor();
++  [SameObject, Exposed=DedicatedWorker] readonly attribute MediaSourceHandle handle;
 +  readonly attribute SourceBufferList sourceBuffers;
 +  readonly attribute SourceBufferList activeSourceBuffers;
 +  readonly attribute MediaSourceReadyState readyState;
@@ -2692,7 +2925,7 @@ index 0000000..1b5952f
 +};
 diff --git a/components/script_bindings/webidls/SourceBuffer.webidl b/components/script_bindings/webidls/SourceBuffer.webidl
 new file mode 100644
-index 0000000..25b6c30
+index 0000000..c6e8fd1
 --- /dev/null
 +++ b/components/script_bindings/webidls/SourceBuffer.webidl
 @@ -0,0 +1,26 @@
@@ -2704,7 +2937,7 @@ index 0000000..25b6c30
 +
 +enum AppendMode { "segments", "sequence" };
 +
-+[Exposed=Window]
++[Exposed=(Window,DedicatedWorker)]
 +interface SourceBuffer : EventTarget {
 +  [SetterThrows] attribute AppendMode mode;
 +  readonly attribute boolean updating;
@@ -2724,7 +2957,7 @@ index 0000000..25b6c30
 +};
 diff --git a/components/script_bindings/webidls/SourceBufferList.webidl b/components/script_bindings/webidls/SourceBufferList.webidl
 new file mode 100644
-index 0000000..2e1f805
+index 0000000..3260972
 --- /dev/null
 +++ b/components/script_bindings/webidls/SourceBufferList.webidl
 @@ -0,0 +1,13 @@
@@ -2734,10 +2967,655 @@ index 0000000..2e1f805
 +
 +// https://w3c.github.io/media-source/#sourcebufferlist
 +
-+[Exposed=Window]
++[Exposed=(Window,DedicatedWorker)]
 +interface SourceBufferList : EventTarget {
 +  readonly attribute unsigned long length;
 +  attribute EventHandler onaddsourcebuffer;
 +  attribute EventHandler onremovesourcebuffer;
 +  getter SourceBuffer (unsigned long index);
 +};
+diff --git a/components/script/dom/timeranges.rs b/components/script/dom/timeranges.rs
+index cf51121..69e9d39 100644
+--- a/components/script/dom/timeranges.rs
++++ b/components/script/dom/timeranges.rs
+@@ -12,7 +12,7 @@ use crate::dom::bindings::codegen::Bindings::TimeRangesBinding::TimeRangesMethod
+ use crate::dom::bindings::error::{Error, Fallible};
+ use crate::dom::bindings::num::Finite;
+ use crate::dom::bindings::root::DomRoot;
+-use crate::dom::window::Window;
++use crate::dom::globalscope::GlobalScope;
+ 
+ #[derive(Clone, JSTraceable, MallocSizeOf)]
+ struct TimeRange {
+@@ -142,10 +142,10 @@ impl TimeRanges {
+ 
+     pub(crate) fn new(
+         cx: &mut JSContext,
+-        window: &Window,
++        global: &GlobalScope,
+         ranges: TimeRangesContainer,
+     ) -> DomRoot<TimeRanges> {
+-        reflect_dom_object(cx, Box::new(TimeRanges::new_inherited(ranges)), window)
++        reflect_dom_object(cx, Box::new(TimeRanges::new_inherited(ranges)), global)
+     }
+ }
+ 
+diff --git a/components/script_bindings/webidls/TimeRanges.webidl b/components/script_bindings/webidls/TimeRanges.webidl
+index 0163a59..25886d8 100644
+--- a/components/script_bindings/webidls/TimeRanges.webidl
++++ b/components/script_bindings/webidls/TimeRanges.webidl
+@@ -4,7 +4,7 @@
+ 
+ // https://html.spec.whatwg.org/multipage#time-ranges
+ 
+-[Exposed=Window]
++[Exposed=(Window,DedicatedWorker)]
+ interface TimeRanges {
+   readonly attribute unsigned long length;
+   [Throws] double start(unsigned long index);
+diff --git a/components/script_bindings/webidls/HTMLMediaElement.webidl b/components/script_bindings/webidls/HTMLMediaElement.webidl
+index 7ceae06..aba6793 100644
+--- a/components/script_bindings/webidls/HTMLMediaElement.webidl
++++ b/components/script_bindings/webidls/HTMLMediaElement.webidl
+@@ -5,7 +5,7 @@
+ // https://html.spec.whatwg.org/multipage/#htmlmediaelement
+ 
+ enum CanPlayTypeResult { "" /* empty string */, "maybe", "probably" };
+-typedef (MediaStream /*or MediaSource */ or Blob) MediaProvider;
++typedef (MediaStream or MediaSource or Blob or MediaSourceHandle) MediaProvider;
+ 
+ [Exposed=Window, Abstract]
+ interface HTMLMediaElement : HTMLElement {
+diff --git a/components/script_bindings/structuredclone.rs b/components/script_bindings/structuredclone.rs
+index 675655a..39f3e7f 100644
+--- a/components/script_bindings/structuredclone.rs
++++ b/components/script_bindings/structuredclone.rs
+@@ -7,7 +7,7 @@ use js::jsapi::{Heap, JSObject};
+ use rustc_hash::FxHashMap;
+ use servo_base::id::{
+     BlobId, CryptoKeyId, DomExceptionId, DomMatrixId, DomPointId, DomQuadId, DomRectId, FileId,
+-    FileListId, ImageBitmapId, ImageDataId, MessagePortId, OffscreenCanvasId, QuotaExceededErrorId,
++    FileListId, ImageBitmapId, ImageDataId, MessagePortId, OffscreenCanvasId, MediaSourceHandleId, QuotaExceededErrorId,
+ };
+ use servo_constellation_traits::{
+     BlobImpl, DomException, DomMatrix, DomPoint, DomQuad, DomRect, MessagePortImpl,
+@@ -64,6 +64,8 @@ pub struct StructuredDataReader<'a> {
+     pub transferred_image_bitmaps: Option<FxHashMap<ImageBitmapId, SerializableImageBitmap>>,
+     /// A map of transferred offscreen canvases.
+     pub offscreen_canvases: Option<FxHashMap<OffscreenCanvasId, TransferableOffscreenCanvas>>,
++    /// Transferred MediaSourceHandles.
++    pub media_source_handles: Option<FxHashMap<MediaSourceHandleId, u64>>,
+     // A map of serialized image data.
+     pub image_data: Option<FxHashMap<ImageDataId, SerializableImageData>>,
+     // A map of serialized crypto keys.
+@@ -105,6 +107,8 @@ pub struct StructuredDataWriter {
+     pub transferred_image_bitmaps: Option<FxHashMap<ImageBitmapId, SerializableImageBitmap>>,
+     /// Transferred offscreen canvases.
+     pub offscreen_canvases: Option<FxHashMap<OffscreenCanvasId, TransferableOffscreenCanvas>>,
++    /// Transferred MediaSourceHandles.
++    pub media_source_handles: Option<FxHashMap<MediaSourceHandleId, u64>>,
+     // A map of serialized image data.
+     pub image_data: Option<FxHashMap<ImageDataId, SerializableImageData>>,
+     // A map of serialized crypto keys.
+diff --git a/components/shared/base/id.rs b/components/shared/base/id.rs
+index aedf90d..7960941 100644
+--- a/components/shared/base/id.rs
++++ b/components/shared/base/id.rs
+@@ -451,6 +451,8 @@ namespace_id! {ImageBitmapId, ImageBitmapIndex, "ImageBitmap"}
+ 
+ namespace_id! {OffscreenCanvasId, OffscreenCanvasIndex, "OffscreenCanvas"}
+ 
++namespace_id! {MediaSourceHandleId, MediaSourceHandleIndex, "MediaSourceHandle"}
++
+ namespace_id! {CookieStoreId, CookieStoreIndex, "CookieStore"}
+ 
+ namespace_id! {ImageDataId, ImageDataIndex, "ImageData"}
+diff --git a/components/shared/constellation/structured_data/transferable.rs b/components/shared/constellation/structured_data/transferable.rs
+index 43575f9..d63ca43 100644
+--- a/components/shared/constellation/structured_data/transferable.rs
++++ b/components/shared/constellation/structured_data/transferable.rs
+@@ -30,6 +30,9 @@ pub enum Transferrable {
+     MessagePort,
+     /// The `OffscreenCanvas` interface.
+     OffscreenCanvas,
++    /// The `MediaSourceHandle` interface (Media Source Extensions): a key to the handle's
++    /// link, kept in the script process (dedicated workers are in their owner's process).
++    MediaSourceHandle,
+     /// The `ReadableStream` interface.
+     ReadableStream,
+     /// The `WritableStream` interface.
+diff --git a/components/script/dom/bindings/structuredclone.rs b/components/script/dom/bindings/structuredclone.rs
+index b730dca..df88059 100644
+--- a/components/script/dom/bindings/structuredclone.rs
++++ b/components/script/dom/bindings/structuredclone.rs
+@@ -59,6 +59,7 @@ use crate::dom::imagebitmap::ImageBitmap;
+ use crate::dom::imagedata::ImageData;
+ use crate::dom::messageport::MessagePort;
+ use crate::dom::offscreencanvas::OffscreenCanvas;
++use crate::dom::mediasourcehandle::MediaSourceHandle;
+ use crate::dom::stream::readablestream::ReadableStream;
+ use crate::dom::stream::writablestream::WritableStream;
+ use crate::dom::types::{
+@@ -88,6 +89,7 @@ pub(super) enum StructuredCloneTags {
+     TransformStream = 0xFFFF800B,
+     ImageBitmap = 0xFFFF800C,
+     OffscreenCanvas = 0xFFFF800D,
++    MediaSourceHandle = 0xFFFF8016,
+     QuotaExceededError = 0xFFFF800E,
+     DomRect = 0xFFFF800F,
+     DomRectReadOnly = 0xFFFF8010,
+@@ -129,6 +131,7 @@ impl From<TransferrableInterface> for StructuredCloneTags {
+             TransferrableInterface::ImageBitmap => StructuredCloneTags::ImageBitmap,
+             TransferrableInterface::MessagePort => StructuredCloneTags::MessagePort,
+             TransferrableInterface::OffscreenCanvas => StructuredCloneTags::OffscreenCanvas,
++            TransferrableInterface::MediaSourceHandle => StructuredCloneTags::MediaSourceHandle,
+             TransferrableInterface::ReadableStream => StructuredCloneTags::ReadableStream,
+             TransferrableInterface::WritableStream => StructuredCloneTags::WritableStream,
+             TransferrableInterface::TransformStream => StructuredCloneTags::TransformStream,
+@@ -362,6 +365,7 @@ fn receiver_for_type(
+         TransferrableInterface::ImageBitmap => receive_object::<ImageBitmap>,
+         TransferrableInterface::MessagePort => receive_object::<MessagePort>,
+         TransferrableInterface::OffscreenCanvas => receive_object::<OffscreenCanvas>,
++        TransferrableInterface::MediaSourceHandle => receive_object::<MediaSourceHandle>,
+         TransferrableInterface::ReadableStream => receive_object::<ReadableStream>,
+         TransferrableInterface::WritableStream => receive_object::<WritableStream>,
+         TransferrableInterface::TransformStream => receive_object::<TransformStream>,
+@@ -500,6 +504,7 @@ fn transfer_for_type(val: TransferrableInterface) -> TransferOperation {
+         TransferrableInterface::ImageBitmap => try_transfer::<ImageBitmap>,
+         TransferrableInterface::MessagePort => try_transfer::<MessagePort>,
+         TransferrableInterface::OffscreenCanvas => try_transfer::<OffscreenCanvas>,
++        TransferrableInterface::MediaSourceHandle => try_transfer::<MediaSourceHandle>,
+         TransferrableInterface::ReadableStream => try_transfer::<ReadableStream>,
+         TransferrableInterface::WritableStream => try_transfer::<WritableStream>,
+         TransferrableInterface::TransformStream => try_transfer::<TransformStream>,
+@@ -578,6 +583,9 @@ unsafe fn can_transfer_for_type(
+             TransferrableInterface::ImageBitmap => can_transfer::<ImageBitmap>(cx, obj),
+             TransferrableInterface::MessagePort => can_transfer::<MessagePort>(cx, obj),
+             TransferrableInterface::OffscreenCanvas => can_transfer::<OffscreenCanvas>(cx, obj),
++            TransferrableInterface::MediaSourceHandle => {
++                can_transfer::<MediaSourceHandle>(cx, obj)
++            },
+             TransferrableInterface::ReadableStream => can_transfer::<ReadableStream>(cx, obj),
+             TransferrableInterface::WritableStream => can_transfer::<WritableStream>(cx, obj),
+             TransferrableInterface::TransformStream => can_transfer::<TransformStream>(cx, obj),
+@@ -769,6 +777,7 @@ fn write_scoped(
+             image_bitmaps: sc_writer.image_bitmaps.take(),
+             transferred_image_bitmaps: sc_writer.transferred_image_bitmaps.take(),
+             offscreen_canvases: sc_writer.offscreen_canvases.take(),
++            media_source_handles: sc_writer.media_source_handles.take(),
+             image_data: sc_writer.image_data.take(),
+             crypto_keys: sc_writer.crypto_keys.take(),
+         };
+@@ -806,6 +815,7 @@ pub(crate) fn read(
+         image_bitmaps: data.image_bitmaps.take(),
+         transferred_image_bitmaps: data.transferred_image_bitmaps.take(),
+         offscreen_canvases: data.offscreen_canvases.take(),
++        media_source_handles: data.media_source_handles.take(),
+         image_data: data.image_data.take(),
+         crypto_keys: data.crypto_keys.take(),
+     };
+diff --git a/components/shared/constellation/structured_data/mod.rs b/components/shared/constellation/structured_data/mod.rs
+index dc1edc3..6705ed9 100644
+--- a/components/shared/constellation/structured_data/mod.rs
++++ b/components/shared/constellation/structured_data/mod.rs
+@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
+ pub use serializable::*;
+ use servo_base::id::{
+     BlobId, CryptoKeyId, DomExceptionId, DomMatrixId, DomPointId, DomQuadId, DomRectId, FileId,
+-    FileListId, ImageBitmapId, ImageDataId, MessagePortId, OffscreenCanvasId, QuotaExceededErrorId,
++    FileListId, ImageBitmapId, ImageDataId, MessagePortId, OffscreenCanvasId, MediaSourceHandleId, QuotaExceededErrorId,
+ };
+ use strum::IntoEnumIterator;
+ pub use transferable::*;
+@@ -55,6 +55,8 @@ pub struct StructuredSerializedData {
+     pub transferred_image_bitmaps: Option<FxHashMap<ImageBitmapId, SerializableImageBitmap>>,
+     /// Transferred offscreen canvas objects.
+     pub offscreen_canvases: Option<FxHashMap<OffscreenCanvasId, TransferableOffscreenCanvas>>,
++    /// Transferred MediaSourceHandles (a key each, see `Transferrable::MediaSourceHandle`).
++    pub media_source_handles: Option<FxHashMap<MediaSourceHandleId, u64>>,
+     /// Serialized image data objects.
+     pub image_data: Option<FxHashMap<ImageDataId, SerializableImageData>>,
+     /// Serialized crypto key objects.
+@@ -101,6 +103,7 @@ impl StructuredSerializedData {
+             Transferrable::ImageBitmap => is_field_empty(&self.transferred_image_bitmaps),
+             Transferrable::MessagePort => is_field_empty(&self.ports),
+             Transferrable::OffscreenCanvas => is_field_empty(&self.offscreen_canvases),
++            Transferrable::MediaSourceHandle => is_field_empty(&self.media_source_handles),
+             Transferrable::ReadableStream => is_field_empty(&self.ports),
+             Transferrable::WritableStream => is_field_empty(&self.ports),
+             Transferrable::TransformStream => is_field_empty(&self.ports),
+diff --git a/components/script_bindings/webidls/MediaSourceHandle.webidl b/components/script_bindings/webidls/MediaSourceHandle.webidl
+new file mode 100644
+index 0000000..3b637ef
+--- /dev/null
++++ b/components/script_bindings/webidls/MediaSourceHandle.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://w3c.github.io/media-source/#mediasourcehandle
++
++[Transferable, Exposed=(Window,DedicatedWorker)]
++interface MediaSourceHandle {
++};
+diff --git a/components/script/dom/media/mediasourcehandle.rs b/components/script/dom/media/mediasourcehandle.rs
+new file mode 100644
+index 0000000..8202b7a
+--- /dev/null
++++ b/components/script/dom/media/mediasourcehandle.rs
+@@ -0,0 +1,414 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! <https://w3c.github.io/media-source/#mediasourcehandle> and what joins a MediaSource in a
++//! dedicated worker to the media element it is attached to, on another thread.
++//!
++//! The two sides never touch each other's objects: each writes what the other reads into the
++//! link (the MediaSource its duration, state and ranges; the element its position, error and
++//! player) and queues tasks on the other's thread for what must happen there (sourceopen and
++//! the player's requests on the worker; durationchange, metadata, readyState on the element).
++//! The player itself is shared: the worker pushes frames into it, as the element's own thread
++//! does for a MediaSource of the same thread.
++
++use std::collections::HashMap;
++use std::sync::atomic::{AtomicU64, Ordering};
++use std::sync::{Arc, LazyLock, Mutex};
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use rustc_hash::FxHashMap;
++use script_bindings::structuredclone::StructuredData;
++use servo_base::id::{MediaSourceHandleId, MediaSourceHandleIndex, NamespaceIndex};
++use servo_media::player::Player;
++
++use crate::dom::bindings::error::{Error, Fallible};
++use crate::dom::bindings::refcounted::Trusted;
++use script_bindings::reflector::{Reflector, reflect_dom_object};
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::{DomRoot, MutNullableDom};
++use crate::dom::bindings::transferable::Transferable;
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::dedicatedworkerglobalscope::DedicatedWorkerGlobalScope;
++use crate::dom::globalscope::GlobalScope;
++use crate::dom::window::Window;
++use crate::dom::html::htmlmediaelement::HTMLMediaElement;
++use crate::dom::mediasource::MediaSource;
++use crate::tasks::task_source::SendableTaskSource;
++
++/// Work for the MediaSource's thread.
++pub(crate) type SourceWork = Box<dyn FnOnce(&MediaSource, &mut JSContext) + Send>;
++/// Work for the element's thread.
++pub(crate) type ElementWork = Box<dyn FnOnce(&HTMLMediaElement, &mut JSContext) + Send>;
++
++/// What both sides see.
++struct Shared {
++    source: Option<(Trusted<MediaSource>, SendableTaskSource)>,
++    element: Option<(Trusted<HTMLMediaElement>, SendableTaskSource)>,
++    /// Bumped at each attach, so work queued for an element attached before is dropped.
++    attachment: u64,
++    // written by the MediaSource
++    duration: f64,
++    ended: bool,
++    buffered: Vec<(f64, f64)>,
++    seekable: Vec<(f64, f64)>,
++    // written by the element
++    current_time: f64,
++    element_error: bool,
++    player: Option<Arc<Mutex<dyn Player>>>,
++}
++
++/// The link between a worker's MediaSource and the element it is attached to.
++pub(crate) struct CrossLink {
++    shared: Mutex<Shared>,
++}
++
++impl CrossLink {
++    /// The link of a worker's MediaSource, made with its handle. It holds the MediaSource only
++    /// from the handle's transfer on (`set_source`): the MediaSource holds the link weakly, so
++    /// nothing keeps either alive once no handle or element on the other side does.
++    pub(crate) fn new() -> Arc<CrossLink> {
++        Arc::new(CrossLink {
++            shared: Mutex::new(Shared {
++                source: None,
++                element: None,
++                attachment: 0,
++                duration: f64::NAN,
++                ended: false,
++                buffered: Vec::new(),
++                seekable: Vec::new(),
++                current_time: 0.0,
++                element_error: false,
++                player: None,
++            }),
++        })
++    }
++
++    /// From the MediaSource's thread: where its work goes.
++    pub(crate) fn set_source(&self, source: Trusted<MediaSource>, queue: SendableTaskSource) {
++        let mut s = self.lock();
++        if s.source.is_none() {
++            s.source = Some((source, queue));
++        }
++    }
++
++    fn lock(&self) -> std::sync::MutexGuard<'_, Shared> {
++        self.shared.lock().unwrap_or_else(|e| e.into_inner())
++    }
++
++    // ---- the element's side ----
++
++    /// <https://w3c.github.io/media-source/#mediasource-attach> from the element's thread:
++    /// false when the MediaSource is attached already or gone (its worker ended).
++    pub(crate) fn attach_element(
++        self: &Arc<Self>,
++        element: &HTMLMediaElement,
++        queue: SendableTaskSource,
++        player: Option<Arc<Mutex<dyn Player>>>,
++    ) -> bool {
++        let mut s = self.lock();
++        if s.element.is_some() || s.source.is_none() {
++            return false;
++        }
++        s.attachment += 1;
++        s.element = Some((Trusted::new(element), queue));
++        s.player = player;
++        s.current_time = 0.0;
++        s.element_error = false;
++        let attachment = s.attachment;
++        drop(s);
++        let link = self.clone();
++        self.to_source(Box::new(move |source, _cx| {
++            if link.lock().attachment == attachment {
++                source.attached_from_another_thread();
++            }
++        }));
++        true
++    }
++
++    /// <https://w3c.github.io/media-source/#mediasource-detach> from the element's thread.
++    pub(crate) fn detach_element(&self) {
++        let mut s = self.lock();
++        s.element = None;
++        s.player = None;
++        s.attachment += 1;
++        drop(s);
++        self.to_source(Box::new(|source, _cx| source.detach()));
++    }
++
++    /// The element's position and error, for the MediaSource's eviction and checks.
++    pub(crate) fn element_state(&self, current_time: f64, error: bool) {
++        let mut s = self.lock();
++        s.current_time = current_time;
++        s.element_error = error;
++    }
++
++    pub(crate) fn duration(&self) -> f64 {
++        self.lock().duration
++    }
++
++    pub(crate) fn is_ended(&self) -> bool {
++        self.lock().ended
++    }
++
++    pub(crate) fn buffered(&self) -> Vec<(f64, f64)> {
++        self.lock().buffered.clone()
++    }
++
++    pub(crate) fn seekable(&self) -> Vec<(f64, f64)> {
++        self.lock().seekable.clone()
++    }
++
++    /// Work for the MediaSource's thread (nothing when its worker is gone).
++    pub(crate) fn to_source(&self, work: SourceWork) {
++        let s = self.lock();
++        let Some((source, queue)) = s.source.as_ref() else {
++            return;
++        };
++        let source = source.clone();
++        let queue = queue.clone();
++        drop(s);
++        queue.queue(task!(media_source_work: move |cx| {
++            let source = source.root();
++            work(&source, cx);
++        }));
++    }
++
++    // ---- the MediaSource's side ----
++
++    /// What the element reads of the MediaSource, written after each change.
++    pub(crate) fn publish(
++        &self,
++        duration: f64,
++        ended: bool,
++        buffered: Vec<(f64, f64)>,
++        seekable: Vec<(f64, f64)>,
++    ) {
++        let mut s = self.lock();
++        s.duration = duration;
++        s.ended = ended;
++        s.buffered = buffered;
++        s.seekable = seekable;
++    }
++
++    pub(crate) fn has_element(&self) -> bool {
++        self.lock().element.is_some()
++    }
++
++    pub(crate) fn current_time(&self) -> f64 {
++        self.lock().current_time
++    }
++
++    pub(crate) fn element_has_error(&self) -> bool {
++        self.lock().element_error
++    }
++
++    pub(crate) fn player(&self) -> Option<Arc<Mutex<dyn Player>>> {
++        self.lock().player.clone()
++    }
++
++    /// Work for the element's thread, for the attachment it is queued in only.
++    pub(crate) fn to_element(&self, work: ElementWork) {
++        let s = self.lock();
++        let Some((element, queue)) = s.element.as_ref() else {
++            return;
++        };
++        let element = element.clone();
++        let queue = queue.clone();
++        let attachment = s.attachment;
++        drop(s);
++        let link = LinkKey(self as *const CrossLink as usize);
++        queue.queue(task!(media_element_work: move |cx| {
++            let element = element.root();
++            if element.media_source_link_is(link.0, attachment) {
++                work(&element, cx);
++            }
++        }));
++    }
++
++    pub(crate) fn attachment(&self) -> u64 {
++        self.lock().attachment
++    }
++
++    /// The worker is going: no more work for it, and the element is told (it runs the steps of
++    /// a lost media source, as when the MediaSource is detached).
++    pub(crate) fn source_gone(&self) {
++        let mut s = self.lock();
++        s.source = None;
++    }
++}
++
++/// A link's address, to know an element is still attached through it.
++struct LinkKey(usize);
++
++/// Handles in flight between threads (`postMessage` with transfer): taken when received. One
++/// per transfer, and a handle can be transferred only once (then it is detached), so this holds
++/// at most as many as there are messages not yet read.
++static IN_FLIGHT: LazyLock<Mutex<HashMap<u64, Arc<CrossLink>>>> = LazyLock::new(Default::default);
++static NEXT: AtomicU64 = AtomicU64::new(1);
++
++#[dom_struct]
++pub(crate) struct MediaSourceHandle {
++    reflector_: Reflector,
++    #[no_trace]
++    #[ignore_malloc_size_of = "Arc"]
++    link: std::cell::RefCell<Option<Arc<CrossLink>>>,
++    /// The MediaSource it is the handle of (in the worker that made it; None once received).
++    source: MutNullableDom<MediaSource>,
++    /// <https://w3c.github.io/media-source/#dfn-has-ever-been-assigned-as-srcobject>
++    assigned: std::cell::Cell<bool>,
++}
++
++impl MediaSourceHandle {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        link: Option<Arc<CrossLink>>,
++        source: Option<&MediaSource>,
++    ) -> DomRoot<MediaSourceHandle> {
++        reflect_dom_object(
++            cx,
++            Box::new(MediaSourceHandle {
++                reflector_: Reflector::new(),
++                link: std::cell::RefCell::new(link),
++                source: MutNullableDom::new(source),
++                assigned: std::cell::Cell::new(false),
++            }),
++            global,
++        )
++    }
++
++    /// The link to load from, once set as a srcObject (None: detached, the load fails).
++    pub(crate) fn assign_as_src_object(&self) -> Option<Arc<CrossLink>> {
++        self.assigned.set(true);
++        self.link.borrow().clone()
++    }
++
++    pub(crate) fn link(&self) -> Option<Arc<CrossLink>> {
++        self.link.borrow().clone()
++    }
++
++    pub(crate) fn set_assigned(&self) {
++        self.assigned.set(true);
++    }
++}
++
++impl Transferable for MediaSourceHandle {
++    type Index = MediaSourceHandleIndex;
++    type Data = u64;
++
++    fn can_transfer(&self) -> bool {
++        self.link.borrow().is_some() && !self.assigned.get()
++    }
++
++    /// <https://w3c.github.io/media-source/#mediasourcehandle-transfer-steps>
++    fn transfer(&self, _cx: &mut JSContext) -> Fallible<(MediaSourceHandleId, u64)> {
++        // A detached handle, or one ever set as a srcObject, is not transferred.
++        if self.assigned.get() {
++            return Err(Error::DataClone(Some(
++                "the MediaSourceHandle was set as a srcObject".to_owned(),
++            )));
++        }
++        let Some(link) = self.link.borrow_mut().take() else {
++            return Err(Error::DataClone(Some("the MediaSourceHandle is detached".to_owned())));
++        };
++        // the other side may now reach the MediaSource: its work goes to this thread
++        if let Some(source) = self.source.take() {
++            let global = source.global();
++            if global.event_loop_sender().is_some() {
++                let queue = global.task_manager().media_element_task_source().to_sendable();
++                link.set_source(Trusted::new(&*source), queue);
++            }
++        }
++        let key = NEXT.fetch_add(1, Ordering::Relaxed);
++        IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner()).insert(key, link);
++        Ok((MediaSourceHandleId::new(), key))
++    }
++
++    /// <https://w3c.github.io/media-source/#mediasourcehandle-transfer-receiving-steps>
++    fn transfer_receive(
++        cx: &mut JSContext,
++        owner: &GlobalScope,
++        _: NamespaceIndex<MediaSourceHandleIndex>,
++        key: u64,
++    ) -> Result<DomRoot<Self>, ()> {
++        let link = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
++        // Only a Window or a dedicated worker takes one (a shared or service worker gets a
++        // messageerror); a key not of this process (the message crossed one) is lost too.
++        let here = owner.downcast::<Window>().is_some() ||
++            owner.downcast::<DedicatedWorkerGlobalScope>().is_some();
++        match link {
++            Some(link) if here => Ok(MediaSourceHandle::new(cx, owner, Some(link), None)),
++            _ => Err(()),
++        }
++    }
++
++    fn serialized_storage<'a>(
++        data: StructuredData<'a, '_>,
++    ) -> &'a mut Option<FxHashMap<MediaSourceHandleId, u64>> {
++        match data {
++            StructuredData::Reader(r) => &mut r.media_source_handles,
++            StructuredData::Writer(w) => &mut w.media_source_handles,
++        }
++    }
++}
++
++/// The MediaSource an element is attached to: of its own thread, or of a worker through a link.
++pub(crate) enum AttachedSource {
++    Here(DomRoot<MediaSource>),
++    Worker(Arc<CrossLink>),
++}
++
++impl AttachedSource {
++    pub(crate) fn duration(&self) -> f64 {
++        match self {
++            AttachedSource::Here(s) => s.duration(),
++            AttachedSource::Worker(l) => l.duration(),
++        }
++    }
++
++    pub(crate) fn is_ended(&self) -> bool {
++        match self {
++            AttachedSource::Here(s) => s.is_ended(),
++            AttachedSource::Worker(l) => l.is_ended(),
++        }
++    }
++
++    pub(crate) fn buffered(&self) -> Vec<(f64, f64)> {
++        match self {
++            AttachedSource::Here(s) => s.buffered(),
++            AttachedSource::Worker(l) => l.buffered(),
++        }
++    }
++
++    pub(crate) fn seekable(&self) -> Vec<(f64, f64)> {
++        match self {
++            AttachedSource::Here(s) => s.seekable(),
++            AttachedSource::Worker(l) => l.seekable(),
++        }
++    }
++
++    pub(crate) fn need_data(&self, track: usize) {
++        match self {
++            AttachedSource::Here(s) => s.need_data(track),
++            AttachedSource::Worker(l) => l.to_source(Box::new(move |s, _| s.need_data(track))),
++        }
++    }
++
++    pub(crate) fn enough_data(&self, track: usize) {
++        match self {
++            AttachedSource::Here(s) => s.enough_data(track),
++            AttachedSource::Worker(l) => l.to_source(Box::new(move |s, _| s.enough_data(track))),
++        }
++    }
++
++    pub(crate) fn seek_data(&self, track: usize, serial: u64, at: f64) {
++        match self {
++            AttachedSource::Here(s) => s.seek_data(track, serial, at),
++            AttachedSource::Worker(l) => {
++                l.to_source(Box::new(move |s, _| s.seek_data(track, serial, at)))
++            },
++        }
++    }
++}
