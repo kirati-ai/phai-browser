@@ -1004,7 +1004,7 @@ pub fn about(en: bool, version: &str, newer: Option<&str>) -> String {
         })
         .collect();
     let legal = vec![
-        Values::new().text("line", w("เบราว์เซอร์ไผ่ (Phai Browser): สัญญาอนุญาต MIT © 2026 Monrak Net (กีรติ กิตติคุณ)", "Phai Browser: MIT License © 2026 Monrak Net (Kirati Kittikhun)")),
+        Values::new().text("line", w("เบราว์เซอร์ไผ่ (Phai Browser): สัญญาอนุญาต MIT © 2026 Phai Family by Monrak Net (กีรติ กิตติคุณ)", "Phai Browser: MIT License © 2026 Monrak Net (Kirati Kittikhun)")),
         Values::new().text("line", w("เครื่องยนต์ Servo, Stylo และ WebRender: Mozilla Public License 2.0 โดยผู้ร่วมพัฒนา Servo", "The Servo, Stylo and WebRender engine: Mozilla Public License 2.0, by the Servo contributors")),
         Values::new().text("line", w("ไอคอนจาก Phai OS · หน้าต่างและหน้าของเบราว์เซอร์จาก Phai Studio", "Icons from Phai OS · the window and its own pages from Phai Studio")),
     ];

@@ -25,7 +25,7 @@ fn main() {
         "1 ICON \"{ico}\"\n\
 1 VERSIONINFO\nFILEVERSION {a},{b},{c},0\nPRODUCTVERSION {a},{b},{c},0\nBEGIN\n BLOCK \"StringFileInfo\"\n BEGIN\n  BLOCK \"040904B0\"\n  BEGIN\n\
    VALUE \"ProductName\", \"Phai Browser\"\n   VALUE \"FileDescription\", \"เบราว์เซอร์ไผ่ · Phai Browser\"\n   VALUE \"CompanyName\", \"Monrak Net\"\n\
-   VALUE \"LegalCopyright\", \"Copyright (c) 2026 Monrak Net (Kirati Kittikhun) - MIT License; Servo: MPL 2.0\"\n\
+   VALUE \"LegalCopyright\", \"Copyright (c) 2026 Phai Family by Monrak Net (Kirati Kittikhun) - MIT License; Servo: MPL 2.0\"\n\
    VALUE \"OriginalFilename\", \"phai-browser.exe\"\n   VALUE \"ProductVersion\", \"{version}\"\n   VALUE \"FileVersion\", \"{version}\"\n  END\n END\n\
  BLOCK \"VarFileInfo\"\n BEGIN\n  VALUE \"Translation\", 0x409, 1200\n END\nEND\n",
         a = n(0),
