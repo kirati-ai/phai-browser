@@ -48,6 +48,31 @@ fn eval_orientation(context: &Context, value: Option<Orientation>) -> bool {
     Orientation::eval(context.device().au_viewport_size(), value)
 }
 
+/// Values for the display-mode media feature.
+#[derive(Clone, Copy, Debug, FromPrimitive, Parse, PartialEq, ToCss)]
+#[repr(u8)]
+enum DisplayMode {
+    Browser = 0,
+    MinimalUi,
+    Standalone,
+    Fullscreen,
+}
+
+/// https://w3c.github.io/manifest/#the-display-mode-media-feature: how the embedder shows the
+/// document (the preference `dom.manifest.display-mode`, set for an installed web app's window).
+fn eval_display_mode(_: &Context, query_value: Option<DisplayMode>) -> bool {
+    let now = match crate::pref!("dom.manifest.display-mode") {
+        1 => DisplayMode::MinimalUi,
+        2 => DisplayMode::Standalone,
+        3 => DisplayMode::Fullscreen,
+        _ => DisplayMode::Browser,
+    };
+    match query_value {
+        Some(v) => v == now,
+        None => true,
+    }
+}
+
 #[derive(Clone, Copy, Debug, FromPrimitive, Parse, ToCss)]
 #[repr(u8)]
 enum Scan {
@@ -199,7 +224,7 @@ fn eval_aspect_ratio(context: &Context) -> Ratio {
 }
 
 /// A list with all the media features that Servo supports.
-pub static MEDIA_FEATURES: [QueryFeatureDescription; 19] = [
+pub static MEDIA_FEATURES: [QueryFeatureDescription; 20] = [
     feature!(
         atom!("width"),
         AllowsRanges::Yes,
@@ -315,6 +340,12 @@ pub static MEDIA_FEATURES: [QueryFeatureDescription; 19] = [
             eval_prefers_reduced_transparency,
             PrefersReducedTransparency
         ),
+        FeatureFlags::empty(),
+    ),
+    feature!(
+        atom!("display-mode"),
+        AllowsRanges::No,
+        keyword_evaluator!(eval_display_mode, DisplayMode),
         FeatureFlags::empty(),
     ),
 ];

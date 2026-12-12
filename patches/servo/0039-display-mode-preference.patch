@@ -1,0 +1,31 @@
+--- a/components/config/prefs.rs
++++ b/components/config/prefs.rs
+@@ -49,6 +49,10 @@
+     // Map between Stylo preference names and Servo preference names.
+     stylo_static_prefs::set_pref!("layout.threads", preferences.layout_threads as i32);
+     stylo_static_prefs::set_pref!(
++        "dom.manifest.display-mode",
++        preferences.dom_manifest_display_mode.clamp(0, 3) as i32
++    );
++    stylo_static_prefs::set_pref!(
+         "layout.css.anchor-positioning.enabled",
+         preferences.layout_css_anchor_positioning_enabled
+     );
+@@ -157,6 +161,9 @@
+     pub dom_webgpu_wgpu_backend: String,
+     // feature: Adopted Stylesheet | #38132 | Web/API/Document/adoptedStyleSheets
+     pub dom_adoptedstylesheet_enabled: bool,
++    /// How the embedder shows its documents, for CSS's `display-mode` (W3C Web App Manifest): 0
++    /// browser, 1 minimal-ui, 2 standalone, 3 fullscreen (an installed web app's window).
++    pub dom_manifest_display_mode: i64,
+     pub dom_allow_preloading_module_descendants: bool,
+     // feature: Clipboard API | #36084 | Web/API/Clipboard_API
+     pub dom_async_clipboard_enabled: bool,
+@@ -483,6 +490,7 @@
+             devtools_server_listen_address: String::new(),
+             devtools_network_response_body_limit: 1024 * 1024, // 1 MB
+             dom_adoptedstylesheet_enabled: false,
++            dom_manifest_display_mode: 0,
+             dom_allow_preloading_module_descendants: false,
+             dom_allow_scripts_to_close_windows: false,
+             dom_async_clipboard_enabled: false,

@@ -1967,6 +1967,23 @@ What was done, how it works and how it was tried: docs/webapps.md. In short:
 - Tried with a local PWA: install, Start menu entry, Settings entry, app window, out of scope and back, "เปิดในแอป",
   แอปของฉัน, uninstall from the page and from Settings' command (all clean afterwards). Tests: phai-browser 48,
   phai-webapp 11, Studio phai-surface 282, phai-ui programs/taskbar 8.
-- Next (docs/webapps.md): `beforeinstallprompt` / `appinstalled` / `display-mode` in Servo; sign-in popups as windows of
+- Next (docs/webapps.md): sign-in popups as windows of
   the app; the jump list from `shortcuts`; the manifest checked again daily; SVG icons; service workers after ส5.
 
+
+## 2026-12-12: a site's own install button, and `display-mode` (the owner: "ทำต่อเลย beforeinstallprompt ด้วย")
+
+- Servo (patches/servo/0040, to offer back): `BeforeInstallPromptEvent` (`platforms`, `userChoice`, `prompt()`) and the
+  window's `onbeforeinstallprompt` / `onappinstalled`. The embedder fires them with `WebView::notify_install_event`;
+  `prompt()` (the browser's own event only, from a click only) reaches `WebViewDelegate::request_install` with an
+  `InstallRequest` answered `Accepted` / `Dismissed` (dropped: dismissed). The site lock lets it through for the
+  webview's own origin only.
+- Servo (0039) and Phai's Stylo (NOTICE 0009): CSS's `display-mode` from the preference `dom_manifest_display_mode`;
+  page.rs's `DISPLAY_MODE` is set by `--app` (and `--as-app` in `--window`) from the manifest's `display`.
+- Phai Browser: `apps_step` fires `beforeinstallprompt` once per load of an installable page not yet installed (not in a
+  private window); the page's `prompt()` opens the same install dialog as the chip (its own origin, the page still the
+  one checked, no other dialog open), Install answers `accepted` and fires `appinstalled`; every other way out is
+  `dismissed`.
+- Tried (docs/webapps.md "Tried"): the event trusted with `["web"]`, a page-made event refused, Cancel `dismissed`,
+  Install `accepted` + `appinstalled` + the app's window, no event once installed, `display-mode: standalone` true in the
+  app's window and `browser` in the browser. The test app uninstalled afterwards.

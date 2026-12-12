@@ -177,9 +177,13 @@ fn main() {
             if let Some(s) = std::env::var("PHAI_SCALE").ok().and_then(|s| s.parse::<f32>().ok()) {
                 phai_ui::drawn::set_scale(s);
             }
+            let as_app = args.iter().position(|a| a == "--as-app").and_then(|i| args.get(i + 1)).and_then(|k| webapps::read_app(k));
+            if let Some(app) = &as_app {
+                page::DISPLAY_MODE.store(webapps::display_mode(app), std::sync::atomic::Ordering::Relaxed);
+            }
             let mut b = browser::Browser::open(&args[2]);
             // `--as-app KEY`: the window as installed app KEY's (webapps.rs)
-            if let Some(app) = args.iter().position(|a| a == "--as-app").and_then(|i| args.get(i + 1)).and_then(|k| webapps::read_app(k)) {
+            if let Some(app) = as_app {
                 b.as_app(app);
             }
             // the page is laid out at the form's size: draw once so it knows it, then let Servo work
@@ -352,6 +356,8 @@ fn main() {
             page::WINDOWED.store(std::env::var_os("PHAI_SOFTWARE").is_none(), std::sync::atomic::Ordering::Relaxed);
             let name = app.manifest.title();
             let id = format!("Phai.WebApp.{}", app.key);
+            // CSS's display-mode in its pages (page.rs): as its manifest shows it
+            page::DISPLAY_MODE.store(webapps::display_mode(&app), std::sync::atomic::Ordering::Relaxed);
             let mut b = browser::Browser::open(&url);
             b.as_app(app);
             if let Err(e) = phai_ui::drawn::run(&name, &id, &mut b) {

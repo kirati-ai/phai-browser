@@ -124,6 +124,9 @@ struct Heard {
     /// What the page asks to use (camera, location...) that the person has not decided yet,
     /// oldest first (permissions.rs); refused as the page goes elsewhere.
     permissions: RefCell<Vec<servo::PermissionRequest>>,
+    /// The page's own install button asked (`BeforeInstallPromptEvent.prompt()`): the newest one
+    /// only (an older one, unanswered, is dismissed as it is dropped).
+    install: RefCell<Option<servo::InstallRequest>>,
     /// Forms the page is sending to an insecure address, held until the person says (ส7);
     /// refused, never let through, when the page or the tab goes.
     forms: HeldForms,
@@ -190,6 +193,10 @@ impl WebViewDelegate for Heard {
         }
         self.changed.set(true);
     }
+    fn request_install(&self, _: WebView, request: servo::InstallRequest) {
+        *self.install.borrow_mut() = Some(request);
+    }
+
     fn request_permission(&self, _: WebView, request: servo::PermissionRequest) {
         use crate::permissions as kept;
         let feature = request.feature();
@@ -707,6 +714,9 @@ impl Page {
         // (Servo sends one language only, against fingerprinting: components/shared/net)
         let mut prefs = servo::Preferences::default();
         prefs.intl_locale_override = if crate::places::setting("lang").as_deref() == Some("en") { "en-US" } else { "th-TH" }.to_string();
+        // an installed app's window: CSS's display-mode as its manifest says (webapps.rs; the window
+        // is a process of its own, so every page in it)
+        prefs.dom_manifest_display_mode = DISPLAY_MODE.load(std::sync::atomic::Ordering::Relaxed) as i64;
         // what sites take for granted, as Chrome has it, which Servo keeps behind switches still
         // (servoshell turns them on with its experimental features): IntersectionObserver above
         // all, as sites fade their cards in with it and show nothing without it (monrak.net).
@@ -903,6 +913,16 @@ impl Page {
     }
 
     /// What the shown page asks to use next that the person has not decided (permissions.rs).
+    /// The shown page's own install button asked to install its site (webapps.rs answers).
+    pub fn take_install(&self) -> Option<servo::InstallRequest> {
+        self.tab().heard.install.borrow_mut().take()
+    }
+
+    /// Tells the shown page about installing its site: `beforeinstallprompt`, `appinstalled`.
+    pub fn install_event(&self, event: servo::InstallEvent) {
+        self.tab().webview.notify_install_event(event);
+    }
+
     pub fn take_permission(&self) -> Option<servo::PermissionRequest> {
         let mut w = self.tab().heard.permissions.borrow_mut();
         (!w.is_empty()).then(|| w.remove(0))
@@ -1449,3 +1469,7 @@ pub enum Media {
     Next,
     Previous,
 }
+
+/// How this process's pages are shown, for CSS's `display-mode` (0 browser, 1 minimal-ui, 2
+/// standalone, 3 fullscreen): set for an installed app's window before its first page.
+pub static DISPLAY_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);

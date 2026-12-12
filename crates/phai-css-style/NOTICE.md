@@ -57,6 +57,7 @@ is offered back.
 | 0006 orthogonal-flows-everywhere-but-tables | Orthogonal writing modes kept everywhere but inside tables. |
 | 0007 text-combine-upright-digits-and-table-cells | `text-combine-upright: digits <integer>`; table cells keep their own writing mode. |
 | 0008 webkit-scrollbar-pseudo-elements | `::-webkit-scrollbar`, `-thumb`, `-track` as lazy pseudo-elements, with `:hover` / `:active` after them. |
+| 0009 display-mode | The `display-mode` media feature for Servo (W3C Web App Manifest), from the preference `dom.manifest.display-mode` (Phai Browser's installed apps; 2026-12-12). |
 | (Cargo.toml) | `style/Cargo.toml`'s description says it is phai-css-style; nothing else in the manifests changed. |
 
 `patches/stylo/README.md` in phai-browser says each change in full.

@@ -196,6 +196,10 @@ pub struct Browser {
     app_asking: Option<std::sync::Arc<crate::webapps::Found>>,
     /// This window is an installed app's (`--app`): app.phf's form, no tabs or address.
     app: Option<crate::webapps::App>,
+    /// The address `beforeinstallprompt` was fired at (once per load of an installable page).
+    install_told: Option<String>,
+    /// The page's own install button asked (`prompt()`): answered when the question closes.
+    install_req: Option<servo::InstallRequest>,
 }
 
 /// The whole page captured for printing, a screen at a time.
@@ -219,7 +223,7 @@ impl Browser {
 
     /// The window, opening `url`; `private`: a private window (no history kept).
     pub fn open_as(url: &str, private: bool) -> Browser {
-        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), start: None, later: Vec::new(), glide: Glide::default(), zoom_turned: 0.0, zoom_said: None, closed: Vec::new(), last_search: String::new(), bar_on_focus: false, bar_ids: Vec::new(), bar_rects: Vec::new(), bm_folder: String::new(), bm_menu_at: (0, 0), bm_undo: None, bar_open: false, bar_h: 0.0, bar_from: 0.0, bar_since: None, bar_at: None, bar_pointer: Default::default(), noted_from: None, markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, asking: None, form_asking: None, kept_for: (String::new(), u64::MAX), groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default(), scroll_lit: None, scroll_drag: None, scroll_hold: None, apps_look: Default::default(), apps: if private { Vec::new() } else { crate::webapps::installed() }, app_asking: None, app: None };
+        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), start: None, later: Vec::new(), glide: Glide::default(), zoom_turned: 0.0, zoom_said: None, closed: Vec::new(), last_search: String::new(), bar_on_focus: false, bar_ids: Vec::new(), bar_rects: Vec::new(), bm_folder: String::new(), bm_menu_at: (0, 0), bm_undo: None, bar_open: false, bar_h: 0.0, bar_from: 0.0, bar_since: None, bar_at: None, bar_pointer: Default::default(), noted_from: None, markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, asking: None, form_asking: None, kept_for: (String::new(), u64::MAX), groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default(), scroll_lit: None, scroll_drag: None, scroll_hold: None, apps_look: Default::default(), apps: if private { Vec::new() } else { crate::webapps::installed() }, app_asking: None, app: None, install_told: None, install_req: None };
         b.bar_refresh();
         // decisions on what sites may use: a private window keeps them in memory only
         crate::permissions::set_private(private);
@@ -1522,6 +1526,24 @@ Do not send passwords or card numbers.")
             return self.app_title(&url);
         }
         let mut news = self.apps_look.step(&url, loading, |js, done| p.eval(js, move |w| done(w)));
+        // the page's own install button (`beforeinstallprompt`, `prompt()`): told once per load of
+        // a site that can be installed and is not yet; its prompt() asks as the chip does
+        let installable = !self.private && self.apps_look.found().is_some_and(|f| f.why.is_none() && f.document.as_str() == url) && crate::webapps::owner_of(&self.apps, &url).is_none();
+        if loading {
+            self.install_told = None;
+        } else if installable && self.install_told.as_deref() != Some(url.as_str()) {
+            p.install_event(servo::InstallEvent::BeforeInstallPrompt);
+            self.install_told = Some(url.clone());
+        }
+        if let Some(req) = p.take_install() {
+            let same = url::Url::parse(&url).is_ok_and(|u| u.origin().ascii_serialization() == req.origin);
+            if installable && same && self.live.dialog.is_none() {
+                self.install_req = Some(req);
+                self.ask_install();
+                news = true;
+            }
+            // otherwise dropped: the page hears "dismissed"
+        }
         let want = if self.private {
             None
         } else if crate::webapps::owner_of(&self.apps, &url).is_some() {
@@ -1551,6 +1573,8 @@ Do not send passwords or card numbers.")
                     self.live.dialog = None;
                 }
                 self.app_asking = None;
+                // the question closed without installing: the page's prompt() hears "dismissed"
+                self.install_req = None;
                 news = true;
             }
         }
@@ -1589,6 +1613,13 @@ Do not send passwords or card numbers.")
         let name = if self.typed.trim().is_empty() { f.manifest.title() } else { self.typed.trim().to_string() };
         match crate::webapps::install(&f, &name) {
             Ok(app) => {
+                // the page hears it: its prompt() "accepted", then `appinstalled`
+                if let Some(req) = self.install_req.take() {
+                    req.answer(servo::InstallOutcome::Accepted);
+                }
+                if let Some(p) = &self.page {
+                    p.install_event(servo::InstallEvent::AppInstalled);
+                }
                 if let Err(e) = crate::webapps::to_system(&app) {
                     self.say(&format!("{}: {e}", self.w("ติดตั้งแล้ว แต่สร้างทางลัดไม่ได้", "Installed, but its shortcut could not be made")));
                 }
@@ -1596,7 +1627,10 @@ Do not send passwords or card numbers.")
                 self.apps_look.forget();
                 self.open_in_app(&app.key, f.document.as_str());
             }
-            Err(e) => self.say(&format!("{}: {e}", self.w("ติดตั้งไม่ได้", "Cannot install it"))),
+            Err(e) => {
+                self.install_req = None;
+                self.say(&format!("{}: {e}", self.w("ติดตั้งไม่ได้", "Cannot install it")))
+            }
         }
     }
 

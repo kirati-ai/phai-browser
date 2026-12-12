@@ -100,3 +100,7 @@
 # Negative means auto, 0 disables the thread-pool (main-thread styling),
 # other numbers override as specified.
 "layout.threads" = -1
+# How the document is shown, for the display-mode media feature (W3C Web App Manifest): 0 browser,
+# 1 minimal-ui, 2 standalone, 3 fullscreen. Phai Browser sets it in an installed app's window
+# (its own process, so one value for every page in it).
+"dom.manifest.display-mode" = 0

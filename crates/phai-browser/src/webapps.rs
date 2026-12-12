@@ -465,6 +465,16 @@ pub fn uninstall(a: &App) -> Result<(), String> {
     remove(&a.key).map_err(|e| e.to_string())
 }
 
+/// CSS's display-mode for app `a`'s window (Servo's `dom_manifest_display_mode`): 1 minimal-ui,
+/// 2 standalone, 3 fullscreen; `browser` is never installed, so it is shown standalone.
+pub fn display_mode(a: &App) -> u8 {
+    match a.manifest.shown_as() {
+        phai_webapp::Display::MinimalUi => 1,
+        phai_webapp::Display::Fullscreen => 3,
+        _ => 2,
+    }
+}
+
 /// The app installed whose scope holds `url` (the longest scope when several do).
 pub fn owner_of<'a>(apps: &'a [App], url: &str) -> Option<&'a App> {
     let u = Url::parse(url).ok()?;

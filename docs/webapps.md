@@ -91,6 +91,22 @@ Phai Browser. It then has its own window, its own Start menu entry and its own t
 - **Uninstalling** (from the app's ⋮, แอปของฉัน, or Settings > Apps) takes the entry away first, then the app's folder.
   The site's own data (cookies, storage) stays, as it is the browser's.
 
+## The site's own install button, and `display-mode`
+
+Sites that draw their own "install" button (Studio's PWA install bar too) listen for `beforeinstallprompt`, keep the
+event, and call its `prompt()` from a click. Servo had none of it: patches/servo/0040 adds `BeforeInstallPromptEvent`,
+`onbeforeinstallprompt` and `onappinstalled`, as Chrome has them.
+- `apps_step` fires `beforeinstallprompt` once per load of a page whose manifest passed and whose site is not installed
+  (not in a private window). The address box's chip stays either way: `preventDefault()` does not hide it.
+- `prompt()` works only on the browser's own event and only from the person's click (`NotAllowedError` otherwise);
+  it opens the same install dialog as the chip, and only for the page's own origin while the page is still the one that
+  was checked. Install: `prompt()` and `userChoice` give `{outcome: "accepted", platform: "web"}`, then `appinstalled`.
+  Cancel, a closed dialog, a page that moved on, a second dialog already open: `"dismissed"`. A second `prompt()` asks
+  nothing and gives the same answer.
+- `@media (display-mode: ...)` and `matchMedia` (patches/servo/0039, Phai's Stylo NOTICE 0009): `browser` in the
+  browser; in an app's window, which is a process of its own, the manifest's `display` (`minimal-ui`, `fullscreen`,
+  otherwise `standalone`).
+
 ## Tried (2026-12-12)
 
 A small PWA was served on 127.0.0.1:8765, with a Thai name, a 192 px PNG icon, `standalone` and theme `#0f6b52`.
@@ -101,6 +117,13 @@ Everything below was checked in pictures of the window and in the files:
   "ร้านไผ่ทดลอง · example.com" and ←; ← came back with the address and ← hidden again.
 - The browser showed "เปิดในแอป" on the app's cart page.
 - แอปของฉัน listed it; ถอนการติดตั้ง removed the folder, the shortcut and the registry entry.
+- The site's own button (a page `own.html` that keeps `beforeinstallprompt` and shows its button): the event came,
+  trusted, with `platforms` `["web"]`; a `BeforeInstallPromptEvent` the page made itself got `NotAllowedError` from
+  `prompt()`. A click on the page's button opened our install dialog. Cancel: `prompt()` and `userChoice` gave
+  `dismissed`, nothing was installed. Install: `accepted`, then `appinstalled`, and the app's window opened. Once
+  installed the browser fired no `beforeinstallprompt` and showed "เปิดในแอป".
+- `display-mode`: in the browser `browser` true and `standalone` false; in the app's window `standalone` true (`matchMedia`, which goes through
+  the same Stylo media query as `@media`).
 
 Tests:
 - `phai-webapp`: 11.
@@ -110,8 +133,6 @@ Tests:
 
 ## Next
 
-- `beforeinstallprompt`, `appinstalled` and `matchMedia('(display-mode: standalone)')` in Servo, so a site's own install
-  button (Studio's PWA install bar) works in Phai Browser (patches/servo).
 - A popup an app opens is sent to the browser when it is outside the app's scope. A sign-in popup that needs
   `window.opener` should become a popup window of the app's own: Studio's windows need a second window per process for
   that.
