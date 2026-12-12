@@ -35,7 +35,7 @@
   [`crates/phai-browser/pages/`](crates/phai-browser/pages) ที่ Studio เปิดแก้ได้ ใช้สีตามธีมของหน้าต่างและไอคอนชุดของไผ่
 - **เครื่องยนต์** คือ **[Servo](https://servo.org)** (Rust, MPL 2.0) ทั้ง HTML, CSS, layout และ WebRender
   ส่วน JavaScript ใช้ **SpiderMonkey** (เครื่องยนต์ของ Firefox)
-  ไผ่แก้ Servo เพิ่มไปแล้ว 33 เรื่อง แก้ Stylo 8 เรื่อง และแก้ WebRender 2 เรื่อง ทุกเรื่องเก็บเป็น patch ไว้ใน [`patches/`](patches)
+  ไผ่แก้ Servo เพิ่มไปแล้ว 40 เรื่อง แก้ Stylo 9 เรื่อง และแก้ WebRender 2 เรื่อง ทุกเรื่องเก็บเป็น patch ไว้ใน [`patches/`](patches)
   เพื่อเสนอคืนให้ Servo
 - **ภาษาไทยก่อน**: เมนู ข้อความ คำเตือน และคำขออนุญาตเป็นภาษาไทยทั้งหมด (สลับเป็นอังกฤษได้)
   ตัดคำไทยถูกต้อง ใช้ตัวเลขไทยและ `@counter-style` ได้
@@ -44,6 +44,20 @@
 
 > **สถานะ: 0.1.2 รุ่นให้ลองใช้** เปิดเว็บส่วนใหญ่ได้จริง แต่การจัดหน้าด้วย CSS บางส่วนยังตามหลัง Chrome
 > (รายละเอียดอยู่ในหัวข้อ [ที่ยังไม่มี](#ที่ยังไม่มีหรือยังไม่ดี))
+
+### ใหม่ในโค้ดล่าสุด (หลัง 0.1.2 จะออกในรุ่นถัดไป)
+
+- **ดู YouTube ได้**: ไผ่เขียน **Media Source Extensions** ให้ Servo เอง (Servo ยังไม่มี) ทั้ง WebM และ MP4 แบบแบ่งท่อน
+  เล่น เลื่อน เปลี่ยนความละเอียด 480p ถึง 720p60 มีเสียงและคำบรรยาย ใช้ได้ใน worker ด้วย
+  ([`docs/mse.md`](docs/mse.md)) ชุดทดสอบ WPT media-source ผ่าน 397 จาก 508 ข้อย่อย
+- **ติดตั้งเว็บเป็นแอป** (PWA) ได้ทุกระบบ ([`docs/webapps.md`](docs/webapps.md)): ปุ่มติดตั้งในช่องที่อยู่
+  แอปมีหน้าต่างของตัวเองที่แถบบนเป็นสีของแอป มีรายการใน Start menu และ Settings > Apps บน Windows
+  และไฟล์ `.desktop` บน Linux และ Phai OS ถอนได้จาก "แอปของฉัน" ปุ่มติดตั้งที่เว็บทำเอง (`beforeinstallprompt`)
+  และ `@media (display-mode: standalone)` ก็ใช้ได้เหมือนใน Chrome
+- **ที่คั่นหน้าแบบมีโฟลเดอร์** เหมือน Chrome: ลากเรียงบนแถบได้ แถบเลื่อนออกมาเมื่อใช้ช่องที่อยู่
+- **จอสัมผัส**: ใช้สองนิ้วซูมหน้า ปัด และกดค้างได้, ปุ่มข้างของเมาส์, Ctrl+Tab, Ctrl+1-9, Ctrl+Shift+T, Ctrl+D
+- ไอคอนของเว็บในช่องที่อยู่, ลากไฟล์จาก File Explorer มาเปิด, ความคืบหน้าของดาวน์โหลดบนปุ่มในแถบงาน, ย้อนการพิมพ์ในช่องที่อยู่
+- ภาษาไทย: สระอำท้ายบรรทัดไม่ถูกแยก
 
 ## ดาวน์โหลดและติดตั้ง
 
@@ -123,7 +137,8 @@
 ### ในหน้าเว็บ
 - รายการ `<select>` เปิดเป็นเมนูตรงจุดนั้น, เมนูคลิกขวาภาษาไทย, `alert` / `confirm` / `prompt` เป็นกล่องข้อความของ Studio
 - อัปโหลดไฟล์ผ่านหน้าต่างเปิดไฟล์ของ Windows, รูปเมาส์เปลี่ยนตาม CSS, เลื่อนหน้าได้ลื่นด้วยล้อเมาส์
-- **เสียงและวิดีโอ** ผ่าน GStreamer
+- **เสียงและวิดีโอ** ผ่าน GStreamer รวมถึงวิดีโอแบบสตรีม (Media Source Extensions) เช่น YouTube
+- **ติดตั้งเว็บเป็นแอป** (⋮ > ติดตั้งเว็บนี้เป็นแอป, หรือปุ่มในช่องที่อยู่) และเปิดดูได้ที่ ⋮ > แอปของฉัน
 - **เครื่องมือนักพัฒนา** (F12): Console ของหน้า และรัน JavaScript ได้ ส่วนเซิร์ฟเวอร์ devtools ของ Servo ใช้กับ DevTools ของ Firefox ได้
 
 ### ปุ่มลัด
@@ -187,7 +202,7 @@
 
 | | |
 |---|---|
-| **บ1** | เปลือกของไผ่บน Servo เปิด Phai ERP และคู่มือได้ และเปิดเว็บไทยในรายการ ([`docs/sites.md`](docs/sites.md)) ได้อย่างน้อยครึ่งหนึ่ง: **0.1.1 คือรุ่นนี้** |
+| **บ1** | เปลือกของไผ่บน Servo เปิด Phai ERP และคู่มือได้ และเปิดเว็บไทยในรายการ ([`docs/sites.md`](docs/sites.md)) ได้อย่างน้อยครึ่งหนึ่ง: **ทำได้แล้วตั้งแต่ 0.1.1** |
 | **บ2** | ภาษาไทยในตัวเครื่องยนต์ (`phai-font` ของ Phai OS): ตำแหน่ง caret และการตัดคำไทย แล้วเสนอคืนให้ Servo |
 | **บ3-บ4** | ค่อยๆ เปลี่ยนเป็นส่วนของไผ่เองทีละชิ้น (แผนของ phai-os ใน `docs/blueprint.md` ข้อ 2.8) |
 
@@ -264,11 +279,14 @@ phai-browser --window out.png <URL> <วินาที> [--tab URL] [--click X,
 | `safelist.rs` | รายชื่อเว็บอันตราย |
 | `passwords.rs`, `download.rs` | รหัสผ่าน (DPAPI) และดาวน์โหลด |
 | `markdown.rs` | หน้าอ่านไฟล์ `.md` |
+| `webapps.rs`, `app.phf` | ติดตั้งเว็บเป็นแอป และหน้าต่างของแอป |
 | `conformance.rs`, `wpt.rs`, `chrome.rs`, `fuzz.rs` | ตัวรัน Test262, WPT, การเทียบกับ Chrome และ fuzzing |
+| `crates/phai-webapp` | อ่านและตรวจ Web App Manifest ของ W3C |
+| `crates/phai-media-source` | Media Source Extensions: อ่าน WebM และ MP4 แบบแบ่งท่อน ส่งให้ GStreamer |
 | `crates/phai-web-runtime` | Phai Web Runtime สำหรับคอนโทรลเว็บของ Phai Studio |
 | `crates/phai-css-style` | Stylo ของไผ่ (เครื่องยนต์ CSS ของ Servo และ Mozilla ใช้สัญญา MPL 2.0) |
 | `patches/` | สิ่งที่ไผ่แก้ใน Servo, Stylo และ WebRender (README ในแต่ละโฟลเดอร์บอกว่าแก้อะไร และวัดผลได้เท่าไร) |
-| `docs/` | `design.md` (หน้าตา), `security.md` (ความปลอดภัย), `conformance.md` (ผลวัด), `sites.md` (เว็บไทยที่ลองเปิด), `releases/` |
+| `docs/` | `design.md` (หน้าตา), `security.md` (ความปลอดภัย), `conformance.md` (ผลวัด), `sites.md` (เว็บไทยที่ลองเปิด), `mse.md` (วิดีโอแบบสตรีม), `webapps.md` (เว็บเป็นแอป), `releases/` |
 | `HANDOFF.md` | ทำอะไรไปแล้ว และจะทำอะไรต่อ |
 
 ส่วนที่ใช้ร่วมกับโปรแกรมอื่นของไผ่อยู่ใน [phai-studio](https://github.com/kirati-ai/phai-studio)
@@ -289,7 +307,7 @@ phai-browser --window out.png <URL> <วินาที> [--tab URL] [--click X,
 
 **Phai Browser** is the web browser of **Phai**, Thai first, given freely to use, learn from and build on.
 Its shell is Rust, designed in [Phai Studio](https://github.com/kirati-ai/phai-studio); its engine is
-[Servo](https://servo.org) with SpiderMonkey, plus Phai's own changes (33 to Servo, 8 to Stylo, 2 to
+[Servo](https://servo.org) with SpiderMonkey, plus Phai's own changes (40 to Servo, 9 to Stylo, 2 to
 WebRender, kept in [`patches/`](patches) to offer back). Everything stays on your machine: no
 account, no telemetry, the dangerous-site list checked locally.
 
@@ -300,6 +318,11 @@ account, no telemetry, the dangerous-site list checked locally.
   downloads, find, print and PDF, save as picture, passwords (DPAPI), profiles, private windows,
   themes (light, dark, emerald), Thai and English, Markdown reading, sound and video, F12 console,
   signed updates.
+- **New since 0.1.2** (in the code, coming in the next release): YouTube plays, through Media Source
+  Extensions written for Servo (WebM and fragmented MP4, workers too; WPT media-source 397 of 508);
+  sites installed as apps on every system ([`docs/webapps.md`](docs/webapps.md): the app's own window,
+  Start menu and Settings > Apps on Windows, `.desktop` on Linux, `beforeinstallprompt`,
+  `display-mode`); bookmark folders; touch screens; Thai sara am kept whole at a line's end.
 - **Security** ([`docs/security.md`](docs/security.md), all seven steps done): a process per site,
   each in a Windows AppContainer; strict site isolation with ORB; cross-origin isolation before
   `SharedArrayBuffer`; files, clipboard and devices only by the person's act or permission; signed
