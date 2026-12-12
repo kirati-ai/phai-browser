@@ -1,0 +1,210 @@
+--- a/components/constellation/constellation.rs
++++ b/components/constellation/constellation.rs
+@@ -1847,6 +1847,7 @@
+             ScriptToConstellationMessage::CreateAuxiliaryWebView(request) => {
+                 Some(&mut request.load_data)
+             },
++            ScriptToConstellationMessage::NavigationRedirectedToSite(load_data) => Some(load_data),
+             _ => None,
+         };
+         if let Some(load_data) = load_data {
+@@ -2021,6 +2022,9 @@
+             ScriptToConstellationMessage::AbortLoadUrl => {
+                 self.handle_abort_load_url_msg(webview_id, source_pipeline_id);
+             },
++            ScriptToConstellationMessage::NavigationRedirectedToSite(load_data) => {
++                self.handle_navigation_redirected_to_site(webview_id, source_pipeline_id, load_data);
++            },
+             ScriptToConstellationMessage::LoadFinished {
+                 aborted,
+                 initial_about_blank,
+@@ -4970,6 +4974,43 @@
+         }
+     }
+ 
++    /// The page `pending_id` was being made for a navigation that a redirect took to another
++    /// site: it is closed and the navigation starts again from what its browsing context shows,
++    /// asked of the embedder as any navigation is, in a process of the new site. Only a page
++    /// still pending may do this (a page shown navigates with `LoadUrl`).
++    fn handle_navigation_redirected_to_site(
++        &mut self,
++        webview_id: WebViewId,
++        pending_id: PipelineId,
++        load_data: LoadData,
++    ) {
++        let Some(change) = self
++            .webviews
++            .get_mut(&webview_id)
++            .and_then(|webview| webview.remove_pending_change_for_pipeline(pending_id))
++        else {
++            return warn!("{pending_id}: redirected to another site but not pending");
++        };
++        self.close_pipeline(pending_id, DiscardBrowsingContext::No);
++        let Some(current) = self
++            .browsing_contexts
++            .get(&change.browsing_context_id)
++            .map(|context| context.pipeline_id)
++        else {
++            return;
++        };
++        let history = if change.replace.is_some() {
++            NavigationHistoryBehavior::Replace
++        } else {
++            NavigationHistoryBehavior::Push
++        };
++        let snapshot = TargetSnapshotParams {
++            sandboxing_flags: load_data.creation_sandboxing_flag_set,
++            iframe_element_referrer_policy: load_data.referrer_policy,
++        };
++        self.schedule_navigation(webview_id, current, load_data, history, snapshot);
++    }
++
+     #[servo_tracing::instrument(skip_all)]
+     fn handle_abort_load_url_msg(&mut self, webview_id: WebViewId, new_pipeline_id: PipelineId) {
+         let Some(change) = self
+--- a/components/constellation/site_lock.rs
++++ b/components/constellation/site_lock.rs
+@@ -179,8 +179,32 @@
+             }
+             allowed
+         },
+-        FetchRedirect(request, _, _) => {
+-            matches!(&request.origin, Origin::Origin(origin) if lock.allows_origin(origin))
++        // a navigation's next step after a redirect (a page's fetch with `manual` redirects):
++        // passes as its first step did, for a document of this process's own site wherever
++        // the navigation was started (YouTube's "Sign in" to accounts.google.com, which sends
++        // it on inside google.com); a redirect to another site's document never loads here
++        // (script starts the navigation again in that site's process); other redirects only
++        // for this process's origins
++        FetchRedirect(request, init, callback) => {
++            let allowed = match &request.mode {
++                RequestMode::Navigate => match &init.location_url {
++                    Some(Ok(location)) => lock.allows_reading(location) && lock.allows_document(location),
++                    _ => false,
++                },
++                _ => matches!(&request.origin, Origin::Origin(origin) if lock.allows_origin(origin)),
++            };
++            if !allowed {
++                // answered as a network error, as a refused first step is (the page is not
++                // left waiting)
++                let error = NetworkError::ResourceLoadError("refused by the site lock".into());
++                let _ = callback.send(FetchResponseMsg::ProcessResponse(request.id, Err(error.clone())));
++                let _ = callback.send(FetchResponseMsg::ProcessResponseEOF(
++                    request.id,
++                    Err(error),
++                    net_traits::ResourceFetchTiming::new(net_traits::ResourceTimingType::Navigation),
++                ));
++            }
++            allowed
+         },
+         Cancel(_) | TotalSizeOfInFlightKeepAliveRecords(..) | RemoveCookieListener(_) => true,
+         GetCookieStringForUrl(url, sender, source) => {
+--- a/components/constellation/tracing.rs
++++ b/components/constellation/tracing.rs
+@@ -177,6 +177,7 @@
+                 Self::LoadFinished { .. } => target!("LoadFinished"),
+                 Self::LoadUrl(..) => target!("LoadUrl"),
+                 Self::AbortLoadUrl => target!("AbortLoadUrl"),
++                Self::NavigationRedirectedToSite(..) => target!("NavigationRedirectedToSite"),
+                 Self::PostMessage { .. } => target!("PostMessage"),
+                 Self::NavigatedToFragment(..) => target!("NavigatedToFragment"),
+                 Self::TraverseHistory(..) => target!("TraverseHistory"),
+--- a/components/script/event_loop/script_thread.rs
++++ b/components/script/event_loop/script_thread.rs
+@@ -4350,6 +4350,64 @@
+             return;
+         };
+ 
++        // Site isolation: this page's process holds only documents of the site it was made for
++        // (the URL its navigation started with). A redirect to another site's document starts
++        // the navigation again from the browsing context, in a process of that site, as a
++        // browser with a process per site does; the redirects across sites and within one count
++        // together, at most 20 (Fetch's limit), so two sites sending each other back never
++        // loop. The new request is the one the redirect asks for: GET without a body after 303,
++        // and after 301 or 302 of a POST.
++        if let Some(Ok(location)) = metadata.location_url.clone() {
++            let site = |url: &ServoUrl| net_traits::pub_domains::registered_domain_name(url);
++            let first = &incomplete_load.load_data.url;
++            let redirects = incomplete_load.load_data.redirects + incomplete_load.url_list.len() as u32;
++            let other_site = first.scheme() == "file" || site(first) != site(&location);
++            if redirects >= 20 {
++                warn!("{id}: more than 20 redirects, the navigation stops at {location}");
++                incomplete_load.controller.abort();
++                let _ = self.senders.pipeline_to_constellation_sender.send((
++                    incomplete_load.webview_id(),
++                    id,
++                    ScriptToConstellationMessage::AbortLoadUrl,
++                ));
++                return;
++            }
++            if other_site {
++                let mut load_data = incomplete_load.load_data.clone();
++                let status = metadata.status.try_code().map(|code| code.as_u16()).unwrap_or(0);
++                if status == 303 && load_data.method != http::Method::HEAD ||
++                    matches!(status, 301 | 302) && load_data.method == http::Method::POST
++                {
++                    load_data.method = http::Method::GET;
++                    load_data.data = None;
++                    load_data.form_submission = false;
++                    for name in [
++                        http::header::CONTENT_TYPE,
++                        http::header::CONTENT_LENGTH,
++                        http::header::CONTENT_ENCODING,
++                        http::header::CONTENT_LANGUAGE,
++                    ] {
++                        load_data.headers.remove(name);
++                    }
++                }
++                load_data.url = location;
++                load_data.redirects = redirects + 1;
++                load_data.referrer = metadata
++                    .referrer
++                    .clone()
++                    .map(Referrer::ReferrerUrl)
++                    .unwrap_or(Referrer::NoReferrer);
++                load_data.referrer_policy = metadata.referrer_policy;
++                incomplete_load.controller.abort();
++                let _ = self.senders.pipeline_to_constellation_sender.send((
++                    incomplete_load.webview_id(),
++                    id,
++                    ScriptToConstellationMessage::NavigationRedirectedToSite(load_data),
++                ));
++                return;
++            }
++        }
++
+         // Update the `url_list` of the incomplete load to track all redirects. This will be reflected
+         // in the new `RequestBuilder` as well.
+         incomplete_load
+--- a/components/shared/constellation/from_script_message.rs
++++ b/components/shared/constellation/from_script_message.rs
+@@ -188,6 +188,9 @@
+     /// A form's submission (HTML's "plan to navigate" of a form): what a person typed is sent,
+     /// so the embedder may warn before it goes to an insecure address.
+     pub form_submission: bool,
++    /// How many redirects led here across sites (a navigation started again in the new site's
++    /// process): with the ones followed inside a process, at most 20, as Fetch says.
++    pub redirects: u32,
+ }
+ 
+ impl LoadData {
+@@ -232,6 +235,7 @@
+             is_initial_about_blank: false,
+             has_transient_activation: false,
+             form_submission: false,
++            redirects: 0,
+         }
+     }
+ 
+@@ -809,6 +813,11 @@
+     LoadUrl(LoadData, NavigationHistoryBehavior, TargetSnapshotParams),
+     /// Abort loading after sending a LoadUrl message.
+     AbortLoadUrl,
++    /// The navigation of this (not yet active) page was redirected to another site, whose
++    /// documents this page's process may not hold: the page is given up and the navigation
++    /// starts again from the browsing context, so the new site's page is made in its own
++    /// process (site isolation).
++    NavigationRedirectedToSite(LoadData),
+     /// Post a message to the currently active window of a given browsing context.
+     PostMessage {
+         /// The target of the posted message.

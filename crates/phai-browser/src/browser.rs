@@ -2384,14 +2384,15 @@ impl Program for Browser {
                 }
                 self.zoom_turned = 0.0;
                 if let Some((x, y)) = self.on_page(x, y) {
-                    // a notch (48 from the window) as far as Chrome on Windows takes it: each of
-                    // the lines Windows is set to scroll is 5 % of what is seen of the page (its
-                    // percent-based scrolling), given over the next frames, not at once
+                    // a notch (48 from the window) as far as Chrome on Windows takes it: 100 px
+                    // for Windows' 3 lines, a line 100/3 px of the screen's own units at any
+                    // scale (the owner, 2026-12-12: 5 % of the page a line was nearly twice
+                    // Chrome's on a tall screen); "a screen at a time" is 87.5 % of what is
+                    // seen; given over the next frames, not at once
                     let r = self.page_rect();
                     let (lines_down, lines_across) = wheel_lines();
                     let notch = |n: f32, lines: f32, seen: i32| {
-                        let seen = seen as f32 * p.scale();
-                        n / 48.0 * if lines <= 0.0 { seen * 0.875 } else { lines * 0.05 * seen }
+                        n / 48.0 * p.scale() * if lines <= 0.0 { seen as f32 * 0.875 } else { lines * LINE_PX }
                     };
                     self.glide.add(x, y, notch(across, lines_across, r.w), notch(down, lines_down, r.h));
                     return true;
@@ -3759,6 +3760,9 @@ const BAR_SLIDE: f32 = 0.2;
 /// and is gone this long before it goes back.
 const BAR_HOVER: f32 = 0.12;
 const BAR_LEAVE: f32 = 0.35;
+
+/// A line of the wheel's scrolling, in the screen's own units (Chrome's: 100 a notch of 3 lines).
+const LINE_PX: f32 = 100.0 / 3.0;
 
 /// How many lines a wheel notch scrolls, down and across, as Windows is set (Mouse settings);
 /// 0 for a page at a time. Elsewhere Windows' default, 3.

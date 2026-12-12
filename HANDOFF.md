@@ -1987,3 +1987,18 @@ What was done, how it works and how it was tried: docs/webapps.md. In short:
 - Tried (docs/webapps.md "Tried"): the event trusted with `["web"]`, a page-made event refused, Cancel `dismissed`,
   Install `accepted` + `appinstalled` + the app's window, no event once installed, `display-mode: standalone` true in the
   app's window and `browser` in the browser. The test app uninstalled afterwards.
+
+## 2026-12-12: sign-in that did nothing, the wheel, 0.1.3 (the owner: "ปุ่ม login คลิกแล้ว ไม่มีอะไรเกิดขึ้น", "scrollbar ที่ลูกกลิ้งยังอยู่ เกือบ 2 เท่า", "Make 0.1.3")
+
+- **Redirects after a page's navigation** (patches/servo/0041): YouTube's Sign in (a link to accounts.google.com that
+  Google redirects) did nothing, as did any page-started navigation answered by a redirect (google.com, http to https).
+  The site lock (0028) refused the navigation's second step, `FetchRedirect`, because YouTube started it. Now: a
+  redirect to a document of the process's own site passes; one to another site gives the page up
+  (`NavigationRedirectedToSite`) and the constellation starts the navigation again in the new site's process, asked of
+  the embedder (safelist) as any navigation is; 303 and POST 301/302 become GET; at most 20 redirects in all
+  (`LoadData::redirects`). Tried with scratchpad/redir/serve.py (127.0.0.1 and localhost are two sites): same site,
+  across sites, POST across sites, a ping-pong (stops), and YouTube's Sign in reaching Google's page.
+- **The wheel** (browser.rs `LINE_PX`): a notch was Windows' lines × 5 % of the page seen (Chromium's percent-based
+  scrolling, not Chrome's default); now lines × 100/3 px times the screen's scale, as Chrome. This computer is set to 8
+  lines (WheelScrollLines), so 266 px a notch here, at 100 % and 150 %; Chrome scrolls the same.
+- **0.1.3**: release notes docs/releases/0.1.3.md; the installer made again with these fixes, signed, published.
