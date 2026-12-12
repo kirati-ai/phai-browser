@@ -118,6 +118,30 @@ bounds = [1022, 42, 30, 30]
 anchor = "right top"
 on_click = "bookmark"
 
+# the site can be installed as an app (its manifest: webapps.rs, docs/webapps.md): the install icon at
+# the end of the address, left of the ☆, as Chrome's; a click asks, with the app's icon and name
+[[control]]
+kind = "button"
+id = "install"
+class = "flat"
+image = "install"
+bounds = [994, 45, 24, 24]
+anchor = "right top"
+on_click = "install"
+
+# the page shown is an installed app's: "เปิดในแอป", as Chrome's "Open in app" (the owner's picture,
+# 2026-12-12); a click opens it in the app's own window
+[[control]]
+kind = "button"
+id = "open_app"
+class = "primary soft"
+text = "เปิดในแอป"
+text_en = "Open in app"
+font_size = 9
+bounds = [926, 45, 90, 24]
+anchor = "right top"
+on_click = "open_app"
+
 [[control]]
 kind = "button"
 id = "menu"
@@ -232,6 +256,7 @@ items = [
   { id = "downloads", label = "ดาวน์โหลด", label_en = "Downloads", key = "Ctrl+J", glyph = "disk" },
   { id = "bookmarks", label = "ที่คั่นหน้า", label_en = "Bookmarks", key = "Ctrl+Shift+O", glyph = "bookmark" },
   { id = "show_bookmarks_bar", label = "แถบที่คั่นหน้า", label_en = "Bookmarks bar", key = "Ctrl+Shift+B", glyph = "bookmark" },
+  { id = "apps", label = "แอปของฉัน", label_en = "My apps", glyph = "grid" },
   { id = "clear_history", label = "ล้างประวัติการท่องเว็บ", label_en = "Clear browsing history", glyph = "delete" },
   { separator = true },
   { label = "ซูม", label_en = "Zoom", items = [{ id = "zoom_out", label = "−" }, { id = "zoom_level", label = "100%", disabled = true }, { id = "zoom_in", label = "+" }, { id = "fullscreen", label = "@restore" }] },
@@ -240,6 +265,7 @@ items = [
   { id = "find_open", label = "ค้นหาในหน้า", label_en = "Find in page", key = "Ctrl+F", glyph = "search" },
   { id = "save_page", label = "บันทึกหน้านี้", label_en = "Save page", key = "Ctrl+S", glyph = "backup" },
   { id = "save_image", label = "บันทึกหน้าเป็นรูปภาพ", label_en = "Save page as picture", key = "Ctrl+Shift+S", glyph = "disk" },
+  { id = "install_app", label = "ติดตั้งเว็บนี้เป็นแอป…", label_en = "Install this site as an app…", glyph = "install" },
   { label = "ธีม", label_en = "Theme", items = [{ id = "theme_light", label = "สว่าง", label_en = "Light" }, { id = "theme_dark", label = "มืด", label_en = "Dark" }, { id = "theme_phai", label = "มรกต", label_en = "Phai" }, { id = "theme_system", label = "ตามระบบ", label_en = "System" }] },
   { label = "ภาษา", label_en = "Language", glyph = "lang-th", items = [{ id = "lang_th", label = "ไทย" }, { id = "lang_en", label = "English" }] },
   { separator = true },

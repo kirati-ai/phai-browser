@@ -24,6 +24,8 @@ pub static FORM: Form = Form {
         Control { kind: Kind::Button, id: "site_insecure", text: "", bounds: [128, 45, 24, 24], anchor: 3, class: "flat", image: "warning", font_size: 0, bold: false, on_click: "site_info" },
         Control { kind: Kind::Edit, id: "address", text: "ค้นหาหรือพิมพ์ที่อยู่เว็บ", bounds: [148, 40, 870, 34], anchor: 7, class: "address", image: "", font_size: 9, bold: false, on_click: "" },
         Control { kind: Kind::Button, id: "bookmark", text: "", bounds: [1022, 42, 30, 30], anchor: 6, class: "flat", image: "bookmark", font_size: 0, bold: false, on_click: "bookmark" },
+        Control { kind: Kind::Button, id: "install", text: "", bounds: [994, 45, 24, 24], anchor: 6, class: "flat", image: "install", font_size: 0, bold: false, on_click: "install" },
+        Control { kind: Kind::Button, id: "open_app", text: "เปิดในแอป", bounds: [926, 45, 90, 24], anchor: 6, class: "primary soft", image: "", font_size: 9, bold: false, on_click: "open_app" },
         Control { kind: Kind::Button, id: "menu", text: "", bounds: [1062, 40, 34, 34], anchor: 6, class: "flat", image: "menu", font_size: 0, bold: false, on_click: "open_menu" },
         Control { kind: Kind::Panel, id: "divider", text: "", bounds: [0, 77, 1100, 1], anchor: 7, class: "line", image: "", font_size: 0, bold: false, on_click: "" },
         Control { kind: Kind::Panel, id: "bookmarks_bar", text: "", bounds: [0, 78, 1100, 30], anchor: 7, class: "chips", image: "", font_size: 0, bold: false, on_click: "" },
@@ -51,16 +53,18 @@ pub const LANGUAGES: &[&str] = &["en"];
 pub static WORDS_EN: phai_surface::words::Table = &[
     ("address.Text", "Search or type a web address"),
     ("find.Text", "Find in page"),
-    ("menu.main.10", "Zoom"),
-    ("menu.main.16", "Theme"),
-    ("menu.main.17", "Language"),
+    ("menu.main.11", "Zoom"),
+    ("menu.main.18", "Theme"),
+    ("menu.main.19", "Language"),
     ("menu.main.about", "About Phai Browser"),
+    ("menu.main.apps", "My apps"),
     ("menu.main.bookmarks", "Bookmarks"),
     ("menu.main.clear_history", "Clear browsing history"),
     ("menu.main.devtools", "Developer tools"),
     ("menu.main.downloads", "Downloads"),
     ("menu.main.find_open", "Find in page"),
     ("menu.main.history", "History"),
+    ("menu.main.install_app", "Install this site as an app…"),
     ("menu.main.new_tab", "New tab"),
     ("menu.main.new_window", "New window"),
     ("menu.main.print", "Print…"),
@@ -75,6 +79,7 @@ pub static WORDS_EN: phai_surface::words::Table = &[
     ("menu.main.theme_light", "Light"),
     ("menu.main.theme_phai", "Phai"),
     ("menu.main.theme_system", "System"),
+    ("open_app.Text", "Open in app"),
 ];
 
 /// The form's words in `lang` (`en`); none when it has none in that language: its own then.
@@ -145,16 +150,18 @@ pub fn menu_main_in(table: Option<phai_surface::words::Table>) -> Vec<phai_surfa
         MenuItem::new("downloads", word(table, "menu.main.downloads", "ดาวน์โหลด")).icon("disk").keys("Ctrl+J"),
         MenuItem::new("bookmarks", word(table, "menu.main.bookmarks", "ที่คั่นหน้า")).icon("bookmark").keys("Ctrl+Shift+O"),
         MenuItem::new("show_bookmarks_bar", word(table, "menu.main.show_bookmarks_bar", "แถบที่คั่นหน้า")).icon("bookmark").keys("Ctrl+Shift+B"),
+        MenuItem::new("apps", word(table, "menu.main.apps", "แอปของฉัน")).icon("grid").keys(""),
         MenuItem::new("clear_history", word(table, "menu.main.clear_history", "ล้างประวัติการท่องเว็บ")).icon("delete").keys(""),
         MenuItem::line(),
-        MenuItem::new("", word(table, "menu.main.10", "ซูม")).icon("").parts(&[("zoom_out", word(table, "menu.main.zoom_out", "−")), ("", word(table, "menu.main.zoom_level", "100%")), ("zoom_in", word(table, "menu.main.zoom_in", "+")), ("fullscreen", word(table, "menu.main.fullscreen", "@restore"))]),
+        MenuItem::new("", word(table, "menu.main.11", "ซูม")).icon("").parts(&[("zoom_out", word(table, "menu.main.zoom_out", "−")), ("", word(table, "menu.main.zoom_level", "100%")), ("zoom_in", word(table, "menu.main.zoom_in", "+")), ("fullscreen", word(table, "menu.main.fullscreen", "@restore"))]),
         MenuItem::line(),
         MenuItem::new("print", word(table, "menu.main.print", "พิมพ์…")).icon("office").keys("Ctrl+P"),
         MenuItem::new("find_open", word(table, "menu.main.find_open", "ค้นหาในหน้า")).icon("search").keys("Ctrl+F"),
         MenuItem::new("save_page", word(table, "menu.main.save_page", "บันทึกหน้านี้")).icon("backup").keys("Ctrl+S"),
         MenuItem::new("save_image", word(table, "menu.main.save_image", "บันทึกหน้าเป็นรูปภาพ")).icon("disk").keys("Ctrl+Shift+S"),
-        MenuItem::new("", word(table, "menu.main.16", "ธีม")).icon("").parts(&[("theme_light", word(table, "menu.main.theme_light", "สว่าง")), ("theme_dark", word(table, "menu.main.theme_dark", "มืด")), ("theme_phai", word(table, "menu.main.theme_phai", "มรกต")), ("theme_system", word(table, "menu.main.theme_system", "ตามระบบ"))]),
-        MenuItem::new("", word(table, "menu.main.17", "ภาษา")).icon("lang-th").parts(&[("lang_th", word(table, "menu.main.lang_th", "ไทย")), ("lang_en", word(table, "menu.main.lang_en", "English"))]),
+        MenuItem::new("install_app", word(table, "menu.main.install_app", "ติดตั้งเว็บนี้เป็นแอป…")).icon("install").keys(""),
+        MenuItem::new("", word(table, "menu.main.18", "ธีม")).icon("").parts(&[("theme_light", word(table, "menu.main.theme_light", "สว่าง")), ("theme_dark", word(table, "menu.main.theme_dark", "มืด")), ("theme_phai", word(table, "menu.main.theme_phai", "มรกต")), ("theme_system", word(table, "menu.main.theme_system", "ตามระบบ"))]),
+        MenuItem::new("", word(table, "menu.main.19", "ภาษา")).icon("lang-th").parts(&[("lang_th", word(table, "menu.main.lang_th", "ไทย")), ("lang_en", word(table, "menu.main.lang_en", "English"))]),
         MenuItem::line(),
         MenuItem::new("devtools", word(table, "menu.main.devtools", "เครื่องมือนักพัฒนา")).icon("edit").keys("F12"),
         MenuItem::new("settings", word(table, "menu.main.settings", "การตั้งค่า")).icon("settings").keys(""),
@@ -182,6 +189,12 @@ pub trait BrowserEvents {
     fn bookmark(&mut self, sender: &Control) {
         let _ = sender;
     }
+    fn install(&mut self, sender: &Control) {
+        let _ = sender;
+    }
+    fn open_app(&mut self, sender: &Control) {
+        let _ = sender;
+    }
     fn open_menu(&mut self, sender: &Control) {
         let _ = sender;
     }
@@ -204,6 +217,8 @@ pub fn clicked<E: BrowserEvents + ?Sized>(events: &mut E, c: &Control) {
         "reload" => events.reload(c),
         "site_info" => events.site_info(c),
         "bookmark" => events.bookmark(c),
+        "install" => events.install(c),
+        "open_app" => events.open_app(c),
         "open_menu" => events.open_menu(c),
         "find_prev" => events.find_prev(c),
         "find_next" => events.find_next(c),

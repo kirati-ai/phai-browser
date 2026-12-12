@@ -1,0 +1,154 @@
+# Phai Browser's window for an installed web app (`phai-browser --app KEY URL`, docs/webapps.md): as
+# Chrome's app window, no tabs and no address. A slim title row in the app's theme_color (the
+# program sets the theme's frame colour from the manifest) with the app's icon and name, the
+# window's own buttons in "caption", the ⋮ menu; the page under it. Back and reload, before the ⋮,
+# show for an app shown as minimal-ui; the site's address shows in the title when the page has left the app's
+# scope. Designed in Phai Studio; Studio writes app_ui.rs.
+format = 1
+
+[form]
+name = "App"
+title = "แอป"
+size = [900, 640]
+platform = "phai"
+theme = "browser.css"
+
+[[control]]
+kind = "panel"
+id = "title_row"
+class = "frame"
+bounds = [0, 0, 900, 36]
+anchor = "left right top"
+
+[[control]]
+kind = "button"
+id = "back"
+class = "flat"
+image = "back"
+bounds = [656, 3, 30, 30]
+anchor = "right top"
+on_click = "back"
+
+[[control]]
+kind = "button"
+id = "reload"
+class = "flat"
+image = "restart"
+bounds = [690, 3, 30, 30]
+anchor = "right top"
+on_click = "reload"
+
+[[control]]
+kind = "picture"
+id = "app_icon"
+bounds = [12, 10, 16, 16]
+anchor = "left top"
+
+[[control]]
+kind = "label"
+id = "app_title"
+font_size = 9
+bounds = [36, 0, 610, 36]
+anchor = "left right top"
+
+[[control]]
+kind = "button"
+id = "menu"
+class = "flat"
+image = "menu"
+bounds = [726, 2, 32, 32]
+anchor = "right top"
+on_click = "open_app_menu"
+
+[[control]]
+kind = "panel"
+id = "caption"
+class = "frame"
+bounds = [762, 0, 138, 36]
+anchor = "right top"
+
+[[control]]
+kind = "panel"
+id = "page"
+bounds = [0, 36, 900, 604]
+anchor = "left right top bottom"
+
+[[control]]
+kind = "panel"
+id = "find_box"
+class = "float card"
+bounds = [488, 40, 404, 44]
+anchor = "right top"
+
+[[control]]
+kind = "edit"
+id = "find"
+class = "float"
+text = "ค้นหาในหน้า"
+text_en = "Find in page"
+font_size = 9
+bounds = [496, 45, 224, 34]
+anchor = "right top"
+
+[[control]]
+kind = "label"
+id = "find_count"
+class = "float dim"
+bounds = [724, 45, 64, 34]
+anchor = "right top"
+
+[[control]]
+kind = "button"
+id = "find_prev"
+class = "float flat"
+image = "back"
+bounds = [790, 47, 30, 30]
+anchor = "right top"
+on_click = "find_prev"
+
+[[control]]
+kind = "button"
+id = "find_next"
+class = "float flat"
+image = "forward"
+bounds = [822, 47, 30, 30]
+anchor = "right top"
+on_click = "find_next"
+
+[[control]]
+kind = "button"
+id = "find_close"
+class = "float flat"
+image = "close"
+bounds = [856, 47, 30, 30]
+anchor = "right top"
+on_click = "find_close"
+
+[[control]]
+kind = "label"
+id = "zoom_note"
+class = "float"
+bounds = [772, 44, 120, 26]
+anchor = "right top"
+
+[[control]]
+kind = "label"
+id = "status"
+class = "dim float"
+bounds = [4, 614, 640, 24]
+anchor = "left bottom"
+
+# the ⋮ menu of an app's window (Chrome's app menu)
+[[menu]]
+label = "app"
+items = [
+  { id = "app_in_browser", label = "เปิดในเบราว์เซอร์ไผ่", label_en = "Open in Phai Browser", glyph = "web" },
+  { id = "app_copy_url", label = "คัดลอกที่อยู่", label_en = "Copy address", glyph = "copy" },
+  { separator = true },
+  { label = "ซูม", label_en = "Zoom", items = [{ id = "zoom_out", label = "−" }, { id = "zoom_level", label = "100%", disabled = true }, { id = "zoom_in", label = "+" }, { id = "fullscreen", label = "@restore" }] },
+  { id = "print", label = "พิมพ์…", label_en = "Print…", key = "Ctrl+P", glyph = "office" },
+  { id = "find_open", label = "ค้นหาในหน้า", label_en = "Find in page", key = "Ctrl+F", glyph = "search" },
+  { separator = true },
+  { id = "app_info", label = "เกี่ยวกับแอปนี้", label_en = "App info", glyph = "help" },
+  { id = "app_uninstall", label = "ถอนการติดตั้ง…", label_en = "Uninstall…", glyph = "delete" },
+]

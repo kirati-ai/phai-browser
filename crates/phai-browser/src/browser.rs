@@ -188,6 +188,14 @@ pub struct Browser {
     scroll_drag: Option<(Scroller, bool, f32, f32, f32)>,
     /// An arrow held: which bar, its step in CSS pixels, when it scrolls again
     scroll_hold: Option<(Scroller, bool, f32, std::time::Instant)>,
+    /// The shown page's web app manifest, looked for as it is shown (webapps.rs).
+    apps_look: crate::webapps::Looker,
+    /// The web apps installed (read as the window opens, again after an install or a removal).
+    apps: Vec<crate::webapps::App>,
+    /// The install question open: what it installs.
+    app_asking: Option<std::sync::Arc<crate::webapps::Found>>,
+    /// This window is an installed app's (`--app`): app.phf's form, no tabs or address.
+    app: Option<crate::webapps::App>,
 }
 
 /// The whole page captured for printing, a screen at a time.
@@ -211,7 +219,7 @@ impl Browser {
 
     /// The window, opening `url`; `private`: a private window (no history kept).
     pub fn open_as(url: &str, private: bool) -> Browser {
-        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), start: None, later: Vec::new(), glide: Glide::default(), zoom_turned: 0.0, zoom_said: None, closed: Vec::new(), last_search: String::new(), bar_on_focus: false, bar_ids: Vec::new(), bar_rects: Vec::new(), bm_folder: String::new(), bm_menu_at: (0, 0), bm_undo: None, bar_open: false, bar_h: 0.0, bar_from: 0.0, bar_since: None, bar_at: None, bar_pointer: Default::default(), noted_from: None, markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, asking: None, form_asking: None, kept_for: (String::new(), u64::MAX), groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default(), scroll_lit: None, scroll_drag: None, scroll_hold: None };
+        let mut b = Browser { live: Live::default(), page: None, trouble: String::new(), area: Rect::new(0, 0, FORM.size[0], FORM.size[1]), kept: String::new(), downloads: Vec::new(), private, orders: Vec::new(), start: None, later: Vec::new(), glide: Glide::default(), zoom_turned: 0.0, zoom_said: None, closed: Vec::new(), last_search: String::new(), bar_on_focus: false, bar_ids: Vec::new(), bar_rects: Vec::new(), bm_folder: String::new(), bm_menu_at: (0, 0), bm_undo: None, bar_open: false, bar_h: 0.0, bar_from: 0.0, bar_since: None, bar_at: None, bar_pointer: Default::default(), noted_from: None, markdown: Vec::new(), note: None, control: None, newer: Default::default(), fetching: None, found: Default::default(), printing: None, login: None, asking: None, form_asking: None, kept_for: (String::new(), u64::MAX), groups: Vec::new(), group_of: Vec::new(), typed: String::new(), inspect: None, console_out: Default::default(), console_news: Default::default(), scroll_lit: None, scroll_drag: None, scroll_hold: None, apps_look: Default::default(), apps: if private { Vec::new() } else { crate::webapps::installed() }, app_asking: None, app: None };
         b.bar_refresh();
         // decisions on what sites may use: a private window keeps them in memory only
         crate::permissions::set_private(private);
@@ -219,6 +227,9 @@ impl Browser {
         b.live.hidden.insert("site_insecure".into());
         // the page's size shows only just after a zoom step
         b.live.hidden.insert("zoom_note".into());
+        // the web app chips, shown when the page is an app's (webapps.rs)
+        b.live.hidden.insert("install".into());
+        b.live.hidden.insert("open_app".into());
         // the find bar hidden until Ctrl+F
         for id in FIND_BAR {
             b.live.hidden.insert(id.into());
@@ -261,7 +272,7 @@ impl Browser {
         let dev = |v: i32| ((v as f32) * s).round() as u32;
         let private = self.private;
         let made = page::address(url).ok_or_else(|| format!("ที่อยู่นี้ใช้ไม่ได้: {url}")).and_then(|u| match hwnd {
-            Some(h) => Page::open_on_window(u.clone(), h, (dev(FORM.size[0]), dev(FORM.size[1])), (dev(r.w), dev(r.h)), private).or_else(|e| {
+            Some(h) => Page::open_on_window(u.clone(), h, (dev(self.form().size[0]), dev(self.form().size[1])), (dev(r.w), dev(r.h)), private).or_else(|e| {
                 eprintln!("phai-browser: drawn off screen, as {e}");
                 Page::open_as(u, dev(r.w), dev(r.h), private)
             }),
@@ -279,7 +290,7 @@ impl Browser {
     }
 
     fn page_rect(&self) -> Rect {
-        let r = FORM.rect(self.area, "page").unwrap_or(self.area);
+        let r = self.form().rect(self.area, "page").unwrap_or(self.area);
         // the bookmarks bar, when shown, takes the page's top 31 (as Chrome's); while it slides
         // ("when the address box is clicked") the page is drawn over the part not yet out
         let bar = self.bar_h.round() as i32;
@@ -298,12 +309,12 @@ impl Browser {
             return true;
         }
         let Some((x, y)) = self.bar_pointer.get() else { return false };
-        let address = FORM.rect(self.area, "address");
+        let address = self.form().rect(self.area, "address");
         if address.is_some_and(|r| r.contains(x, y)) {
             return true;
         }
         // out already: from the address box's top to the bar's bottom, the window's width
-        let bar = FORM.rect(self.area, "bookmarks_bar");
+        let bar = self.form().rect(self.area, "bookmarks_bar");
         self.bar_shown() && matches!((address, bar), (Some(a), Some(b)) if y >= a.y && y < b.y + b.h && x >= b.x && x < b.x + b.w)
     }
 
@@ -367,8 +378,8 @@ impl Browser {
         let all = crate::marks::load();
         let marks: Vec<&crate::marks::Mark> = crate::marks::children(&all, crate::marks::BAR);
         let mode = places::setting("bookmarks_bar");
-        self.bar_on_focus = mode.as_deref() == Some("focus");
-        let show = match mode.as_deref() {
+        self.bar_on_focus = mode.as_deref() == Some("focus") && self.app.is_none();
+        let show = self.app.is_none() && match mode.as_deref() {
             Some("0") => false,
             // only while the address box has the keyboard, or the pointer is on the bar (to click one)
             Some("focus") => self.bar_wanted(),
@@ -918,6 +929,7 @@ Do not send passwords or card numbers.")
             "history" => places::list_page(en, places::List::History, &places::read(&dir.join("history.txt")), 1000),
             "bookmarks" => self.bm_html(&self.bm_folder, None, None, false),
             "downloads" => places::list_page(en, places::List::Downloads, &places::files(&crate::download::folder()), 1000),
+            "apps" => places::apps_page(en, &crate::webapps::installed()),
             "search" if !self.last_search.is_empty() => {
                 places::search_page(en, &self.last_search, &places::read(&dir.join("history.txt")), &places::read(&dir.join("bookmarks.txt")), 50)
             }
@@ -973,10 +985,27 @@ Do not send passwords or card numbers.")
     /// added, edited or removed (the page then made again). False when it was none of these.
     fn own_pages(&mut self, asks: &[(String, String)]) -> bool {
         let get = |k: &str| asks.iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str());
+        if let Some(key) = get("app_open") {
+            let key = key.to_string();
+            if let Some(a) = crate::webapps::read_app(&key) {
+                self.open_in_app(&key, a.manifest.start_url.as_str());
+            }
+            return true;
+        }
+        if let Some(key) = get("app_remove") {
+            if let Some(a) = crate::webapps::read_app(key) {
+                if let Err(e) = crate::webapps::uninstall(&a) {
+                    self.say(&format!("{}: {e}", self.w("ถอนการติดตั้งไม่ได้", "Cannot uninstall it")));
+                }
+            }
+            self.apps_page();
+            self.apps_look.forget();
+            return true;
+        }
         if let Some(what) = get("open") {
             match what {
                 "settings" => self.settings_page(),
-                "history" | "bookmarks" | "downloads" => self.choose(what),
+                "history" | "bookmarks" | "downloads" | "apps" => self.choose(what),
                 _ => {}
             }
             return true;
@@ -1338,7 +1367,7 @@ Do not send passwords or card numbers.")
     /// Tab `i`'s own menu (the right button on it), under it: a new group, one of the groups,
     /// out of its group, close it, close the others.
     fn tab_menu(&mut self, i: usize) {
-        let Some(r) = FORM.rect(self.area, "tabs") else { return };
+        let Some(r) = self.form().rect(self.area, "tabs") else { return };
         let tabs = self.live.tabs.get("tabs").cloned().unwrap_or_default();
         let (places, _, _) = phai_surface::tabs::layout(r, &tabs);
         let Some(t) = places.get(i).copied().flatten() else { return };
@@ -1470,6 +1499,249 @@ Do not send passwords or card numbers.")
         }
     }
 
+    /// The shown page's manifest looked for, and the chip at the end of the address shown as it
+    /// says (docs/webapps.md): "เปิดในแอป" on an installed app's page, the install icon on a site
+    /// that can be installed, nothing else. Never in a private window. True when the chips changed.
+    fn apps_step(&mut self) -> bool {
+        let Some(p) = &self.page else { return false };
+        let (url, loading) = (p.url(), p.loading());
+        if let Some(a) = &self.app {
+            // a page the app opened (target=_blank, window.open) outside its scope goes to the
+            // browser: an app's window has no tabs to find it by (one still blank waits for its address)
+            let away: Vec<(usize, String)> = p
+                .urls()
+                .into_iter()
+                .enumerate()
+                .skip(1)
+                .filter(|(_, u)| url::Url::parse(u).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && !a.manifest.owns(&u)))
+                .collect();
+            for (i, u) in away.into_iter().rev() {
+                self.in_browser(Some(&u));
+                self.tab("tabs", TabHit::Close(i));
+            }
+            return self.app_title(&url);
+        }
+        let mut news = self.apps_look.step(&url, loading, |js, done| p.eval(js, move |w| done(w)));
+        let want = if self.private {
+            None
+        } else if crate::webapps::owner_of(&self.apps, &url).is_some() {
+            Some("open_app")
+        } else if self.apps_look.found().is_some_and(|f| f.why.is_none()) {
+            Some("install")
+        } else {
+            None
+        };
+        for id in ["install", "open_app"] {
+            news |= if Some(id) == want { self.live.hidden.remove(id) } else { self.live.hidden.insert(id.into()) };
+        }
+        // the address's words stop short of the chip (Studio's end_room)
+        let room = match want {
+            Some(id) => self.form().rect(self.area, "address").zip(self.form().rect(self.area, id)).map_or(0, |(a, c)| (a.right() - c.x + 4).max(0)),
+            None => 0,
+        };
+        if self.live.end_room.get("address").copied().unwrap_or(0) != room {
+            self.live.end_room.insert("address".into(), room);
+            news = true;
+        }
+        // the question about a page no longer shown goes
+        if let Some(f) = &self.app_asking {
+            let ours = self.live.dialog.as_ref().is_some_and(|d| d.buttons.iter().any(|b| b.0 == "app_install"));
+            if !ours || f.document.as_str() != url {
+                if ours {
+                    self.live.dialog = None;
+                }
+                self.app_asking = None;
+                news = true;
+            }
+        }
+        news
+    }
+
+    /// The install question, as Chrome's: the app's icon and name (which the person may change),
+    /// where it comes from; Install or Cancel.
+    fn ask_install(&mut self) {
+        if self.private || self.app.is_some() {
+            return;
+        }
+        let Some(f) = self.apps_look.found().cloned() else {
+            return self.say(self.w("เว็บนี้ไม่ได้บอกว่าเป็นแอป (ไม่มี manifest)", "This site is not an app (it has no manifest)"));
+        };
+        if let Some(why) = f.why {
+            let (th, en) = why.words();
+            return self.say(if self.live.english() { en } else { th });
+        }
+        let host = f.manifest.start_url.host_str().unwrap_or_default().to_string();
+        let title = self.w("ติดตั้งแอปนี้?", "Install app?");
+        let mut d = Dialog::confirm(title, &host, self.w("ยกเลิก", "Cancel"), self.w("ติดตั้ง", "Install"));
+        d.buttons = vec![("cancel".into(), self.w("ยกเลิก", "Cancel").into()), ("app_install".into(), self.w("ติดตั้ง", "Install").into())];
+        d.fields = vec![(self.w("ชื่อ", "Name").into(), Edit::new(&f.manifest.title()))];
+        d.picture = f.icon.as_ref().map(|i| phai_surface::Picture::new(40, 40, i.square(40)));
+        d.cancel = Some(0);
+        d.top = self.page_rect().y + 6;
+        self.live.dialog = Some(d);
+        self.app_asking = Some(f);
+    }
+
+    /// Installs the app asked about, under the name typed: kept in the profile, given to the
+    /// system (a Start menu entry...), then opened in its own window, as Chrome does.
+    fn install_app(&mut self) {
+        let Some(f) = self.app_asking.take() else { return };
+        let name = if self.typed.trim().is_empty() { f.manifest.title() } else { self.typed.trim().to_string() };
+        match crate::webapps::install(&f, &name) {
+            Ok(app) => {
+                if let Err(e) = crate::webapps::to_system(&app) {
+                    self.say(&format!("{}: {e}", self.w("ติดตั้งแล้ว แต่สร้างทางลัดไม่ได้", "Installed, but its shortcut could not be made")));
+                }
+                self.apps = crate::webapps::installed();
+                self.apps_look.forget();
+                self.open_in_app(&app.key, f.document.as_str());
+            }
+            Err(e) => self.say(&format!("{}: {e}", self.w("ติดตั้งไม่ได้", "Cannot install it"))),
+        }
+    }
+
+    /// Opens `url` in app `key`'s own window (another Phai Browser, `--app`).
+    fn open_in_app(&mut self, key: &str, url: &str) {
+        let mut c = match std::env::current_exe() {
+            Ok(exe) => std::process::Command::new(exe),
+            Err(e) => return self.say(&format!("{}: {e}", self.w("เปิดแอปไม่ได้", "Cannot open the app"))),
+        };
+        let profile = places::profile();
+        if !profile.is_empty() {
+            c.args(["--profile", &profile]);
+        }
+        c.args(["--app", key, url]);
+        if let Err(e) = c.spawn() {
+            self.say(&format!("{}: {e}", self.w("เปิดแอปไม่ได้", "Cannot open the app")));
+        }
+    }
+
+    /// This window as installed app `app`'s (`--app`): app.phf's form, the app's name and icon in
+    /// its title row, the row in the app's theme_color (the theme's frame), back and reload only
+    /// for an app shown as minimal-ui (Chrome's app windows).
+    pub fn as_app(&mut self, app: crate::webapps::App) {
+        self.live.hidden.clear();
+        for id in FIND_BAR {
+            self.live.hidden.insert(id.into());
+        }
+        self.live.hidden.insert("zoom_note".into());
+        if let Some(i) = &app.icon {
+            self.live.set_image("app_icon", 32, 32, i.square(32));
+        }
+        if let Some([r, g, b]) = app.manifest.theme_color {
+            // a dark colour: the dark theme, so the words on it are light
+            let dark = (r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000 < 140;
+            let mut t = if dark { phai_surface::Theme::DARK } else { phai_surface::Theme::LIGHT };
+            t.frame = (r, g, b);
+            self.live.theme = t;
+        }
+        self.apps.clear();
+        self.app = Some(app);
+        // no bookmarks bar in an app's window
+        self.bar_refresh();
+        let url = self.page.as_ref().map(Page::url).unwrap_or_default();
+        self.app_title(&url);
+    }
+
+    /// The app window's title row: the app's name; the site's address with it when the page has
+    /// left the app's scope (as Chrome shows). True when it changed.
+    fn app_title(&mut self, url: &str) -> bool {
+        let Some(a) = &self.app else { return false };
+        let name = a.manifest.title();
+        let left = url::Url::parse(url).ok().filter(|u| matches!(u.scheme(), "http" | "https") && !a.manifest.owns(u));
+        // back and reload: always for minimal-ui; for the others only once the page has left the
+        // app (Chrome's way back to it), else the person has nothing to return by
+        let minimal = matches!(a.manifest.shown_as(), phai_webapp::Display::MinimalUi | phai_webapp::Display::Browser);
+        let mut news = false;
+        for id in ["back", "reload"] {
+            news |= if minimal || left.is_some() { self.live.hidden.remove(id) } else { self.live.hidden.insert(id.into()) };
+        }
+        let words = match left {
+            Some(u) => format!("{name}  ·  {}", u.host_str().unwrap_or_default()),
+            None => name,
+        };
+        if self.live.text.get("app_title") == Some(&words) {
+            return news;
+        }
+        self.live.set_text("app_title", words);
+        true
+    }
+
+    /// Phai Browser's own window, opening `url` (None: as it opens).
+    fn in_browser(&mut self, url: Option<&str>) {
+        let mut c = match std::env::current_exe() {
+            Ok(exe) => std::process::Command::new(exe),
+            Err(e) => return self.say(&format!("{}: {e}", self.w("เปิดเบราว์เซอร์ไม่ได้", "Cannot open the browser"))),
+        };
+        let profile = places::profile();
+        if !profile.is_empty() {
+            c.args(["--profile", &profile]);
+        }
+        if let Some(u) = url {
+            c.arg(u);
+        }
+        if let Err(e) = c.spawn() {
+            self.say(&format!("{}: {e}", self.w("เปิดเบราว์เซอร์ไม่ได้", "Cannot open the browser")));
+        }
+    }
+
+    /// The app window's ⋮ menu (app.phf's menu "app").
+    pub(crate) fn app_menu(&mut self) {
+        let Some(r) = self.form().rect(self.area, "menu") else { return };
+        let mut items = crate::app_ui::menu_app_for(self.live.english());
+        if let Some(a) = &self.app {
+            let words = format!("{} {}…", self.w("ถอนการติดตั้ง", "Uninstall"), a.manifest.title());
+            if let Some(i) = items.iter_mut().find(|i| i.id == "app_uninstall") {
+                i.words = words;
+            }
+        }
+        let mut m = Menu::new(items, r.right(), r.bottom() + 2);
+        set_zoom_words(&mut m, self.page.as_ref().map(Page::zoom).unwrap_or(1.0));
+        self.live.menu = Some(m);
+    }
+
+    /// What the app is: its icon and name, where it comes from, what it covers.
+    fn app_info(&mut self) {
+        let Some(a) = &self.app else { return };
+        let m = &a.manifest;
+        let lines = format!(
+            "{}: {}\n{}: {}\n{}: {}",
+            self.w("ที่มา", "From"),
+            m.start_url.origin().ascii_serialization(),
+            self.w("เปิดที่", "Opens"),
+            m.start_url,
+            self.w("ขอบเขต", "Scope"),
+            m.scope
+        );
+        let mut d = Dialog::confirm(&m.title(), &lines, self.w("ปิด", "Close"), self.w("ปิด", "Close"));
+        d.buttons = vec![("cancel".into(), self.w("ปิด", "Close").into())];
+        d.cancel = Some(0);
+        d.picture = a.icon.as_ref().map(|i| phai_surface::Picture::new(40, 40, i.square(40)));
+        d.top = self.page_rect().y + 6;
+        self.live.dialog = Some(d);
+    }
+
+    /// "Uninstall ‹app›?": its shortcut and what was kept of it go; the site's own data (cookies,
+    /// storage) stays, as the browser's.
+    fn ask_uninstall(&mut self) {
+        let Some(a) = &self.app else { return };
+        let title = format!("{} {}?", self.w("ถอนการติดตั้ง", "Uninstall"), a.manifest.title());
+        let words = self.w("แอปจะหายไปจากเมนูเริ่ม ข้อมูลของเว็บยังอยู่ในเบราว์เซอร์ไผ่", "The app leaves the Start menu; the site's data stays in Phai Browser");
+        let mut d = Dialog::confirm(&title, words, self.w("ยกเลิก", "Cancel"), self.w("ถอนการติดตั้ง", "Uninstall"));
+        d.buttons = vec![("cancel".into(), self.w("ยกเลิก", "Cancel").into()), ("app_uninstall_yes".into(), self.w("ถอนการติดตั้ง", "Uninstall").into())];
+        d.cancel = Some(0);
+        d.picture = a.icon.as_ref().map(|i| phai_surface::Picture::new(40, 40, i.square(40)));
+        d.top = self.page_rect().y + 6;
+        self.live.dialog = Some(d);
+    }
+
+    /// "แอปของฉัน": the apps installed, each opened or uninstalled from here (Chrome's chrome://apps).
+    fn apps_page(&mut self) {
+        self.apps = crate::webapps::installed();
+        let html = places::apps_page(self.live.english(), &self.apps);
+        self.own_page("apps", &html);
+    }
+
     /// What a menu row (or a shortcut) does.
     fn choose(&mut self, id: &str) {
         let dir = places::folder();
@@ -1489,6 +1761,29 @@ Do not send passwords or card numbers.")
                 }
             }
             "new_window" => self.new_window(false),
+            "app_install" => self.install_app(),
+            "install_app" => self.ask_install(),
+            "apps" => self.apps_page(),
+            "app_in_browser" => {
+                let url = self.page.as_ref().map(Page::url);
+                self.in_browser(url.as_deref());
+            }
+            "app_copy_url" => {
+                if let Some(p) = &self.page {
+                    phai_ui::drawn::win::set_clipboard_text(&p.url());
+                    self.say(self.w("คัดลอกที่อยู่แล้ว", "Address copied"));
+                }
+            }
+            "app_info" => self.app_info(),
+            "app_uninstall" => self.ask_uninstall(),
+            "app_uninstall_yes" => {
+                if let Some(a) = self.app.clone() {
+                    match crate::webapps::uninstall(&a) {
+                        Ok(()) => self.orders.push(Order::Close),
+                        Err(e) => self.say(&format!("{}: {e}", self.w("ถอนการติดตั้งไม่ได้", "Cannot uninstall it"))),
+                    }
+                }
+            }
             "private_window" => self.new_window(true),
             "history" => {
                 let html = places::list_page(self.live.english(), places::List::History, &places::read(&dir.join("history.txt")), 1000);
@@ -1713,6 +2008,20 @@ impl BrowserEvents for Browser {
         self.star_menu(&all, &id, added);
     }
 
+    fn install(&mut self, _sender: &Control) {
+        self.ask_install();
+    }
+
+    fn open_app(&mut self, _sender: &Control) {
+        // as Chrome's "Open in app": the page goes to the app's window, its tab closes
+        let Some(p) = &self.page else { return };
+        let url = p.url();
+        let Some(key) = crate::webapps::owner_of(&self.apps, &url).map(|a| a.key.clone()) else { return };
+        let shown = p.shown();
+        self.open_in_app(&key, &url);
+        self.tab("tabs", TabHit::Close(shown));
+    }
+
     fn find_prev(&mut self, _sender: &Control) {
         self.find(-1);
     }
@@ -1727,7 +2036,7 @@ impl BrowserEvents for Browser {
 
     fn site_info(&mut self, _sender: &Control) {
         // what this site may use, as kept: each row takes one back (Chrome's site settings)
-        let Some(r) = FORM.rect(self.area, "site_kept") else { return };
+        let Some(r) = self.form().rect(self.area, "site_kept") else { return };
         let en = self.live.english();
         let origin = self.page.as_ref().map(Page::origin).unwrap_or_default();
         let kept = crate::permissions::of(&origin);
@@ -1756,7 +2065,7 @@ impl BrowserEvents for Browser {
 
     fn open_menu(&mut self, _sender: &Control) {
         // the ⋮ menu (designed in browser.phf), its top-right corner under the button
-        let Some(r) = FORM.rect(self.area, "menu") else { return };
+        let Some(r) = self.form().rect(self.area, "menu") else { return };
         let mut items = menu_main_for(self.live.english());
         // a newer Phai Browser: its row first, as Chrome's "Update" row
         if let Some(r) = self.newer.lock().unwrap_or_else(|e| e.into_inner()).clone() {
@@ -1862,7 +2171,11 @@ impl Program for Browser {
     }
 
     fn form(&self) -> &Form<'static> {
-        &FORM
+        if self.app.is_some() {
+            &crate::app_ui::FORM
+        } else {
+            &FORM
+        }
     }
 
     fn live(&self) -> &Live {
@@ -1874,7 +2187,11 @@ impl Program for Browser {
     }
 
     fn clicked(&mut self, c: &Control<'static>) {
-        clicked(self, c);
+        if self.app.is_some() {
+            crate::app_ui::clicked(self, c);
+        } else {
+            clicked(self, c);
+        }
     }
 
     fn key(&mut self, k: Key) {
@@ -1927,7 +2244,7 @@ impl Program for Browser {
             }
             Key::Ctrl('t', true) => return self.reopen_closed(),
             Key::Ctrl('d', false) => {
-                if let Some(c) = FORM.get("bookmark") {
+                if let Some(c) = self.form().get("bookmark") {
                     self.bookmark(c);
                 }
                 return;
@@ -2053,7 +2370,7 @@ impl Program for Browser {
     fn paint(&mut self, p: &mut dyn Painter, area: Rect) {
         self.area = area;
         // where the bar's chips are, measured as they are drawn (a right-click finds its chip)
-        if let (Some(r), Some(chips)) = (FORM.rect(area, "bookmarks_bar"), self.live.chips.get("bookmarks_bar")) {
+        if let (Some(r), Some(chips)) = (self.form().rect(area, "bookmarks_bar"), self.live.chips.get("bookmarks_bar")) {
             self.bar_rects = phai_surface::chips::places(p, r, chips);
         }
         let r = self.page_rect();
@@ -2094,7 +2411,7 @@ impl Program for Browser {
     fn context(&mut self, on: Option<&str>, x: i32, y: i32) -> bool {
         // the page's control lies under the bar in the form (the bar comes and goes over it): the
         // bar's own place, as far as it is out now, says whether the press is on it
-        let on_bar = on == Some("bookmarks_bar") || FORM.rect(self.area, "bookmarks_bar").is_some_and(|r| self.bar_h >= 1.0 && Rect::new(r.x, r.y, r.w, self.bar_h as i32).contains(x, y));
+        let on_bar = on == Some("bookmarks_bar") || self.form().rect(self.area, "bookmarks_bar").is_some_and(|r| self.bar_h >= 1.0 && Rect::new(r.x, r.y, r.w, self.bar_h as i32).contains(x, y));
         if !on_bar {
             return false;
         }
@@ -2188,6 +2505,10 @@ impl Program for Browser {
                 self.tab_menu(i);
                 return;
             }
+            TabHit::New if self.app.is_some() => {
+                // an app's window has no tabs: a new tab is the browser's
+                return self.in_browser(None);
+            }
             TabHit::New => {
                 // the new tab page with its shortcuts (as Chrome's), else a blank page
                 let newtab = places::write_page("newtab", &places::newtab_page(self.live.english())).ok();
@@ -2208,6 +2529,17 @@ impl Program for Browser {
     }
 
     fn drag_rects(&self, area: Rect) -> Vec<Rect> {
+        // an app's window: its title row moves it, past its buttons and up to the ⋮
+        if self.app.is_some() {
+            let f = self.form();
+            let (Some(row), Some(menu)) = (f.rect(area, "title_row"), f.rect(area, "menu")) else { return Vec::new() };
+            // up to the first button shown at the right (back, reload, the ⋮)
+            let to = ["back", "reload"].iter().filter(|id| !self.live.hidden.contains(**id)).find_map(|id| f.rect(area, id)).map_or(menu.x, |b| b.x);
+            let caption = f.rect(area, "caption").map(|c| Rect::new(c.x, c.y, c.w - phai_ui::drawn::WINDOW_BUTTONS, c.h));
+            let mut v = vec![Rect::new(row.x, row.y, (to - row.x).max(0), row.h)];
+            v.extend(caption.filter(|c| c.w > 0));
+            return v;
+        }
         // the row of tabs past the + moves the window, as a title bar would
         let Some(r) = FORM.rect(area, "tabs") else { return Vec::new() };
         let tabs = self.live.tabs.get("tabs").cloned().unwrap_or_default();
@@ -2220,8 +2552,9 @@ impl Program for Browser {
     }
 
     fn closing(&mut self) {
-        // the tabs kept, to open them again (on start-up: "Where I left off")
-        if !self.private {
+        // the tabs kept, to open them again (on start-up: "Where I left off"); an app's window
+        // is not the browser's session
+        if !self.private && self.app.is_none() {
             if let Some(p) = &self.page {
                 let urls: Vec<String> = p.urls().into_iter().filter(|u| places::worth_keeping(u)).collect();
                 let _ = places::set_setting("session", &urls.join(" "));
@@ -2232,6 +2565,11 @@ impl Program for Browser {
     fn title(&self) -> Option<String> {
         // the page's title, and whose window it is
         let t = self.page.as_ref().map(Page::title).unwrap_or_default();
+        // an app's window: its page's title, else the app's name (Chrome's app windows)
+        if let Some(a) = &self.app {
+            let name = a.manifest.title();
+            return Some(if t.is_empty() || t == name { name } else { format!("{t} - {name}") });
+        }
         let who = if self.private { self.w("เบราว์เซอร์ไผ่ · Phai Browser (ส่วนตัว)", "เบราว์เซอร์ไผ่ · Phai Browser (private)") } else { "เบราว์เซอร์ไผ่ · Phai Browser" };
         Some(if t.is_empty() { who.to_string() } else { format!("{t} - {who}") })
     }
@@ -2380,6 +2718,7 @@ impl Program for Browser {
         news |= p.turn_away(en);
         news |= self.take_control();
         news |= self.ask_if_unanswering();
+        news |= self.apps_step();
         let Some(p) = &mut self.page else { return news };
         // a tab whose page failed (its site's process ended): the crash page, in that tab only
         for (i, url, why) in p.take_crashed() {
@@ -2724,7 +3063,7 @@ impl Browser {
         items.push(MenuItem::new(&format!("bm:delete:{id}"), self.w("ลบที่คั่นหน้านี้", "Remove this bookmark")).icon("delete"));
         items.push(MenuItem::new("bm:manager", self.w("ตัวจัดการที่คั่นหน้า", "Bookmark manager")));
         let _ = m;
-        let r = FORM.rect(self.area, "bookmark").unwrap_or(Rect::new(self.area.w - 80, 42, 30, 30));
+        let r = self.form().rect(self.area, "bookmark").unwrap_or(Rect::new(self.area.w - 80, 42, 30, 30));
         let mut menu = Menu::new(items, r.x + r.w, r.y + r.h + 4);
         menu.width = 320;
         self.live.menu = Some(menu);

@@ -370,6 +370,34 @@ pub fn list_page(en: bool, which: List, places: &[Place], most: usize) -> String
     shell(en, &title, Some(&search), nav, cards)
 }
 
+/// "แอปของฉัน" (Chrome's chrome://apps): the web apps installed, each opened or uninstalled from
+/// its row (docs/webapps.md).
+pub fn apps_page(en: bool, apps: &[crate::webapps::App]) -> String {
+    let w = |th: &str, e: &str| if en { e.to_string() } else { th.to_string() };
+    let rows: Vec<Values> = if apps.is_empty() {
+        vec![words_row(w("ยังไม่มีแอป: เปิดเว็บที่ติดตั้งได้ แล้วกดปุ่มติดตั้งท้ายช่องที่อยู่", "No apps yet: open a site that can be installed and press the install button at the end of the address box"))]
+    } else {
+        apps.iter()
+            .map(|a| {
+                let host = a.manifest.start_url.host_str().unwrap_or_default();
+                Values::new().text("label", format!("{}  ·  {host}", a.manifest.title())).list("choices", vec![link(&format!("page-nav.html?app_open={}", a.key), &w("เปิด", "Open"), false), link(&format!("page-nav.html?app_remove={}", a.key), &w("ถอนการติดตั้ง", "Uninstall"), false)])
+            })
+            .collect()
+    };
+    let nav = [
+        ("history", w("ประวัติ", "History"), ICON_CLOCK),
+        ("bookmarks", w("ที่คั่นหน้า", "Bookmarks"), ICON_BOOKMARK),
+        ("downloads", w("ดาวน์โหลด", "Downloads"), ICON_INSTALL),
+        ("apps", w("แอปของฉัน", "My apps"), ICON_GRID),
+        ("settings", w("การตั้งค่า", "Settings"), ICON_SETTINGS),
+    ]
+    .into_iter()
+    .map(|(id, name, icon)| nav_item(&format!("page-nav.html?open={id}"), &name, icon, id == "apps"))
+    .collect();
+    let cards = vec![Values::new().text("id", "apps").text("heading", w("แอปที่ติดตั้งไว้", "Installed apps")).list("rows", rows)];
+    shell(en, &w("แอปของฉัน", "My apps"), None, nav, cards)
+}
+
 /// The bookmark manager (Chrome's chrome://bookmarks, pages/bookmarks.html): the folders as a tree,
 /// the one shown `folder`'s bookmarks in order, dragged to move; `edit`: a row opened to be
 /// changed; `adding`: "mark" or "folder", its form open. The page does the showing itself from

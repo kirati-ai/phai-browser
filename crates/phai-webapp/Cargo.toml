@@ -1,0 +1,16 @@
+[package]
+name = "phai-webapp"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+description = "Web apps installed from Phai Browser: the Web App Manifest (W3C) processed as its specification says, whether a site can be installed, the icon to show (docs/webapps.md)"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+# URLs parsed and resolved as the URL Standard says, at the version Servo uses
+url = "2"
+# the manifest's JSON, at the version Servo uses
+serde_json = "1"

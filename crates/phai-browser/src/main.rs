@@ -10,6 +10,8 @@
 // on Windows a window program, no console beside it (the picture modes take their parent's)
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod app;
+mod app_ui;
 mod browser;
 mod browser_ui;
 mod chrome;
@@ -28,6 +30,7 @@ mod places;
 mod processes;
 mod safelist;
 mod fuzz;
+mod webapps;
 
 use std::time::{Duration, Instant};
 
@@ -53,7 +56,7 @@ fn main() {
     }
     processes::as_parent();
     #[cfg(windows)]
-    if args.first().is_some_and(|a| a.starts_with("--") && a != "--private") {
+    if args.first().is_some_and(|a| a.starts_with("--") && a != "--private" && a != "--app") {
         parent_console();
     }
     // Phai Browser's own readers fuzzed (fuzz.rs): `--fuzz all [--minutes M]`, `--fuzz list`...
@@ -175,6 +178,10 @@ fn main() {
                 phai_ui::drawn::set_scale(s);
             }
             let mut b = browser::Browser::open(&args[2]);
+            // `--as-app KEY`: the window as installed app KEY's (webapps.rs)
+            if let Some(app) = args.iter().position(|a| a == "--as-app").and_then(|i| args.get(i + 1)).and_then(|k| webapps::read_app(k)) {
+                b.as_app(app);
+            }
             // the page is laid out at the form's size: draw once so it knows it, then let Servo work
             let _ = phai_ui::drawn::picture_scaled(&mut b, None);
             // the frames ticked, and the window drawn when something changed (at most every 100 ms),
@@ -335,6 +342,30 @@ fn main() {
             }
             println!("phai-browser: the window, {} x {}, at {}", c.w, c.h, b.url());
         }
+        // an installed web app's own window (webapps.rs, docs/webapps.md): `--app KEY [URL]`,
+        // started from its Start menu entry; its windows are the app's on the taskbar
+        Some("--app") if args.len() >= 2 => {
+            let Some(app) = webapps::read_app(&args[1]) else { fail(&format!("no app {}", args[1])) };
+            let url = args.get(2).filter(|u| url::Url::parse(u).is_ok_and(|u| app.manifest.owns(&u))).cloned().unwrap_or_else(|| app.manifest.start_url.to_string());
+            #[cfg(windows)]
+            phai_ui::taskbar::set_app_id(&format!("Phai.WebApp.{}", app.key));
+            page::WINDOWED.store(std::env::var_os("PHAI_SOFTWARE").is_none(), std::sync::atomic::Ordering::Relaxed);
+            let name = app.manifest.title();
+            let id = format!("Phai.WebApp.{}", app.key);
+            let mut b = browser::Browser::open(&url);
+            b.as_app(app);
+            if let Err(e) = phai_ui::drawn::run(&name, &id, &mut b) {
+                fail(&e.to_string());
+            }
+        }
+        // Settings > Apps' Uninstall of a web app: taken away, nothing asked (Windows asked)
+        Some("--uninstall-app") if args.len() >= 2 => {
+            if let Some(app) = webapps::read_app(&args[1]) {
+                if let Err(e) = webapps::uninstall(&app) {
+                    fail(&e);
+                }
+            }
+        }
         // a private window: nothing kept in the history
         Some("--private") => {
             page::WINDOWED.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -362,6 +393,8 @@ fn main() {
             // drawn by the graphics card in the window (PHAI_SOFTWARE=1: off screen, read back)
             page::WINDOWED.store(std::env::var_os("PHAI_SOFTWARE").is_none(), std::sync::atomic::Ordering::Relaxed);
             let mut b = browser::Browser::open(&urls[0]);
+            // the installed apps' entries follow this program file if it moved (webapps.rs)
+            std::thread::spawn(webapps::follow_exe);
             for u in urls.iter().skip(1) {
                 b.open_tab(u);
             }

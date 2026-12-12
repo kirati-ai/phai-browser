@@ -139,6 +139,109 @@ pub fn size(n: u64) -> String {
     }
 }
 
+/// Fetches `url` into memory for the browser itself (a web app's manifest and icon), without the
+/// person's cookies: at most `max` bytes, ten redirects (http and https only), 20 s in all. With
+/// `cors_from`, a document's origin, an answer from another origin must allow it
+/// (`Access-Control-Allow-Origin` of `*` or that origin), as the manifest's CORS fetch asks.
+/// The address it came from at last, and its bytes.
+pub fn get(url: &url::Url, max: usize, accept: &str, cors_from: Option<&url::Origin>) -> Result<(url::Url, Vec<u8>), String> {
+    use http_body_util::BodyExt;
+    if url.scheme() == "data" {
+        return data_url(url, max).ok_or_else(|| "a data: address that is not an image".to_string()).map(|b| (url.clone(), b));
+    }
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+    rt.block_on(async {
+        let go = async {
+            let client = https_client()?;
+            let mut at = url.clone();
+            for _ in 0..10 {
+                if !matches!(at.scheme(), "http" | "https") {
+                    return Err(format!("{} is not a web address", at.scheme()));
+                }
+                let req = hyper::Request::get(at.as_str()).header("user-agent", "PhaiBrowser/0.1").header("accept", accept).body(http_body_util::Empty::new()).map_err(|e| e.to_string())?;
+                let res = client.request(req).await.map_err(|e| format!("{e}"))?;
+                let status = res.status();
+                if status.is_redirection() {
+                    let to = res.headers().get("location").and_then(|v| v.to_str().ok()).ok_or("a redirect with nowhere to go")?;
+                    at = at.join(to).map_err(|e| e.to_string())?;
+                    continue;
+                }
+                if !status.is_success() {
+                    return Err(format!("เซิร์ฟเวอร์ตอบ {}", status.as_u16()));
+                }
+                if let Some(from) = cors_from.filter(|o| **o != at.origin()) {
+                    let allow = res.headers().get("access-control-allow-origin").and_then(|v| v.to_str().ok()).unwrap_or("").trim().to_string();
+                    if allow != "*" && allow != from.ascii_serialization() {
+                        return Err("another site's file that does not allow this one (CORS)".into());
+                    }
+                }
+                if res.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<usize>().ok()).is_some_and(|n| n > max) {
+                    return Err(format!("larger than {}", size(max as u64)));
+                }
+                let mut body = res.into_body();
+                let mut out = Vec::new();
+                while let Some(frame) = body.frame().await {
+                    let frame = frame.map_err(|e| e.to_string())?;
+                    if let Some(data) = frame.data_ref() {
+                        if out.len() + data.len() > max {
+                            return Err(format!("larger than {}", size(max as u64)));
+                        }
+                        out.extend_from_slice(data);
+                    }
+                }
+                return Ok((at, out));
+            }
+            Err("ถูกส่งต่อเกินสิบครั้ง".to_string())
+        };
+        match tokio::time::timeout(std::time::Duration::from_secs(20), go).await {
+            Ok(r) => r,
+            Err(_) => Err("too slow (20 s)".into()),
+        }
+    })
+}
+
+/// A `data:` address's bytes (base64 or not), when they are at most `max`.
+fn data_url(url: &url::Url, max: usize) -> Option<Vec<u8>> {
+    use base64::Engine;
+    let rest = url.as_str().strip_prefix("data:")?;
+    let (head, body) = rest.split_once(',')?;
+    let body = percent_decode(body);
+    let bytes = if head.to_ascii_lowercase().ends_with(";base64") {
+        let clean: Vec<u8> = body.into_iter().filter(|b| !b.is_ascii_whitespace()).collect();
+        base64::engine::general_purpose::STANDARD.decode(clean).ok()?
+    } else {
+        body
+    };
+    (bytes.len() <= max).then_some(bytes)
+}
+
+fn percent_decode(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() && s.is_char_boundary(i + 3) {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    out
+}
+
+/// The HTTPS client the browser's own fetches use (Mozilla's roots, as Servo's).
+fn https_client() -> Result<hyper_util::client::legacy::Client<hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>, http_body_util::Empty<bytes::Bytes>>, String> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+    let tls = rustls::ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions().map_err(|e| e.to_string())?.with_root_certificates(roots).with_no_client_auth();
+    let https = hyper_rustls::HttpsConnectorBuilder::new().with_tls_config(tls).https_or_http().enable_http1().build();
+    Ok(hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new()).build(https))
+}
+
 fn fetch(url: &url::Url, file: &Path, state: &Arc<Mutex<State>>) -> Result<(), String> {
     use http_body_util::BodyExt;
     use std::io::Write;
@@ -188,6 +291,16 @@ fn fetch(url: &url::Url, file: &Path, state: &Arc<Mutex<State>>) -> Result<(), S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_addresses_give_their_bytes() {
+        let u = |s: &str| url::Url::parse(s).unwrap();
+        assert_eq!(data_url(&u("data:image/png;base64,iVBO Rw=="), 100), Some(vec![0x89, 0x50, 0x4e, 0x47]));
+        assert_eq!(data_url(&u("data:text/plain,a%20b%zz%4"), 100), Some(b"a b%zz%4".to_vec()));
+        assert_eq!(data_url(&u("data:image/png;base64,iVBORw=="), 2), None, "over the limit");
+        assert_eq!(data_url(&u("data:image/png;base64,***"), 100), None);
+        assert_eq!(get(&u("data:,abc"), 10, "*/*", None).map(|r| r.1), Ok(b"abc".to_vec()));
+    }
 
     #[test]
     fn files_are_told_from_pages() {

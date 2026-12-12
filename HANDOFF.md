@@ -1947,3 +1947,26 @@ markup carried as words; 20,000 history rows). 40 + 11 tests pass.
   before.
 - Next where Chrome passes: `audio/mpeg` and ADTS byte streams, `activeSourceBuffers` by selected track, Opus/FLAC
   in MP4, seeking past a lowered duration.
+
+## 2026-12-12: web apps installed from a site (the owner: "ปุ่ม ติดตั้ง app แบบนี้ ที่เป็น wpa ใน browser หน่อย ... ทุก os เลย", "ทำไปเรื่อยๆ ทุก step เลย")
+
+What was done, how it works and how it was tried: docs/webapps.md. In short:
+- `crates/phai-webapp` (new, MIT): the W3C Web App Manifest processed from its specification (start_url, id, scope,
+  display, icons, shortcuts, colours as CSS colours, limits) and Chrome's installability. 11 tests, hostile input included.
+- `download::get`: a fetch into memory without cookies, with CORS for another origin, caps, 20 s.
+- `webapps.rs`: each shown page's `<link rel=manifest>` found, fetched and checked on a thread (64 answers kept, 4 at once),
+  its icon decoded (PNG); the apps installed kept in `apps/<key>/`; given to the system through Studio's new
+  `phai_ui::programs`: the Start menu with AppUserModelID and Settings > Apps on Windows, a .desktop file on Linux and
+  Phai OS; `follow_exe` remakes the entries when the browser's file moves.
+- browser.phf: the install chip and "เปิดในแอป" at the end of the address box (Studio's `Live::end_room` keeps their room);
+  "แอปของฉัน" and "ติดตั้งเว็บนี้เป็นแอป…" in ⋮. The install dialog shows the app's icon (Studio's `Dialog::picture`).
+- app.phf (new, designed in Studio): the app's own window (`--app KEY [URL]`, `--uninstall-app KEY`); `--as-app KEY` in
+  `--window` for tests. Pages it opens outside its scope go to the browser.
+- Studio (children changing the mother, committed there by name): `Live::end_room`, `Dialog::picture`, `phai_ui::programs`,
+  `taskbar::make_shortcut` / `set_app_id`.
+- Tried with a local PWA: install, Start menu entry, Settings entry, app window, out of scope and back, "เปิดในแอป",
+  แอปของฉัน, uninstall from the page and from Settings' command (all clean afterwards). Tests: phai-browser 48,
+  phai-webapp 11, Studio phai-surface 282, phai-ui programs/taskbar 8.
+- Next (docs/webapps.md): `beforeinstallprompt` / `appinstalled` / `display-mode` in Servo; sign-in popups as windows of
+  the app; the jump list from `shortcuts`; the manifest checked again daily; SVG icons; service workers after ส5.
+

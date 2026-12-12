@@ -3,7 +3,7 @@
 # target folder can be shared: tools/build.ps1).
 [workspace]
 resolver = "2"
-members = ["crates/phai-browser", "crates/phai-web-runtime", "crates/phai-media-source"]
+members = ["crates/phai-browser", "crates/phai-web-runtime", "crates/phai-media-source", "crates/phai-webapp"]
 # phai-css-style is Stylo's own workspace (its crates share its versions), patched in below
 exclude = ["servo", "servo-deps", "crates/phai-css-style"]
 
